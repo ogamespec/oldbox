@@ -147,6 +147,7 @@ private:
     // run_slice() so the guest sees individual make/break pairs.
     std::deque<u8> type_codes_;
     u64 next_type_cycle_ = 0;
+    u64 cb_last_tick_ = 0;
     u64 frames_ = 0;
     u64 irq_count_ = 0;
     u64 last_frame_cycles_ = 0;
@@ -173,6 +174,9 @@ private:
     // the devices every 512 cycles.  Shared by run_frame()/run_slice() so the
     // performance counters see identical code on both paths.
     void run_to(u64 target_cycles);
+    // Device-tick cadence shared by run_to() and the CPU block executor: one
+    // tick_devices batch per >= 512 cycles, plus the typed-input timeline.
+    void cpu_tick_cb(u64 now);
     // One device tick batch: PIIX4 sub-blocks, video, storage, APIC and audio,
     // each wrapped in its own profiler scope.
     void tick_devices(u64 cycles);

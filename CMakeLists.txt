@@ -15,6 +15,16 @@ option(OLDBOX_FETCH_SDL "Fetch SDL3 when no system package is found" ON)
 function(oldbox_warnings target)
     if(MSVC)
         target_compile_options(${target} PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus /bigobj)
+        # Profile-guided optimization: configure with -DOLDBOX_PGO=GEN, run a
+        # representative workload (the pgc files land next to the binary),
+        # then reconfigure with -DOLDBOX_PGO=USE and rebuild.
+        if(OLDBOX_PGO STREQUAL "GEN")
+            target_compile_options(${target} PRIVATE /GL /GENPROFILE)
+            target_link_options(${target} PRIVATE /LTCG /GENPROFILE)
+        elseif(OLDBOX_PGO STREQUAL "USE")
+            target_compile_options(${target} PRIVATE /GL)
+            target_link_options(${target} PRIVATE /LTCG /USEPROFILE)
+        endif()
         # The emulator keeps a few large tables; the default Windows stack is
         # only 1 MiB, which is too tight for a stack-allocated Machine.
         target_link_options(${target} PRIVATE /STACK:8388608)
@@ -25,6 +35,7 @@ endfunction()
 
 add_library(oldbox_core STATIC
     src/common.cpp
+    src/cpu_jit.cpp
     src/config.cpp
     src/bus.cpp
     src/flash.cpp

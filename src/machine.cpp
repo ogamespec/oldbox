@@ -10,6 +10,9 @@
 #include <sstream>
 
 namespace oldbox {
+// Temporary block-executor diagnostics (see cpu.cpp, OLDBOX_BLOCK_STATS=1).
+const void* oldbox_block_stats();
+const void* oldbox_jit_stats();
 namespace {
 std::vector<u8> try_read(const std::string& path) {
     std::ifstream f(path, std::ios::binary);
@@ -57,12 +60,15 @@ Machine::Machine(SystemConfig cfg)
     perf().set_guest_hz(u64(sched_mhz_) * 1'000'000ull);
     piix4_.pit().set_cycle_source([this]() { return cpu_.state().cycles; });
     cpu_.set_interrupt_ack([this]() { return piix4_.pic().acknowledge(); });
+    cpu_.set_tick_callback([this](u64 now) { cpu_tick_cb(now); });
     piix4_.pic().set_pending_callback([this](bool line) { cpu_.set_irq_line(line); });
     // Any master writing guest memory (the CPU itself, the 8237 DMA, bus
     // masters) invalidates the affected decode-cache pages.  An A20 toggle
     // changes the bytes behind every physical address above the gate, so the
     // whole decode cache must be dropped.
-    bus_.set_write_hook([this](u32 addr, u32 size) { cpu_.invalidate_code(addr, size); });
+    bus_.set_write_hook(this, [](void* self, u32 addr, u32 size) {
+        static_cast<Machine*>(self)->cpu_.invalidate_code(addr, size);
+    });
     bus_.set_a20_hook([this](bool enabled) {
         cpu_.set_a20(enabled);
         cpu_.flush_decode_cache();
@@ -499,6 +505,7 @@ void Machine::run_slice(double seconds) {
 
 void Machine::run_instructions(u64 count) {
     const u64 end = cpu_.instruction_count() + count;
+    cpu_.set_tick_enabled(false); // instruction-count driven: no device ticks, as before
     while (running_ && cpu_.instruction_count() < end) {
         cpu_.step();
         if (pending_reset_) {
@@ -509,6 +516,7 @@ void Machine::run_instructions(u64 count) {
         }
         if (cpu_.state().shutdown) break;
     }
+    cpu_.set_tick_enabled(true);
 }
 
 void Machine::tick_devices(u64 cycles) {
@@ -542,12 +550,29 @@ void Machine::tick_devices(u64 cycles) {
     }
 }
 
+void Machine::cpu_tick_cb(u64 now) {
+    // Only called from Cpu::tick_check(), which owns the >= 512-cycle gate.
+    const u64 d = now - cb_last_tick_;
+    cb_last_tick_ = now;
+    perf().end_cpu_phase();
+    tick_devices(d);
+    perf().begin_cpu_phase();
+    if (!type_codes_.empty() && now >= next_type_cycle_) {
+        type_next_char();
+        next_type_cycle_ = now + cycles_per_second() / 50; // 20 ms per scancode
+    }
+}
+
 void Machine::run_to(u64 target_cycles) {
-    u64 last_tick = cpu_.state().cycles;
     // The CPU is timed as a phase rather than a scope: everything between two
     // device tick batches is interpreter work, except the device work that
     // scoped itself (a Voodoo triangle command or an ATA block read executed
-    // from an I/O port write); the profiler subtracts the latter.
+    // from an I/O port write); the profiler subtracts the latter.  The tick
+    // cadence itself lives in cpu_tick_cb(), called both from this loop and
+    // from inside the CPU's block executor, so the batching pattern is
+    // identical whichever path ran the instructions.
+    cb_last_tick_ = cpu_.state().cycles;
+    cpu_.sync_tick_reference(cb_last_tick_);
     perf().begin_cpu_phase();
     while (running_ && cpu_.state().cycles < target_cycles) {
         cpu_.step();
@@ -555,21 +580,11 @@ void Machine::run_to(u64 target_cycles) {
             pending_reset_ = false;
             if (pending_reset_hard_) hard_reset();
             else init();
-            last_tick = cpu_.state().cycles;
+            cb_last_tick_ = cpu_.state().cycles;
+            cpu_.sync_tick_reference(cb_last_tick_);
             continue;
         }
-        const u64 now = cpu_.state().cycles;
-        if (now - last_tick >= 512) {
-            const u64 d = now - last_tick;
-            last_tick = now;
-            perf().end_cpu_phase();
-            tick_devices(d);
-            perf().begin_cpu_phase();
-            if (!type_codes_.empty() && now >= next_type_cycle_) {
-                type_next_char();
-                next_type_cycle_ = now + cycles_per_second() / 50; // 20 ms per scancode
-            }
-        }
+        cpu_.tick_check();
         if (cpu_.state().shutdown) {
             log(LogLevel::warn, "cpu", "shutdown state reached");
             break;
@@ -580,7 +595,7 @@ void Machine::run_to(u64 target_cycles) {
         }
     }
     perf().end_cpu_phase();
-    const u64 d = cpu_.state().cycles - last_tick;
+    const u64 d = cpu_.state().cycles - cb_last_tick_;
     if (d) tick_devices(d);
 }
 
@@ -725,6 +740,10 @@ std::string Machine::status_text() const {
         const size_t start = h.size() > 32 ? h.size() - 32 : 0;
         for (size_t i = start; i < h.size(); ++i) posts += std::format("{:02x} ", h[i]);
         o << "POST    " << posts << "\n";
+    }
+    if (std::getenv("OLDBOX_BLOCK_STATS")) {
+        o << "Block   " << static_cast<const char*>(oldbox_block_stats()) << "\n";
+        o << "JIT     " << static_cast<const char*>(oldbox_jit_stats()) << "\n";
     }
     return o.str();
 }

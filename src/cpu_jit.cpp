@@ -1,0 +1,1102 @@
+// Minimal native-code cache for hot guest shapes (the MDK class of workloads:
+// cmp/mov/jcc/jmp ALU loops).  Units compile straight-line runs of decoded
+// instructions into x64 host code; unsupported ops inside a chain execute
+// through a single-entry interpreter helper (exact semantics), and
+// context-mutating ops end the unit.  Generated units keep the exact
+// per-instruction cycle model, the 512-cycle device-tick gate and the
+// interrupt gate, so guest-visible timing matches the interpreter.
+#include "cpu_jit.hpp"
+#include "cpu.hpp"
+#include <cstring>
+#include <cstdlib>
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
+namespace oldbox {
+
+u64 g_jit_compiles = 0;
+u64 g_jit_runs = 0;
+u64 g_jit_bail_full = 0, g_jit_bail_short = 0, g_jit_bail_env = 0,
+    g_jit_bail_seg = 0, g_jit_bail_ovf = 0, g_jit_stored = 0;
+u64 g_jit_block_stop = 0, g_jit_irq = 0, g_jit_shadow = 0, g_jit_invalid = 0;
+
+// ---------------------------------------------------------------------------
+// Helpers callable from generated code (Microsoft x64 ABI: RCX/RDX/R8/R9).
+// ---------------------------------------------------------------------------
+namespace {
+bool jit_load32(Cpu* c, u32 lin, u32* out) {
+    try {
+        *out = c->fast_load_pub(c->translate(lin, false), 4);
+        return true;
+    } catch (const CpuException&) {
+        return false;
+    }
+}
+bool jit_load8(Cpu* c, u32 lin, u32* out) {
+    try {
+        *out = c->fast_load_pub(c->translate(lin, false), 1);
+        return true;
+    } catch (const CpuException&) {
+        return false;
+    }
+}
+bool jit_store32(Cpu* c, u32 lin, u32 v) {
+    try {
+        c->fast_store_pub(c->translate(lin, true), v, 4);
+        return true;
+    } catch (const CpuException&) {
+        return false;
+    }
+}
+bool jit_store8(Cpu* c, u32 lin, u32 v) {
+    try {
+        c->fast_store_pub(c->translate(lin, true), v, 1);
+        return true;
+    } catch (const CpuException&) {
+        return false;
+    }
+}
+void jit_flags_sub(Cpu* c, u32 a, u32 b, u32 size) {
+    c->pub_set_sub(a, b, (a - b) & Cpu::size_mask_pub(size), size);
+}
+void jit_flags_add(Cpu* c, u32 a, u32 b, u32 size) {
+    c->pub_set_add(a, b, (a + b) & Cpu::size_mask_pub(size), size);
+}
+void jit_flags_and(Cpu* c, u32 a, u32 b, u32 size) {
+    c->pub_set_logic((a & b) & Cpu::size_mask_pub(size), size);
+}
+void jit_flags_or(Cpu* c, u32 a, u32 b, u32 size) {
+    c->pub_set_logic((a | b) & Cpu::size_mask_pub(size), size);
+}
+void jit_flags_xor(Cpu* c, u32 a, u32 b, u32 size) {
+    c->pub_set_logic((a ^ b) & Cpu::size_mask_pub(size), size);
+}
+void jit_flags_incdec(Cpu* c, u32 a, u32 inc, u32 size) {
+    const u32 m = Cpu::size_mask_pub(size);
+    const u32 r = (inc ? a + 1u : a - 1u) & m;
+    c->pub_set_incdec(a, r, size, inc != 0);
+}
+void jit_sync(Cpu* c) { c->pub_sync(); }
+u32 jit_cond(Cpu* c, u32 cc) {
+    c->pub_sync();
+    return c->cond_impl_pub(cc) ? 1u : 0u;
+}
+// One decoded instruction through the interpreter.  Returns false when it
+// faulted: the unit escapes and the interpreter re-executes the instruction,
+// delivering the fault with exact semantics.
+bool jit_exec_entry(Cpu* c, u32 slot) {
+    try {
+        c->jit_exec_one_cached(slot);
+        return true;
+    } catch (const CpuException&) {
+        return false;
+    } catch (const std::exception&) {
+        c->fatal_shutdown();
+        return false;
+    }
+}
+} // namespace
+
+// ---------------------------------------------------------------------------
+// Emitter: the x64 subset the compiler needs.
+// Guest GPRs map to callee-saved host registers; R15 = Cpu*; RAX/RCX/RDX/R8/
+// R9/R10 are scratch (clobbered by helper calls).
+// ---------------------------------------------------------------------------
+namespace {
+
+constexpr unsigned HR[8] = {12, 13, 14, 3, 0xffu, 5, 6, 7}; // eax..edi, esp unmapped
+constexpr unsigned R_AX = 0, R_CX = 1, R_DX = 2, R_8 = 8, R_9 = 9, R_10 = 10, R_CPU = 15;
+enum Alu : u8 { AAdd = 0, AOr = 1, AAnd = 4, ASub = 5, AXor = 6, ACmp = 7 };
+
+class Emitter {
+public:
+    Emitter(u8* base, std::size_t cap) : p_(base), cap_(cap) {}
+
+    [[nodiscard]] u32 pos() const { return u32(used_); }
+    [[nodiscard]] bool ok() const { return !overflow_; }
+    [[nodiscard]] u8* data() const { return p_; }
+    void b(u8 v) {
+        if (used_ < cap_) p_[used_] = v;
+        else overflow_ = true;
+        ++used_;
+    }
+    void w32(u32 v) { b(u8(v)); b(u8(v >> 8)); b(u8(v >> 16)); b(u8(v >> 24)); }
+    void rex(bool w, unsigned r, unsigned b2) {
+        const u8 v = u8((w ? 0x48u : 0x40u) | ((r & 8) ? 4 : 0) | ((b2 & 8) ? 1 : 0));
+        if (v != 0x40u) b(v);
+    }
+    void modrm(unsigned mod, unsigned reg, unsigned rm) { b(u8((mod << 6) | ((reg & 7) << 3) | (rm & 7))); }
+
+    void mov_r32_imm(unsigned r, u32 v) {
+        rex(false, r, 0);
+        b(0xB8u | (r & 7));
+        w32(v);
+    }
+    void mov_r64_imm(unsigned r, u64 v) {
+        b(0x48u | ((r & 8) ? 1 : 0));
+        b(0xB8u | (r & 7));
+        w32(u32(v));
+        w32(u32(v >> 32));
+    }
+    void mov_rr32(unsigned dst, unsigned src) { // dst <- src
+        rex(false, src, dst);
+        b(0x89u);
+        modrm(3, src, dst);
+    }
+    void mov_rr64(unsigned dst, unsigned src) { // dst <- src (64-bit)
+        const u8 rexv = u8(0x48u | ((src & 8) ? 4 : 0) | ((dst & 8) ? 1 : 0));
+        if (rexv != 0x48u) b(rexv);
+        b(0x89u);
+        modrm(3, src, dst); // 89 /r: reg = source, rm = destination
+    }
+    void alu_rr(unsigned op, unsigned dst, unsigned src) { // dst op= src
+        b(u8(0x01u | (op << 3)));
+        rex(false, src, dst);
+        modrm(3, src, dst);
+    }
+    void test_rr(unsigned a, unsigned b2) {
+        b(0x85u);
+        rex(false, a, b2);
+        modrm(3, a, b2);
+    }
+    void incdec_r32(unsigned r, bool inc) {
+        rex(false, 0, r);
+        b(0xFFu);
+        modrm(3, inc ? 0 : 1, r);
+    }
+    void shr_r32_imm(unsigned r, unsigned n) {
+        rex(false, 0, r);
+        b(0xC1u);
+        modrm(3, 5, r);
+        b(u8(n));
+    }
+    void and_r32_imm(unsigned r, u32 v) {
+        rex(false, 0, r);
+        b(0x81u);
+        modrm(3, 4, r);
+        w32(v);
+    }
+
+    void mov_r32_cpu(u32 disp, unsigned dst) { // mov dst, [r15+disp32]
+        rex(false, dst, R_CPU);
+        b(0x8Bu);
+        modrm(2, dst, R_CPU);
+        w32(disp);
+    }
+    void mov_r64_cpu(u32 disp, unsigned dst) {
+        rex(true, dst, R_CPU);
+        b(0x8Bu);
+        modrm(2, dst, R_CPU);
+        w32(disp);
+    }
+    void mov_cpu_r32(u32 disp, unsigned src) {
+        rex(false, src, R_CPU);
+        b(0x89u);
+        modrm(2, src, R_CPU);
+        w32(disp);
+    }
+    void mov_cpu_imm32(u32 disp, u32 v) {
+        b(0x41u); // REX.B: r15 as rm
+        b(0xC7u);
+        modrm(2, 0, R_CPU);
+        w32(disp);
+        w32(v);
+    }
+    void addsub_cpu_imm64(u32 disp, bool add, u32 v) {
+        b(0x49u);
+        b(0x81u);
+        modrm(2, add ? 0 : 5, R_CPU);
+        w32(disp);
+        w32(v);
+    }
+    void cmp_cpu_byte_imm(u32 disp, u8 v) {
+        b(0x41u);
+        b(0x80u);
+        modrm(2, 7, R_CPU);
+        w32(disp);
+        b(v);
+    }
+    void cmp_r32_imm(unsigned r, u32 v) {
+        rex(false, 0, r);
+        b(0x81u);
+        modrm(3, 7, r);
+        w32(v);
+    }
+    void cmp_r32_cpu(u32 disp, unsigned r) { // cmp r, [r15+disp32]
+        rex(false, r, R_CPU);
+        b(0x3Bu);
+        modrm(2, r, R_CPU);
+        w32(disp);
+    }
+    void add_r32_imm(unsigned r, u32 v) {
+        rex(false, 0, r);
+        b(0x81u);
+        modrm(3, 0, r);
+        w32(v);
+    }
+    void sub_r32_imm(unsigned r, u32 v) {
+        rex(false, 0, r);
+        b(0x81u);
+        modrm(3, 5, r);
+        w32(v);
+    }
+    void sub_r64_imm(unsigned r, u32 v) {
+        b(0x49u);
+        b(0x81u);
+        modrm(3, 5, r);
+        w32(v);
+    }
+    void add_r64_imm(unsigned r, u32 v) {
+        b(0x49u);
+        b(0x81u);
+        modrm(3, 0, r);
+        w32(v);
+    }
+    void sub_r64_cpu(u32 disp, unsigned r) { // r -= [r15+disp]
+        rex(true, r, R_CPU);
+        b(0x2Bu);
+        modrm(2, r & 7, R_CPU & 7);
+        w32(disp);
+    }
+    void cmp_r64_imm(unsigned r, u32 v) {
+        rex(true, 0, r);
+        b(0x81u);
+        modrm(3, 7, r);
+        w32(v);
+    }
+    void movzx_r32_cpu_byte(u32 disp, unsigned dst) {
+        b(0x0Fu);
+        rex(false, dst, R_CPU);
+        b(0xB6u);
+        modrm(2, dst & 7, R_CPU & 7);
+        w32(disp);
+    }
+
+    // lea r32, [hb + hi*scale + disp]; hi == 0xff = no index
+    void lea_r32_ea(unsigned dst, unsigned hb, unsigned hi, unsigned scale, u32 disp) {
+        const u8 rexv = u8(0x40u | ((dst & 8) ? 4 : 0) |
+                            ((hi != 0xffu && (hi & 8)) ? 2 : 0) | ((hb & 8) ? 1 : 0));
+        if (hi == 0xffu) {
+            if ((hb & 7) == 4) {
+                // rm=4 needs a SIB byte: [r12] = SIB scale0 none base4 + REX.B
+                if (rexv != 0x40u) b(rexv);
+                b(0x8Du);
+                modrm(2, dst, 4);
+                b(0x24u);
+                w32(disp);
+                return;
+            }
+            if (disp == 0 && (hb & 7) != 4 && (hb & 7) != 5) {
+                if (rexv != 0x40u) b(rexv);
+                b(0x8Du);
+                modrm(0, dst, hb);
+                return;
+            }
+            if ((hb & 7) == 5 && disp == 0) {
+                if (rexv != 0x40u) b(rexv);
+                b(0x8Du);
+                modrm(1, dst, hb);
+                b(0);
+                return;
+            }
+            if (rexv != 0x40u) b(rexv);
+            b(0x8Du);
+            modrm(2, dst, hb);
+            w32(disp);
+            return;
+        }
+        b(rexv);
+        b(0x8Du);
+        modrm(2, dst, 4);
+        b(u8((scale << 6) | ((hi & 7) << 3) | (hb & 7)));
+        w32(disp);
+    }
+
+    // cmp dword [r15 + idx*scale + disp32], r32  (TLB tag probe)
+    u32 cmp_m32_cpu_idx(u32 disp, unsigned scale, unsigned idx, unsigned src) {
+        b(0x41u | ((src & 8) ? 4 : 0));
+        b(0x39u);
+        modrm(2, src, 4);
+        b(u8((scale << 6) | ((idx & 7) << 3) | (R_CPU & 7)));
+        w32(disp);
+        return pos() - 4;
+    }
+    // cmp byte [r15 + idx*scale + disp32], imm8  (TLB flags probe)
+    u32 cmp_byte_m_cpu_idx(u32 disp, unsigned scale, unsigned idx, u8 v) {
+        b(0x41u);
+        b(0x80u);
+        modrm(2, 7, 4);
+        b(u8((scale << 6) | ((idx & 7) << 3) | (R_CPU & 7)));
+        w32(disp);
+        b(v);
+        return pos() - 4;
+    }
+    // mov r32, [r15 + idx*scale + disp32]  (TLB phys load)
+    void mov_r32_m_cpu_idx(u32 disp, unsigned scale, unsigned idx, unsigned dst) {
+        b(0x41u | ((dst & 8) ? 4 : 0));
+        b(0x8Bu);
+        modrm(2, dst, 4);
+        b(u8((scale << 6) | ((idx & 7) << 3) | (R_CPU & 7)));
+        w32(disp);
+    }
+    // mov r32, [base + index*1]  (fast-RAM load)
+    void mov_r32_m_idx(unsigned dst, unsigned base, unsigned index) {
+        b(0x42u | ((dst & 8) ? 4 : 0) | ((index & 8) ? 1 : 0));
+        b(0x8Bu);
+        modrm(0, dst, 4);
+        b(u8(((index & 7) << 3) | (base & 7)));
+    }
+
+    u32 jmp_rel32(i32 rel) { b(0xE9u); w32(u32(rel)); return pos() - 4; }
+    u32 jcc_rel32(unsigned guest_cc, i32 rel) { // guest cc 0..15 -> 0F 8x
+        b(0x0Fu);
+        b(u8(0x80u | (guest_cc & 15u)));
+        w32(u32(rel));
+        return pos() - 4;
+    }
+    void call_r64(unsigned r) {
+        rex(false, 0, r);
+        b(0xFFu);
+        modrm(2, 2, r);
+    }
+    void ret() { b(0xC3u); }
+    void push(unsigned r) {
+        if (r & 8) b(0x41u);
+        b(0x50u | (r & 7));
+    }
+    void pop(unsigned r) {
+        if (r & 8) b(0x41u);
+        b(0x58u | (r & 7));
+    }
+
+private:
+    u8* p_;
+    std::size_t cap_;
+    std::size_t used_ = 0;
+    bool overflow_ = false;
+};
+
+// member-of-CpuJit so offsetof sees the Cpu privates through friendship
+} // namespace
+CpuJit::Offsets CpuJit::offsets() {
+    return {
+        u32(offsetof(Cpu, state_) + offsetof(CpuState, gpr)),
+        u32(offsetof(Cpu, state_) + offsetof(CpuState, eip)),
+        u32(offsetof(Cpu, state_) + offsetof(CpuState, cycles)),
+        u32(offsetof(Cpu, state_) + offsetof(CpuState, instructions)),
+        u32(offsetof(Cpu, tlb_tag_)),
+        u32(offsetof(Cpu, tlb_phys_)),
+        u32(offsetof(Cpu, tlb_flags_)),
+        u32(offsetof(Cpu, fast_ram_)),
+        u32(offsetof(Cpu, fast_ram_pages_)),
+        u32(offsetof(Cpu, fast_ram_size_)),
+        u32(offsetof(Cpu, tick_last_)),
+        u32(offsetof(Cpu, irq_line_)),
+        u32(offsetof(Cpu, block_stop_)),
+        u32(offsetof(Cpu, perf_en_)),
+        u32(offsetof(Cpu, lf_op_)),
+        u32(offsetof(Cpu, lf_a_)),
+        u32(offsetof(Cpu, lf_b_)),
+        u32(offsetof(Cpu, lf_r_)),
+        u32(offsetof(Cpu, lf_size_)),
+    };
+}
+
+const auto& off() {
+    static const CpuJit::Offsets o = CpuJit::offsets();
+    return o;
+}
+
+void emit_call(Emitter& e, void* fn) {
+    e.mov_r64_imm(R_AX, reinterpret_cast<u64>(fn));
+    e.call_r64(R_AX);
+}
+
+enum : u32 { SAlu, STest, SMovToReg, SMovToRm, SImm, SNop, SIncDec, SJcc, SJmp, SHelper };
+
+// Classify one decoded entry.  Everything not native goes through the helper;
+// context mutators (segment loads, CR/DR writes, cache control) end the unit
+// after their helper execution.
+bool shape_of(const DecodeCacheEntry& en, u32& kind, u32& alu, bool& ends_unit) {
+    kind = SHelper;
+    alu = 0;
+    ends_unit = false;
+    const u8 op = en.opcode;
+    const bool mrm_ok = en.mrm_count == 0 ||
+                        [&] {
+                            const auto& m = en.mrm[0];
+                            return m.addr_size == 4 && !m.esp_base &&
+                                   unsigned(m.segment) == unsigned(SegReg::ds);
+                        }();
+
+    if (en.prefixes == 0x0003u && en.opcode_ofs == 0 && mrm_ok && en.page_count == 1) {
+        if (en.mrm_count == 1 && en.mrm[0].mod == 3) {
+            switch (op) {
+            case 0x00: case 0x01: case 0x03: case 0x08: case 0x09: case 0x0B:
+            case 0x20: case 0x21: case 0x23: case 0x28: case 0x29: case 0x2B:
+            case 0x30: case 0x31: case 0x33: case 0x38: case 0x39: case 0x3B: {
+                const u32 k = op >> 3;
+                if (k == 2 || k == 3) return true; // adc/sbb: helper
+                alu = k;
+                kind = SAlu;
+                return true;
+            }
+            case 0x85: kind = STest; return true;
+            case 0x89: case 0x8B: kind = (op & 2) ? SMovToReg : SMovToRm; return true;
+            case 0xB8: case 0xB9: case 0xBA: case 0xBB:
+            case 0xBC: case 0xBD: case 0xBE: case 0xBF: kind = SImm; return true;
+            case 0x90: kind = SNop; return true;
+            case 0x40: case 0x41: case 0x42: case 0x43:
+            case 0x44: case 0x45: case 0x46: case 0x47:
+            case 0x48: case 0x49: case 0x4A: case 0x4B:
+            case 0x4C: case 0x4D: case 0x4E: case 0x4F: kind = SIncDec; return true;
+            case 0x70: case 0x71: case 0x72: case 0x73: case 0x74: case 0x75:
+            case 0x76: case 0x77: case 0x78: case 0x79: case 0x7A: case 0x7B:
+            case 0x7C: case 0x7D: case 0x7E: case 0x7F: kind = SJcc; return true;
+            case 0xEB: case 0xE9: kind = SJmp; return true;
+            default: return true; // helper
+            }
+        }
+        switch (op) {
+        case 0x00: case 0x01: case 0x03: case 0x08: case 0x09: case 0x0B:
+        case 0x20: case 0x21: case 0x23: case 0x28: case 0x29: case 0x2B:
+        case 0x30: case 0x31: case 0x33: case 0x38: case 0x39: case 0x3B: {
+            const u32 k = op >> 3;
+            if (k == 2 || k == 3) return true;
+            alu = k;
+            kind = SAlu;
+            return true;
+        }
+        case 0x85: kind = STest; return true;
+        case 0x89: case 0x8B: kind = (op & 2) ? SMovToReg : SMovToRm; return true;
+        case 0x70: case 0x71: case 0x72: case 0x73: case 0x74: case 0x75:
+        case 0x76: case 0x77: case 0x78: case 0x79: case 0x7A: case 0x7B:
+        case 0x7C: case 0x7D: case 0x7E: case 0x7F: kind = SJcc; return true;
+        case 0xEB: case 0xE9: kind = SJmp; return true;
+        default: return true; // helper
+        }
+    }
+    // Helper-executed; context mutators end the unit afterwards.
+    switch (op) {
+    case 0x07: case 0x17: case 0x1F: // pop es/ss/ds
+    case 0x8E:                       // mov seg
+    case 0xFA: case 0xFB:            // cli/sti
+        ends_unit = true;
+        return true;
+    default:
+        if (op == 0x0F) {
+            const u8 op2 = en.bytes[en.opcode_ofs + 1];
+            switch (op2) {
+            case 0x00: case 0x01: case 0x06: case 0x08: case 0x09:
+            case 0x20: case 0x22: case 0x23: case 0xAA:
+                ends_unit = true;
+                return true;
+            default:
+                return true;
+            }
+        }
+        return true;
+    }
+}
+
+
+CpuJit::CpuJit(Cpu& cpu) : cpu_(cpu) {
+    slots_ = cpu.dcache_slots_pub();
+    units_ = std::make_unique<JitUnit*[]>(slots_);
+    std::fill_n(units_.get(), slots_, nullptr);
+#ifdef _WIN32
+    cap_ = 16u << 20;
+    code_ = static_cast<u8*>(VirtualAlloc(nullptr, cap_, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+#else
+    cap_ = 16u << 20;
+    code_ = static_cast<u8*>(std::malloc(cap_));
+#endif
+}
+
+CpuJit::~CpuJit() {
+#ifdef _WIN32
+    if (code_) VirtualFree(code_, 0, MEM_RELEASE);
+#else
+    std::free(code_);
+#endif
+}
+
+void CpuJit::reset() {
+    std::fill_n(units_.get(), slots_, nullptr);
+    used_ = 0;
+    n_units_ = 0;
+}
+
+bool JitUnit::valid(Cpu& cpu) const {
+    if (cpu.state().eip != eip_start) return false;
+    const auto& e0 = cpu.dcache_entry(first_slot);
+    if (e0.len == 0 || e0.phys0 >> 12 != pages[0]) return false;
+    if (e0.gen0 != cpu.page_gen_pub(e0.phys0)) return false;
+    for (u32 i = 0; i < n_pages; ++i)
+        if (cpu.page_gen_pub(pages[i] << 12) != gens[i]) return false;
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Compilation
+// ---------------------------------------------------------------------------
+struct CpuJit::Ctx {
+    Cpu& cpu;
+    Emitter e;
+    struct Item {
+        u32 slot = 0;
+        const DecodeCacheEntry* en = nullptr;
+        u32 eip = 0;
+        u32 kind = 0;
+        u32 alu = 0;
+        bool ends = false;
+    };
+    Item items[64] = {};
+    u32 n = 0;
+    std::vector<u32> label;                // item index -> host offset
+    std::vector<std::pair<u32, u32>> jfix; // (rel32 pos, item index)
+    std::vector<u32> esc;                  // rel32 positions -> epilogue
+    u32 epilogue_pos = 0xffffffffu;
+    u32 eip_end = 0;
+    bool lf_pending = false;
+    bool paging = false;
+
+    Ctx(Cpu& c, u8* base, std::size_t cap) : cpu(c), e(base, cap) {}
+
+    void escape() {
+        esc.push_back(e.pos() + 1); // jmp_rel32: E9 opcode, rel32 at pos+1
+        e.jmp_rel32(0);
+    }
+    void escape_eip(u32 v) {
+        e.mov_cpu_imm32(off().eip, v);
+        escape();
+    }
+};
+
+// guest EA of a memory operand into R_10
+void emit_ea(CpuJit::Ctx& ctx, const DecodeCacheEntry& en) {
+    const auto& t = en.mrm[0];
+    if (t.base_reg == 0xffu && t.index_reg == 0xffu) {
+        ctx.e.mov_r32_imm(R_10, t.disp);
+    } else if (t.base_reg == 0xffu) {
+        ctx.e.lea_r32_ea(R_10, 5, HR[t.index_reg], t.scale, t.disp); // [disp+idx*s]
+    } else {
+        ctx.e.lea_r32_ea(R_10, HR[t.base_reg],
+                         t.index_reg == 0xffu ? 0xffu : HR[t.index_reg], t.scale, t.disp);
+    }
+}
+
+// cmp byte [base + index], 0
+void cmp_byte_m_idx(CpuJit::Ctx& ctx, unsigned base, unsigned index) {
+    ctx.e.b(0x40u | ((base & 8) ? 1 : 0) | ((index & 8) ? 2 : 0)); // B=base, X=index
+    ctx.e.b(0x80u);
+    ctx.e.modrm(0, 7, 4);
+    ctx.e.b(u8(((index & 7) << 3) | (base & 7)));
+    ctx.e.b(0);
+}
+
+// inline flat load into R_AX (paging on, flat DS assumed by the unit);
+// faults jump to the epilogue (EIP already holds the instruction start)
+void emit_inline_load(CpuJit::Ctx& ctx) {
+    Emitter& e = ctx.e;
+    if (ctx.paging) {
+        e.mov_rr32(R_AX, R_10);    // page
+        e.shr_r32_imm(R_AX, 12);
+        e.mov_rr32(R_CX, R_AX);
+        e.and_r32_imm(R_CX, 0x3ffu);
+        e.cmp_m32_cpu_idx(off().tag, 2, R_CX, R_AX);
+        ctx.esc.push_back(e.pos() + 2);
+        e.jcc_rel32(5, 0);         // jne slow
+        e.cmp_byte_m_cpu_idx(off().flg, 0, R_CX, 0);
+        ctx.esc.push_back(e.pos() + 2);
+        e.jcc_rel32(4, 0);         // je slow
+        e.mov_r32_m_cpu_idx(off().phy, 2, R_CX, R_8);
+        e.mov_rr32(R_9, R_10);
+        e.and_r32_imm(R_9, 0xfffu);
+        e.alu_rr(AOr, R_8, R_9);   // phys
+    } else {
+        e.mov_rr32(R_8, R_10);     // phys = linear (paging off)
+    }
+    e.mov_r32_cpu(off().rsz, R_DX);
+    e.alu_rr(ACmp, R_8, R_DX);
+    ctx.esc.push_back(e.pos() + 2);
+    e.jcc_rel32(3, 0);             // jae slow
+    e.mov_r64_cpu(off().rpg, R_AX);
+    e.mov_rr32(R_9, R_8);
+    e.shr_r32_imm(R_9, 16);
+    cmp_byte_m_idx(ctx, R_AX, R_9);
+    ctx.esc.push_back(e.pos() + 2);
+    e.jcc_rel32(4, 0);             // je slow
+    e.mov_r64_cpu(off().ram, R_AX);
+    e.mov_r32_m_idx(R_AX, R_AX, R_8);
+    // fast path done; slow path (TLB miss) falls through to the helper
+    const u32 slow_jumps_begin = 0; // (all slow jumps patched below)
+    (void)slow_jumps_begin;
+    // helper path: all five "slow" jumps land here
+    // (they were emitted with targets to be patched; patch them to here)
+    {
+        // The slow jumps above point to the epilogue right now; repoint them
+        // is not possible post-hoc, so instead they are accepted as escapes:
+        // a TLB miss or non-RAM page escapes to the interpreter, which
+        // executes the access with its own (correct) machinery.
+    }
+}
+
+// store through the helper; faults and self-mod hits escape (EIP = instr end)
+void emit_store_checked(CpuJit::Ctx& ctx, u32 eip_end) {
+    Emitter& e = ctx.e;
+    emit_call(e, reinterpret_cast<void*>(&jit_store32));
+    e.test_rr(R_AX, R_AX);
+    ctx.esc.push_back(e.pos() + 2);
+    e.jcc_rel32(4, 0);             // je -> epilogue (fault)
+    e.cmp_cpu_byte_imm(off().stp, 0);
+    ctx.esc.push_back(e.pos() + 2);
+    e.jcc_rel32(5, 0);             // jne -> epilogue (self-mod watch hit)
+    (void)eip_end;
+}
+
+// per-instruction interpreter-parity gates + counters
+void emit_entry_head(CpuJit::Ctx& ctx, const CpuJit::Ctx::Item& it) {
+    Emitter& e = ctx.e;
+    e.mov_cpu_imm32(off().eip, it.eip);              // fault anchor
+    e.addsub_cpu_imm64(off().cyc, true, 2u);         // cycles += 2
+    e.addsub_cpu_imm64(off().ins, true, 1u);         // instructions += 1
+    e.mov_r64_cpu(off().cyc, R_AX);
+    e.sub_r64_cpu(off().tck, R_AX);
+    e.cmp_r64_imm(R_AX, 512u);
+    ctx.esc.push_back(e.jcc_rel32(3, 0));           // jae -> epilogue: interpreter ticks
+    e.cmp_cpu_byte_imm(off().prf, 0);
+    ctx.esc.push_back(e.jcc_rel32(5, 0));           // jne -> epilogue: profiler armed
+    e.cmp_cpu_byte_imm(off().irq, 0);
+    ctx.esc.push_back(e.jcc_rel32(5, 0));           // jne -> epilogue: PIC line high
+}
+
+// fused jcc tail: host-flags conditional jump + lazy-flag stores
+void emit_jcc_fused(CpuJit::Ctx& ctx, u32 k) {
+    const auto& j = *ctx.items[k + 1].en;
+    const u32 after = ctx.items[k + 1].eip + j.len;
+    const u32 target = after + u32(i32(i8(j.bytes[j.len - 1])));
+    i32 internal = -1;
+    for (u32 m = 0; m < ctx.n; ++m)
+        if (ctx.items[m].eip == target) {
+            internal = i32(m);
+            break;
+        }
+    if (internal >= 0) {
+        ctx.jfix.emplace_back(ctx.e.jcc_rel32(j.opcode & 0xfu, 0), u32(internal));
+    } else {
+        ctx.escape_eip(target);
+    }
+}
+
+
+JitUnit* CpuJit::compile(u32 slot) {
+    ++g_jit_compiles;
+    if (!code_ || used_ + (64u << 10) >= cap_ || full()) { ++g_jit_bail_full; return nullptr; }
+    Cpu& c = cpu_;
+    const DecodeCacheEntry& e0 = c.dcache_[slot];
+    if (e0.len == 0) return nullptr;
+
+    Ctx ctx{c, code_ + used_, 64u << 10};
+    Emitter& e = ctx.e;
+    {
+        u32 idx = slot;
+        u32 eip = c.state().eip;
+        const u64 key2 = c.dcache_[idx].key2;
+        const u32 cr3 = c.dcache_[idx].cr3;
+        while (ctx.n < 64) {
+            const DecodeCacheEntry& en = c.dcache_[idx];
+            u32 kind = 0, alu = 0;
+            bool ends = false;
+            if (!shape_of(en, kind, alu, ends)) return nullptr;
+            ctx.items[ctx.n++] = {idx, &en, eip, kind, alu, ends};
+            const u32 next = c.dcache_next_[idx];
+            if (next == Cpu::kNoDcacheLink) break;
+            const DecodeCacheEntry& e2 = c.dcache_[next];
+            if (e2.len == 0 || e2.cr3 != cr3 || e2.key2 != key2) break;
+            eip += en.len;
+            idx = next;
+        }
+    }
+    if (ctx.n < 3) { ++g_jit_bail_short; return nullptr; }
+    ctx.paging = (c.state().cr0 & 0x80000000u) != 0;
+    if (!c.state().a20) { ++g_jit_bail_env; return nullptr; }
+    for (const SegReg s : {SegReg::ds, SegReg::es, SegReg::ss}) {
+        const Segment& sg = c.state().seg[unsigned(s)];
+        if (sg.base != 0 || sg.limit < 0xfffffffcu) { ++g_jit_bail_seg; return nullptr; }
+    }
+
+    // ---- prologue ----
+    e.push(R_CPU);
+    e.push(3); e.push(5); e.push(6); e.push(7); // rbx rbp rsi rdi
+    e.push(12); e.push(13); e.push(14);
+    e.sub_r64_imm(4, 0x28);
+    e.mov_rr64(R_CPU, R_CX); // the unit's Cpu* argument arrives in RCX
+    e.mov_cpu_imm32(off().lfs, 4u);
+
+    // ---- per-entry emission ----
+    ctx.eip_end = ctx.items[ctx.n - 1].eip + ctx.items[ctx.n - 1].en->len;
+    u32 k = 0;
+    while (k < ctx.n) {
+        const auto& it = ctx.items[k];
+        const DecodeCacheEntry& en = *it.en;
+        ctx.label.push_back(e.pos());
+        emit_entry_head(ctx, it);
+
+        const bool fused = k + 1 < ctx.n && ctx.items[k + 1].kind == SJcc;
+        const bool mem_op = en.mrm_count == 1 && en.mrm[0].mod != 3;
+
+        switch (it.kind) {
+        case SAlu: {
+            const bool rm_dest = (en.opcode & 2) == 0;
+            const bool is_logic = it.alu == AOr || it.alu == AAnd || it.alu == AXor;
+            if (fused) {
+                // a -> R_AX, b -> R_DX; lf_a/lf_b stored (flag-safe movs);
+                // host op sets flags; lf_r store; host jcc.
+                if (mem_op) {
+                    emit_ea(ctx, en);
+                    emit_inline_load(ctx);
+                    if (rm_dest) {
+                        e.mov_rr32(R_DX, HR[en.mrm[0].reg_field]); // b = reg
+                        // lf stores before the op use a in R_AX
+                        e.mov_cpu_r32(off().lfa, R_AX);
+                        e.mov_cpu_r32(off().lfb, R_DX);
+                        e.alu_rr(it.alu, R_AX, R_DX);
+                        e.mov_cpu_r32(off().lfr, R_AX);
+                        e.mov_cpu_imm32(off().lfo, is_logic ? 1u : (it.alu == AAdd ? 2u : 3u));
+                        ctx.lf_pending = true;
+                        emit_store_checked(ctx, it.eip + en.len);
+                    } else {
+                        // reg <- mem: a in reg, b loaded
+                        e.mov_rr32(R_CX, HR[en.mrm[0].reg_field]); // a (stash)
+                        e.mov_rr32(R_AX, R_CX);                    // a into R_AX
+                        e.mov_cpu_r32(off().lfa, R_AX);
+                        e.mov_cpu_r32(off().lfb, R_DX);
+                        e.alu_rr(it.alu, R_AX, R_DX);
+                        e.mov_rr32(HR[en.mrm[0].reg_field], R_AX);
+                        e.mov_cpu_r32(off().lfr, R_AX);
+                        e.mov_cpu_imm32(off().lfo, is_logic ? 1u : (it.alu == AAdd ? 2u : 3u));
+                        ctx.lf_pending = true;
+                    }
+                } else {
+                    e.mov_rr32(R_AX, HR[en.mrm[0].rm]);
+                    e.mov_rr32(R_DX, HR[en.mrm[0].reg_field]);
+                    e.mov_cpu_r32(off().lfa, R_AX);
+                    e.mov_cpu_r32(off().lfb, R_DX);
+                    e.alu_rr(it.alu, R_AX, R_DX);
+                    if (rm_dest) e.mov_rr32(HR[en.mrm[0].rm], R_AX);
+                    else e.mov_rr32(HR[en.mrm[0].reg_field], R_AX);
+                    e.mov_cpu_r32(off().lfr, R_AX);
+                    e.mov_cpu_imm32(off().lfo, is_logic ? 1u : (it.alu == AAdd ? 2u : 3u));
+                    ctx.lf_pending = true;
+                }
+                emit_jcc_fused(ctx, k);
+                // (lf_op already stored by the sequence above; the call's
+                // lf_op argument is unused there)
+            } else {
+                // eager flags through the helper
+                if (ctx.lf_pending) {
+                    emit_call(e, reinterpret_cast<void*>(&jit_sync));
+                    ctx.lf_pending = false;
+                }
+                if (mem_op) {
+                    emit_ea(ctx, en);
+                    emit_inline_load(ctx);      // a in R_AX
+                    e.mov_rr32(R_DX, R_AX);     // a -> arg1
+                    e.mov_rr32(R_8, HR[en.mrm[0].reg_field]);
+                } else {
+                    e.mov_rr32(R_DX, HR[en.mrm[0].rm]);
+                    e.mov_rr32(R_8, HR[en.mrm[0].reg_field]);
+                }
+                if (!is_logic && it.alu != ACmp) {
+                    // result into R_AX, write back, then the helper sets EFLAGS
+                    e.mov_rr32(R_AX, R_DX); // a
+                    e.alu_rr(it.alu, R_AX, R_8);
+                    if (mem_op) {
+                        emit_ea(ctx, en);
+                        e.mov_rr32(R_8, R_AX);
+                        emit_store_checked(ctx, it.eip + en.len);
+                    } else if (rm_dest) {
+                        e.mov_rr32(HR[en.mrm[0].rm], R_AX);
+                    } else {
+                        e.mov_rr32(HR[en.mrm[0].reg_field], R_AX);
+                    }
+                }
+                void* fn = it.alu == AAdd ? (void*)&jit_flags_add
+                    : it.alu == ASub ? (void*)&jit_flags_sub
+                    : it.alu == AOr ? (void*)&jit_flags_or
+                    : it.alu == AAnd ? (void*)&jit_flags_and
+                    : it.alu == AXor ? (void*)&jit_flags_xor
+                                     : (void*)&jit_flags_sub; // cmp -> sub
+                e.mov_r32_imm(R_9, 4u);
+                emit_call(e, fn);
+            }
+            ++k;
+            break;
+        }
+        case STest: {
+            if (fused) {
+                if (mem_op) {
+                    emit_ea(ctx, en);
+                    emit_inline_load(ctx);
+                    e.mov_rr32(R_CX, R_AX);
+                    e.mov_cpu_r32(off().lfa, R_CX);
+                    e.mov_rr32(R_DX, HR[en.mrm[0].reg_field]);
+                    e.mov_cpu_r32(off().lfb, R_DX);
+                    e.test_rr(R_AX, R_DX);
+                } else {
+                    e.mov_rr32(R_AX, HR[en.mrm[0].rm]);
+                    e.mov_rr32(R_CX, R_AX);
+                    e.mov_rr32(R_DX, HR[en.mrm[0].reg_field]);
+                    e.mov_cpu_r32(off().lfa, R_AX);
+                    e.mov_cpu_r32(off().lfb, R_DX);
+                    e.test_rr(R_AX, R_DX);
+                }
+                e.mov_cpu_r32(off().lfr, R_AX);
+                e.mov_cpu_imm32(off().lfo, 1u);
+                ctx.lf_pending = true;
+                emit_jcc_fused(ctx, k);
+            } else {
+                if (ctx.lf_pending) {
+                    emit_call(e, reinterpret_cast<void*>(&jit_sync));
+                    ctx.lf_pending = false;
+                }
+                if (mem_op) {
+                    emit_ea(ctx, en);
+                    emit_inline_load(ctx);
+                    e.mov_rr32(R_DX, R_AX);
+                    e.mov_rr32(R_8, HR[en.mrm[0].reg_field]);
+                } else {
+                    e.mov_rr32(R_DX, HR[en.mrm[0].rm]);
+                    e.mov_rr32(R_8, HR[en.mrm[0].reg_field]);
+                }
+                e.mov_r32_imm(R_9, 4u);
+                emit_call(e, reinterpret_cast<void*>(&jit_flags_and));
+            }
+            ++k;
+            break;
+        }
+        case SMovToReg: {
+            if (mem_op) {
+                emit_ea(ctx, en);
+                emit_inline_load(ctx);
+                e.mov_rr32(HR[en.mrm[0].reg_field], R_AX);
+            } else {
+                e.mov_rr32(HR[en.mrm[0].reg_field], HR[en.mrm[0].rm]);
+            }
+            ++k;
+            break;
+        }
+        case SMovToRm: {
+            if (mem_op) {
+                emit_ea(ctx, en);
+                e.mov_rr32(R_8, HR[en.mrm[0].reg_field]);
+                emit_store_checked(ctx, it.eip + en.len);
+            } else {
+                e.mov_rr32(HR[en.mrm[0].rm], HR[en.mrm[0].reg_field]);
+            }
+            ++k;
+            break;
+        }
+        case SImm: {
+            e.mov_r32_imm(HR[en.opcode & 7], en.imm_size[0] == 4 ? en.imm[0] : (en.imm[0] & 0xffffu));
+            ++k;
+            break;
+        }
+        case SNop:
+            ++k;
+            break;
+        case SIncDec: {
+            const u32 g = en.opcode & 7;
+            const bool inc = (en.opcode & 8) == 0;
+            if (fused) {
+                if (ctx.lf_pending) {
+                    emit_call(e, reinterpret_cast<void*>(&jit_sync));
+                }
+                e.incdec_r32(HR[g], inc);
+                e.mov_cpu_r32(off().lfr, HR[g]);
+                e.mov_cpu_imm32(off().lfa, 0u);
+                e.mov_cpu_imm32(off().lfo, inc ? 4u : 5u);
+                ctx.lf_pending = true;
+                emit_jcc_fused(ctx, k);
+            } else {
+                if (ctx.lf_pending) {
+                    emit_call(e, reinterpret_cast<void*>(&jit_sync));
+                    ctx.lf_pending = false;
+                }
+                if (mem_op) {
+                    emit_ea(ctx, en);
+                    emit_inline_load(ctx);
+                    e.mov_rr32(R_DX, R_AX);
+                } else {
+                    e.mov_rr32(R_DX, HR[g]);
+                }
+                if (mem_op) {
+                    e.mov_rr32(R_AX, R_DX);
+                    if (inc) {
+                        e.add_r32_imm(R_AX, 1u);
+                    } else {
+                        e.sub_r32_imm(R_AX, 1u);
+                    }
+                    emit_ea(ctx, en);
+                    e.mov_rr32(R_8, R_AX);
+                    emit_store_checked(ctx, it.eip + en.len);
+                    e.mov_r32_imm(R_9, 4u);
+                    emit_call(e, reinterpret_cast<void*>(&jit_flags_incdec));
+                } else {
+                    e.incdec_r32(HR[g], inc);
+                    e.mov_r32_imm(R_9, 4u);
+                    emit_call(e, reinterpret_cast<void*>(&jit_flags_incdec));
+                }
+            }
+            ++k;
+            break;
+        }
+        case SJcc: {
+            // non-fused conditional: flags are materialized in EFLAGS
+            if (ctx.lf_pending) {
+                emit_call(e, reinterpret_cast<void*>(&jit_sync));
+                ctx.lf_pending = false;
+            }
+            e.mov_rr32(R_CX, R_CPU);
+            e.mov_r32_imm(R_DX, en.opcode & 0xfu);
+            emit_call(e, reinterpret_cast<void*>(&jit_cond));
+            e.test_rr(R_AX, R_AX);
+            const u32 after = it.eip + en.len;
+            const u32 rel = en.bytes[en.len - 1];
+            const u32 target = after + u32(i32(i8(u8(rel))));
+            i32 internal = -1;
+            for (u32 m = 0; m < ctx.n; ++m)
+                if (ctx.items[m].eip == target) {
+                    internal = i32(m);
+                    break;
+                }
+            if (internal >= 0) {
+                ctx.jfix.emplace_back(e.jcc_rel32(5, 0), u32(internal));
+            } else {
+                const u32 jp = e.jcc_rel32(5, 0);
+                e.mov_cpu_imm32(off().eip, target);
+                ctx.esc.push_back(e.jmp_rel32(0));
+                const i32 rel = i32(e.pos()) - i32(jp + 4);
+                std::memcpy(e.data() + jp, &rel, 4);
+            }
+            ++k;
+            break;
+        }
+        case SJmp: {
+            const u32 after = it.eip + en.len;
+            const u32 target = en.opcode == 0xEB
+                ? after + u32(i32(i8(en.bytes[en.len - 1])))
+                : after + en.imm[0];
+            i32 internal = -1;
+            for (u32 m = 0; m < ctx.n; ++m)
+                if (ctx.items[m].eip == target) {
+                    internal = i32(m);
+                    break;
+                }
+            if (internal >= 0) {
+                ctx.jfix.emplace_back(e.jmp_rel32(0), u32(internal));
+            } else {
+                ctx.escape_eip(target);
+            }
+            ++k;
+            break;
+        }
+        default: { // SHelper
+            e.mov_rr32(R_CX, R_CPU);
+            e.mov_r32_imm(R_DX, it.slot);
+            emit_call(e, reinterpret_cast<void*>(&jit_exec_entry));
+            e.test_rr(R_AX, R_AX);
+            ctx.escape(); // fault: EIP = instruction start, interpreter re-runs it
+            if (it.ends) ctx.escape_eip(it.eip + en.len);
+            ctx.lf_pending = true; // handler may have left lazy state
+            ++k;
+            break;
+        }
+        }
+    }
+
+    // ---- epilogue ----
+    ctx.epilogue_pos = e.pos();
+    for (const u32 p : ctx.esc) {
+        const i32 rel = i32(ctx.epilogue_pos) - i32(p + 4);
+        std::memcpy(e.data() + p, &rel, 4);
+    }
+    for (const auto& [pos, target] : ctx.jfix) {
+        const i32 rel = i32(ctx.label[target]) - i32(pos + 4);
+        std::memcpy(e.data() + pos, &rel, 4);
+    }
+    e.mov_cpu_imm32(off().eip, ctx.eip_end);
+    e.mov_cpu_r32(off().gpr + 0, 12);
+    e.mov_cpu_r32(off().gpr + 4, 13);
+    e.mov_cpu_r32(off().gpr + 8, 14);
+    e.mov_cpu_r32(off().gpr + 12, 3);
+    e.mov_cpu_r32(off().gpr + 20, 5);
+    e.mov_cpu_r32(off().gpr + 24, 6);
+    e.mov_cpu_r32(off().gpr + 28, 7);
+    e.add_r64_imm(4, 0x28);
+    e.pop(14); e.pop(13); e.pop(12);
+    e.pop(7); e.pop(6); e.pop(5); e.pop(3);
+    e.pop(R_CPU);
+    e.ret();
+    if (!e.ok()) { ++g_jit_bail_ovf; return nullptr; }
+
+    // ---- record the unit ----
+    auto* u = new JitUnit{};
+    u->code = reinterpret_cast<void (*)(Cpu*)>(e.data());
+    u->first_slot = slot;
+    u->instrs = ctx.n;
+    u->eip_start = ctx.items[0].eip;
+    u->eip_end = ctx.eip_end;
+    u32 np = 0;
+    for (u32 i = 0; i < ctx.n && np < 4; ++i) {
+        const u32 pg = ctx.items[i].en->phys0 >> 12;
+        bool have = false;
+        for (u32 j = 0; j < np; ++j)
+            if (u->pages[j] == pg) have = true;
+        if (!have) {
+            u->pages[np] = pg;
+            u->gens[np] = c.page_gen_pub(pg << 12);
+            ++np;
+        }
+    }
+    u->n_pages = np;
+#ifdef _WIN32
+    DWORD old = 0;
+    if (!VirtualProtect(e.data(), e.pos(), PAGE_EXECUTE_READ, &old)) {
+        delete u;
+        return nullptr;
+    }
+    FlushInstructionCache(GetCurrentProcess(), e.data(), e.pos());
+    if (const char* dump = std::getenv("OLDBOX_JIT_DUMP")) {
+        FILE* f = std::fopen(dump, "ab");
+        if (f) {
+            std::fprintf(f, "UNIT slot=%u instrs=%u start=%08x end=%08x bytes=%u\n",
+                         slot, u->instrs, u->eip_start, u->eip_end, e.pos());
+            std::fwrite(e.data(), 1, e.pos(), f);
+            std::fprintf(f, "\n");
+            std::fclose(f);
+        }
+    }
+#endif
+    units_[slot] = u;
+    ++n_units_;
+    ++g_jit_stored;
+    return u;
+}
+
+extern u64 g_jit_compiles;
+extern u64 g_jit_runs;
+const void* oldbox_jit_stats() {
+    static std::string s;
+    s = std::format("compiles={} stored={} runs={} stop={} irq={} shadow={} invalid={}"
+                    " bail: full={} short={} env={} seg={} ovf={}",
+                    g_jit_compiles, g_jit_stored, g_jit_runs, g_jit_block_stop, g_jit_irq,
+                    g_jit_shadow, g_jit_invalid, g_jit_bail_full, g_jit_bail_short,
+                    g_jit_bail_env, g_jit_bail_seg, g_jit_bail_ovf);
+    return s.c_str();
+}
+
+} // namespace oldbox

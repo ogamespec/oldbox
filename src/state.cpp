@@ -771,6 +771,9 @@ public:
 };
 
 void save_machine_state(const Machine& machine, const std::string& path) {
+    // Arithmetic flags may be pending; the snapshot must hold EFLAGS as the
+    // guest would observe them.
+    const_cast<Machine&>(machine).cpu().finalize_flags();
     StateWriter payload;
     StateCodec::save_machine_all(machine, payload);
     StateHeader h{};

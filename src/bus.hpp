@@ -47,6 +47,13 @@ public:
 
     [[nodiscard]] u32 ram_size() const { return ram_size_; }
     [[nodiscard]] u8* ram_data() { return ram_.data(); }
+    // The 64 KiB plain-RAM page table and the debug-watch flag, for the CPU's
+    // fast load/store path (both fixed after construction).
+    [[nodiscard]] const u8* ram_page_map() const { return ram_pages_.data(); }
+    [[nodiscard]] bool debug_watch() const { return debug_watch_; }
+    // The CPU fast path must fall back to the bus while a write watch is
+    // armed: the watch sees bus-level stores only.
+    [[nodiscard]] bool write_watch_active() const { return static_cast<bool>(write_watch_); }
 
     void reset();
     void map_ram(u32 base, u32 size, u8* host);
@@ -83,7 +90,7 @@ public:
 
     void write8(u32 addr, u8 value) {
         const u32 a = addr & a20_mask_;
-        if (write_hook_) write_hook_(a, 1);
+        if (write_hook_fn_) write_hook_fn_(write_hook_ctx_, a, 1);
         if (!write_slow_required() && a < ram_size_ && ram_pages_[a >> 16]) [[likely]] {
             ram_base_[a] = value;
             return;
@@ -92,7 +99,7 @@ public:
     }
     void write16(u32 addr, u16 value) {
         const u32 a = addr & a20_mask_;
-        if (write_hook_) write_hook_(a, 2);
+        if (write_hook_fn_) write_hook_fn_(write_hook_ctx_, a, 2);
         if (!write_slow_required() && a < ram_size_ && a + 2 <= ram_size_ && (a & 0xffffu) <= 0xfffeu &&
             ram_pages_[a >> 16]) [[likely]] {
             put_le16(ram_base_ + a, value);
@@ -102,7 +109,7 @@ public:
     }
     void write32(u32 addr, u32 value) {
         const u32 a = addr & a20_mask_;
-        if (write_hook_) write_hook_(a, 4);
+        if (write_hook_fn_) write_hook_fn_(write_hook_ctx_, a, 4);
         if (!write_slow_required() && a < ram_size_ && a + 4 <= ram_size_ && (a & 0xffffu) <= 0xfffcu &&
             ram_pages_[a >> 16]) [[likely]] {
             put_le32(ram_base_ + a, value);
@@ -133,7 +140,7 @@ public:
         return read32_slow(addr);
     }
     void write8_raw(u32 addr, u8 value) {
-        if (write_hook_) write_hook_(addr, 1);
+        if (write_hook_fn_) write_hook_fn_(write_hook_ctx_, addr, 1);
         if (!write_slow_required() && addr < ram_size_ && ram_pages_[addr >> 16]) [[likely]] {
             ram_base_[addr] = value;
             return;
@@ -141,7 +148,7 @@ public:
         write8_slow(addr, value);
     }
     void write16_raw(u32 addr, u16 value) {
-        if (write_hook_) write_hook_(addr, 2);
+        if (write_hook_fn_) write_hook_fn_(write_hook_ctx_, addr, 2);
         if (!write_slow_required() && addr < ram_size_ && addr + 2 <= ram_size_ && (addr & 0xffffu) <= 0xfffeu &&
             ram_pages_[addr >> 16]) [[likely]] {
             put_le16(ram_base_ + addr, value);
@@ -150,7 +157,7 @@ public:
         write16_slow(addr, value);
     }
     void write32_raw(u32 addr, u32 value) {
-        if (write_hook_) write_hook_(addr, 4);
+        if (write_hook_fn_) write_hook_fn_(write_hook_ctx_, addr, 4);
         if (!write_slow_required() && addr < ram_size_ && addr + 4 <= ram_size_ && (addr & 0xffffu) <= 0xfffcu &&
             ram_pages_[addr >> 16]) [[likely]] {
             put_le32(ram_base_ + addr, value);
@@ -179,8 +186,14 @@ public:
     void set_a20_hook(std::function<void(bool)> cb) { a20_hook_ = std::move(cb); }
     // Notified for every memory write through the bus, whatever the master
     // (CPU, 8237 DMA or the host in tests).  The CPU uses it to invalidate
-    // its decode cache for the written physical range.
-    void set_write_hook(std::function<void(u32, u32)> cb) { write_hook_ = std::move(cb); }
+    // its decode cache for the written physical range.  A raw function
+    // pointer + context instead of std::function: this runs on every guest
+    // store from the hot interpreter path.
+    using WriteHookFn = void (*)(void*, u32, u32);
+    void set_write_hook(void* ctx, WriteHookFn fn) {
+        write_hook_ctx_ = ctx;
+        write_hook_fn_ = fn;
+    }
 
     [[nodiscard]] bool a20() const { return a20_; }
     void set_watch_pc(u16 cs, u16 ip) { watch_cs_ = cs; watch_ip_ = ip; }
@@ -244,7 +257,8 @@ private:
     u32 watch_lo_ = 0, watch_hi_ = 0;
     std::function<void(u32, u32, int)> write_watch_;
     std::function<void(bool)> a20_hook_;
-    std::function<void(u32, u32)> write_hook_;
+    WriteHookFn write_hook_fn_ = nullptr;
+    void* write_hook_ctx_ = nullptr;
     std::vector<u8> port80_history_;
 };
 

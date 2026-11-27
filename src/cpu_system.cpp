@@ -81,7 +81,9 @@ void Cpu::write_msr(u32 index, u64 value) {
     case 0x17a: mcg_status_ = value & 7u; return;
     case 0x17b: throw CpuException{13, 0, true}; // not present
     case 0x186: case 0x187: case 0x1d9: case 0x1db:
-        msr_[index] = value; return;
+        msr_[index] = value;
+        if (index <= 0x187) refresh_perf_en();
+        return;
     case 0xc1: perf_[0] = value & 0xffffffffffull; return;
     case 0xc2: perf_[1] = value & 0xffffffffffull; return;
     case 0x277: state_.pat = value; return;
@@ -306,6 +308,7 @@ void Cpu::do_task_switch(u16 selector, bool call, bool interrupt, bool iret) {
 
 
 void Cpu::enter_smm() {
+    sync_flags();
     if (state_.smm) { state_.smi_pending = true; return; }
     const u32 b = state_.smbase;
     auto w32 = [&](u32 off, u32 v) { bus_.write32(b + off, v); };
@@ -368,6 +371,7 @@ void Cpu::enter_smm() {
 }
 
 void Cpu::resume_smm() {
+    sync_flags();
     if (!state_.smm) { raise_exception(6); return; }
     const u32 b = state_.smbase;
     auto r32 = [&](u32 off) { return bus_.read32(b + off); };

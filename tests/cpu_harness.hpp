@@ -19,7 +19,9 @@ public:
         // CPU's decode cache.  A20 only affects addresses above the gate,
         // which the CPU tests never execute, so only the gate state needs to
         // track the bus.
-        bus.set_write_hook([this](u32 addr, u32 size) { cpu.invalidate_code(addr, size); });
+        bus.set_write_hook(this, [](void* self, u32 addr, u32 size) {
+            static_cast<CpuHarness*>(self)->cpu.invalidate_code(addr, size);
+        });
         bus.set_a20_hook([this](bool enabled) { cpu.set_a20(enabled); });
         reset_flat32();
     }
@@ -93,7 +95,7 @@ public:
         if (i < 4) cpu.state().gpr[i] = (cpu.state().gpr[i] & 0xffffff00u) | v;
         else cpu.state().gpr[i - 4] = (cpu.state().gpr[i - 4] & 0xffff00ffu) | (u32(v) << 8);
     }
-    [[nodiscard]] u32 flag(u32 f) const { return cpu.get_flag(f); }
+    [[nodiscard]] u32 flag(u32 f) { return cpu.get_flag(f); }
     [[nodiscard]] u32 eflags() const { return cpu.state().eflags; }
     [[nodiscard]] u32 eip() const { return cpu.state().eip; }
     [[nodiscard]] CpuState& state() { return cpu.state(); }
@@ -143,7 +145,7 @@ inline bool parity(u32 v) {
 struct RefFlags {
     bool cf = false, pf = false, af = false, zf = false, sf = false, of = false;
 };
-inline void check_flags(const CpuHarness& h, const RefFlags& f, int line) {
+inline void check_flags(CpuHarness& h, const RefFlags& f, int line) {
     auto fail = [&](const char* n, bool exp, bool got) {
         if (exp != got) oldbox::test::fail(__FILE__, line, std::format("flag {} expected {} got {}", n, exp, got));
     };

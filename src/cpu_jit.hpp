@@ -1,0 +1,61 @@
+#pragma once
+// Minimal native-code cache for the hottest guest shapes (the MDK class of
+// workloads: cmp/mov/jcc/jmp ALU loops).  Units compile straight-line runs of
+// lean-decoded instructions into x64 host code; everything outside the
+// supported subset stays on the block executor's interpreter path, which
+// remains the semantic reference.
+#include "common.hpp"
+#include <array>
+
+namespace oldbox {
+
+class Cpu;
+
+struct JitUnit {
+    void (*code)(Cpu*);
+    u32 first_slot = 0;
+    u32 instrs = 0;
+    u32 eip_start = 0, eip_end = 0;
+    u32 n_pages = 0;
+    std::array<u32, 4> pages{};
+    std::array<u32, 4> gens{};
+
+    // Entry validation: the unit's code pages must be untouched and the first
+    // entry must still be the one it was compiled from.
+    [[nodiscard]] bool valid(class Cpu& cpu) const;
+};
+
+class CpuJit {
+public:
+    explicit CpuJit(Cpu& cpu);
+    ~CpuJit();
+    CpuJit(const CpuJit&) = delete;
+    CpuJit& operator=(const CpuJit&) = delete;
+
+    [[nodiscard]] JitUnit* unit(u32 slot) { return units_[slot]; }
+    [[nodiscard]] JitUnit* const* unit_table() const { return units_.get(); }
+    JitUnit* compile(u32 slot);
+    void drop(u32 slot) { units_[slot] = nullptr; }
+    void reset();
+    [[nodiscard]] u64 compiled() const { return n_units_; }
+    [[nodiscard]] bool full() const { return n_units_ >= 4096u; }
+
+    struct Ctx;
+    friend struct Ctx;
+
+    // Cpu member offsets for the generated code (friend access).
+    struct Offsets {
+        u32 gpr, eip, cyc, ins, tag, phy, flg, ram, rpg, rsz, tck, irq, stp, prf, lfo, lfa, lfb, lfr, lfs;
+    };
+    static Offsets offsets();
+
+private:
+    Cpu& cpu_;
+    u8* code_ = nullptr;
+    std::size_t cap_ = 0, used_ = 0;
+    std::unique_ptr<JitUnit*[]> units_;
+    u32 slots_ = 0;
+    u64 n_units_ = 0;
+};
+
+} // namespace oldbox

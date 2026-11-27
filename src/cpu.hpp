@@ -154,6 +154,12 @@ struct ModRmTemplate {
 struct DecodeCacheEntry {
     u32 phys0 = 0, phys1 = 0; // physical page(s) spanned by the instruction
     u32 gen0 = 0, gen1 = 0;   // page generations at decode time
+    // Page-directory at decode time (low flag bits masked; 0 when paging is
+    // off).  Two CR3 values mapping the same physical page share otherwise
+    // identical entries; the fall-through and transfer links are only valid
+    // under the mapping they were resolved in, so the executor refuses to
+    // chain across a CR3 change.
+    u32 cr3 = 0;
     u64 key2 = 0;             // packed (cs_limit << 32) | ctx: one compare
     u8 len = 0;               // instruction length in bytes
     u8 opcode_ofs = 0;        // byte offset of the first opcode byte
@@ -183,9 +189,9 @@ public:
     void step();
     void run_cycles(u64 cycles);
 
-    void request_nmi() { state_.nmi_pending = true; }
-    void request_smi() { state_.smi_pending = true; }
-    void request_apic(int vector) { apic_vectors_.push_back(vector); }
+    void request_nmi() { state_.nmi_pending = true; stop(kStopNmi); }
+    void request_smi() { state_.smi_pending = true; stop(kStopSmi); }
+    void request_apic(int vector) { apic_vectors_.push_back(vector); stop(kStopApic); }
     void inject_machine_check(u32 bank, u64 status, u64 address = 0);
     [[nodiscard]] u64 mc_status(u32 bank) const { return bank < mc_status_.size() ? mc_status_[bank] : 0; }
     [[nodiscard]] u64 mcg_status() const { return mcg_status_; }
@@ -197,7 +203,10 @@ public:
     // A20 state as seen by the decode cache: the cache key is the bus-level
     // (gate-masked) physical address, so aliased writes above the gate
     // invalidate entries fetched through the other alias.
-    void set_a20(bool enabled) { state_.a20 = enabled; }
+    void set_a20(bool enabled) {
+        state_.a20 = enabled;
+        fast_a20_mask_ = enabled ? 0xffffffffu : ~0x100000u;
+    }
     // Cached PIC INT output.  The PIC calls this when a line, the IMR or an
     // EOI changes the request state; the interpreter then avoids the
     // acknowledge() call on every instruction.
@@ -206,6 +215,13 @@ public:
         irq_line_known_ = true;
     }
     void set_trace(std::function<void(const CpuState&, u16)> cb) { trace_ = std::move(cb); }
+    // Device-tick callback for the block executor: Machine installs its
+    // tick_devices batch here so the block loop can keep the exact 512-cycle
+    // tick cadence of the per-instruction scheduler.
+    void set_tick_callback(std::function<void(u64)> cb) { tick_cb_ = std::move(cb); }
+    void set_tick_enabled(bool v) { tick_cb_enabled_ = v; }
+    void sync_tick_reference(u64 now) { tick_last_ = now; }
+    void tick_check();
     void set_control_trace(std::function<void(std::string)> cb) { control_trace_ = std::move(cb); }
     // Called from the exception path before the CPU state is modified, so the
     // callback sees the faulting CS:IP, opcode and error code.
@@ -221,6 +237,26 @@ public:
     [[nodiscard]] Bus& bus() { return bus_; }
     [[nodiscard]] bool halted() const { return state_.halted; }
     [[nodiscard]] u64 instruction_count() const { return state_.instructions; }
+    // JIT surfaces (see cpu_jit.cpp): thin public wrappers over the private
+    // interpreter internals, used by the generated-code helpers.
+    [[nodiscard]] u32 fast_load_pub(u32 phys, int size) { return fast_load(phys, size); }
+    void fast_store_pub(u32 phys, u32 v, int size) { fast_store(phys, v, size); }
+    [[nodiscard]] static u32 size_mask_pub(int size) { return size_mask(size); }
+    void pub_set_add(u32 a, u32 b, u32 r, int size) { set_add(a, b, r, size); }
+    void pub_set_sub(u32 a, u32 b, u32 r, int size) { set_sub(a, b, r, size); }
+    void pub_set_logic(u32 r, int size) { set_logic(r, size); }
+    void pub_set_incdec(u32 a, u32 r, int size, bool inc) { set_incdec(a, r, size, inc); }
+    [[nodiscard]] bool cond_impl_pub(int cc) const { return cond_impl(cc); }
+    void pub_sync() { sync_flags(); }
+    [[nodiscard]] u32 dcache_slots_pub() const { return dcache_slots_; }
+    [[nodiscard]] const DecodeCacheEntry& dcache_entry(u32 i) const { return dcache_[i]; }
+    [[nodiscard]] u32 page_gen_pub(u32 phys) const { return page_gen(phys); }
+    [[nodiscard]] bool lf_pending_pub() const { return lf_op_ != 0; }
+    void jit_exec_one_cached(u32 slot);
+    void fatal_shutdown();
+    void set_jit_enabled(bool v);
+    // State snapshots and diagnostics must see materialized flags.
+    void finalize_flags() { sync_flags(); }
     [[nodiscard]] std::array<u32, 64> recent_pcs() const { return pc_ring_; }
     [[nodiscard]] u32 recent_pc_pos() const { return pc_ring_pos_; }
     [[nodiscard]] u32 mhz() const { return mhz_; }
@@ -302,8 +338,9 @@ public:
 
     void raise_exception(int vector, u32 error = 0, bool has_error = false);
     void deliver_interrupt(int vector, bool software = false);
-    [[nodiscard]] u32 get_flag(u32 f) const { return state_.eflags & f; }
-    void set_flag(u32 f, bool v) { if (v) state_.eflags |= f; else state_.eflags &= ~f; }
+    [[nodiscard]] u32 get_flag(u32 f); // materializes pending arithmetic flags
+    // Branchless so the flag writers in the hot handlers compile to a cmov.
+    void set_flag(u32 f, bool v) { sync_flags(); state_.eflags = (state_.eflags & ~f) | ((0u - u32(v)) & f); }
 
     // Used by the FPU and CPU tests.
     void fpu_push(long double v);
@@ -349,6 +386,7 @@ public:
 
 private:
     friend class X87;
+    friend class CpuJit;
     Bus& bus_;
     u32 mhz_;
     u32 tsc_mhz_ = 0;
@@ -377,6 +415,10 @@ private:
     std::array<u64, 5> mc_addr_{};
     std::array<u64, 5> mc_misc_{};
     InterruptAck irq_ack_;
+    std::function<void(u64)> tick_cb_;
+    bool tick_cb_enabled_ = true;
+    u64 tick_last_ = 0; // last device-tick reference (512-cycle cadence)
+    bool perf_en_ = false; // EVNTSEL0.EN cached: the counters run only when armed
     bool irq_line_ = false;
     bool irq_line_known_ = false; // false: standalone CPU tests poll irq_ack_ every instruction
     std::function<void(std::string)> control_trace_;
@@ -600,7 +642,24 @@ private:
     [[nodiscard]] u32 read_reg_index(int index, int size);
     void write_reg_index(int index, u32 v, int size);
 
-    [[nodiscard]] bool cond(int cc) const;
+    // Flags are computed lazily: ALU results store (op, a, b, r, size) and
+    // the six arithmetic flags materialize when something consumes them.
+    // Non-arithmetic flag bits (IF, TF, VM, ...) always live in eflags.
+    enum : u8 { LfNone, LfLogic, LfAdd, LfSub, LfInc, LfDec };
+    u8 lf_op_ = LfNone;
+    u32 lf_a_ = 0, lf_b_ = 0, lf_r_ = 0;
+    u8 lf_size_ = 4;
+    void lf_set(u8 op, u32 a, u32 b, u32 r, int size) {
+        // ADD/SUB/LOGIC rewrite CF/OF/AF outright and can overwrite a pending
+        // op safely; INC/DEC inherit the old CF, so they materialize first.
+        if ((op == LfInc || op == LfDec) && lf_op_ != LfNone) sync_flags();
+        lf_op_ = op; lf_a_ = a; lf_b_ = b; lf_r_ = r; lf_size_ = u8(size);
+    }
+    void sync_flags();
+    [[nodiscard]] bool lf_cf() const;
+    [[nodiscard]] bool lf_of() const;
+    [[nodiscard]] bool cond(int cc);
+    [[nodiscard]] bool cond_impl(int cc) const;
     void set_szp(u32 result, int size);
     void set_add(u32 a, u32 b, u32 result, int size, u32 carry = 0);
     void set_sub(u32 a, u32 b, u32 result, int size, u32 carry = 0);
@@ -653,6 +712,7 @@ private:
     void execute_grp4(u8 modrm_byte);
     void execute_grp5(u8 modrm_byte);
     void execute_string(u8 op);
+    void bulk_string(bool mov, u32 count);
     [[nodiscard]] u32 string_index(int i) const { return addrsize32_ ? state_.gpr[i] : (state_.gpr[i] & 0xffffu); }
     void set_string_index(int i, u32 v) {
         if (addrsize32_) state_.gpr[i] = v;
@@ -701,6 +761,15 @@ private:
     };
     std::unique_ptr<DecodeCacheEntry[]> dcache_;
     std::unique_ptr<PageGen[]> page_gen_;
+    // Fall-through links of the block executor: for each decoded instruction
+    // the slot index of the instruction that follows it in linear/physical
+    // order, or kNoDcacheLink until a link is proven and recorded.  A parallel
+    // array keeps the hot DecodeCacheEntry itself small.
+    std::unique_ptr<u32[]> dcache_next_;
+    // Per 4 KiB physical page: 1 when a decode entry exists in the page.  The
+    // write path consults it so page generations are bumped (and decodes
+    // invalidated) only where cached decodes can actually live.
+    std::unique_ptr<u8[]> code_page_;
     u32 dcache_slots_ = 0;   // power of two, >= kMinDecodeCacheSlots
     u32 dcache_shift_ = 0;   // 32 - log2(dcache_slots_)
     u32 page_gen_slots_ = 0; // power of two
@@ -708,6 +777,39 @@ private:
     u64 dcache_hits_ = 0;
     u64 dcache_misses_ = 0;
     bool dcache_lookup_enabled_ = true;
+    // Self-modifying-code watch of the block executor: while a block runs,
+    // block_watch_pages_ holds the physical pages its decodes live in.  Any
+    // store hitting one of them (detected in invalidate_code, on the rare
+    // code-page write path only) aborts the block so the rest of it is
+    // re-decoded, exactly as a fresh dcache_begin would demand.
+    static constexpr u32 kMaxBlockWatchPages = 12;
+    u32 block_watch_pages_[kMaxBlockWatchPages] = {};
+    u32 block_watch_count_ = 0;
+    bool block_watch_hit_ = false;
+    // One byte the block loop tests per instruction instead of six separate
+    // flags: bit 0 halted, 1 shutdown, 2 NMI pending, 3 SMI pending, 4 APIC
+    // vector queued, 5/6 SS/STI shadow, 7 self-mod watch hit.  Sites that set
+    // an underlying flag set the bit as well; step() clears the shadow bits
+    // when it consumes them, run_block clears the watch bit.
+    static constexpr u8 kStopHalted = 1u << 0;
+    static constexpr u8 kStopShutdown = 1u << 1;
+    static constexpr u8 kStopNmi = 1u << 2;
+    static constexpr u8 kStopSmi = 1u << 3;
+    static constexpr u8 kStopApic = 1u << 4;
+    static constexpr u8 kStopSsShadow = 1u << 5;
+    static constexpr u8 kStopStiShadow = 1u << 6;
+    static constexpr u8 kStopWatch = 1u << 7;
+    u8 block_stop_ = 0;
+    void stop(u8 bits) { block_stop_ = u8(block_stop_ | bits); }
+    void clear_stop(u8 bits) { block_stop_ = u8(block_stop_ & ~bits); }
+    void refresh_stop_flags() {
+        // Assign (not OR): every bit mirrors a bool, so a consumed condition
+        // must clear its bit, otherwise the block-executor gate would stick.
+        block_stop_ = (state_.halted ? kStopHalted : 0u) | (state_.shutdown ? kStopShutdown : 0u) |
+                      (state_.nmi_pending ? kStopNmi : 0u) | (state_.smi_pending ? kStopSmi : 0u) |
+                      (apic_vectors_.empty() ? 0u : kStopApic) | (ss_inhibit_ ? kStopSsShadow : 0u) |
+                      (sti_inhibit_ ? kStopStiShadow : 0u) | (block_watch_hit_ ? kStopWatch : 0u);
+    }
     // One in-flight instruction: the entry being recorded on a miss, the
     // entry being replayed on a hit.  A hit points straight into the cache
     // array (no per-instruction copy); flush_decode_cache() preserves the
@@ -719,16 +821,96 @@ private:
     u32 dcache_cur_ = 0;     // replay cursor into the hit entry's bytes
     u8 dcache_mrm_idx_ = 0;  // next ModRM template to consume on replay
     u8 dcache_imm_idx_ = 0;  // next pre-parsed immediate slot on replay
+    u16 dcache_prefix_state_ = 0xffffu; // prefixes currently applied to the CPU (0xffff = none/unknown)
+    // Cached RAM fast path: the Bus owns one contiguous RAM array and a
+    // 64 KiB page table, both fixed after construction, so the interpreter
+    // can load/store plain RAM without the region walk or the write-hook
+    // indirection (the decode invalidation is done inline on the code-page
+    // check below).
+    u8* fast_ram_ = nullptr;
+    const u8* fast_ram_pages_ = nullptr;
+    u32 fast_ram_size_ = 0;
+    u32 fast_a20_mask_ = 0xffffffffu;
+    bool bus_debug_watch_ = false;
+    bool bus_write_watch_ = false;
+    bool fast_disabled_ = false; // OLDBOX_NO_FASTSTORE: route through the bus (diagnostics)
 
     void dcache_begin();
-    void dcache_commit();
+    [[nodiscard]] u32 dcache_commit();
     void dcache_lean_execute(); // hot-subset execution straight from the entry
+    void dcache_lean_execute(const DecodeCacheEntry& e);
     [[nodiscard]] u8 dcache_lean_tag(const DecodeCacheEntry& e) const;
     [[nodiscard]] u32 dcache_context() const;
     [[nodiscard]] u32 page_gen(u32 phys) const;
     void bump_page_gen(u32 phys);
     [[nodiscard]] u16 pack_prefixes() const;
     void apply_prefixes(u16 p);
+
+    // --- JIT ---------------------------------------------------------------
+    // The native-code cache over the decode cache (see cpu_jit.hpp/cpp).
+    std::unique_ptr<class CpuJit> jit_;
+    std::unique_ptr<u16[]> dcache_hot_;
+    bool jit_enabled_ = false;
+
+    // --- Block executor ---------------------------------------------------
+    // Runs whole chains of decoded instructions per step() call.  dcache_begin
+    // splits into a pure lookup and the replay-arming so the block loop can
+    // arm each entry itself; fall-through and relative-transfer links make the
+    // next entry's lookup a single index load plus one compare.
+    static constexpr u32 kNoDcacheLink = 0xffffffffu;
+    static constexpr u32 kMaxBlockInstructions = 1024;
+    void dcache_mark_code(const DecodeCacheEntry& e);
+    [[nodiscard]] u32 dcache_slot(u32 phys, u64 key2) const;
+    [[nodiscard]] u32 decode_cr3() const;
+    [[nodiscard]] u32 dcache_lookup();                     // hit: slot; miss: record armed, kNoDcacheLink
+    void dcache_arm_hit(u32 idx);                          // replay-arming for slot idx
+    void dcache_arm_lean(u32 idx);                         // minimal arming for lean entries
+    void set_prefix_state(u16 p);                          // clear + apply in one, for the replay path
+    [[nodiscard]] static bool chain_breaks(const DecodeCacheEntry& e);
+    [[nodiscard]] u32 dcache_link_fallthrough(u32 idx, u32 next_phys, u64 key2);
+    [[nodiscard]] u32 block_enter(u32 target_eip);         // resolve a taken-transfer target to a slot
+    void finish_instruction();                             // per-instruction counters (shared epilogue)
+    void refresh_perf_en() { perf_en_ = (msr_[0x186] & (1ull << 22)) != 0; }
+    [[nodiscard]] bool can_block() const;
+    void run_block();
+    void refresh_fast_mem();
+    // Fast RAM access for the interpreter: plain RAM goes straight to the
+    // array (with the inline decode invalidation); anything else (MMIO, ROM,
+    // write watches) falls back to the bus, which keeps the write hook.
+    void fast_store(u32 phys, u32 v, int size) {
+        const u32 a = phys & fast_a20_mask_;
+        // Same page-boundary discipline as the Bus fast path: a multi-byte
+        // access must stay inside one 64 KiB plain-RAM page.
+        const bool whole = size == 1 ? (a < fast_ram_size_)
+                                     : (a + u32(size) <= fast_ram_size_ &&
+                                        (a & 0xffffu) <= u32(0x10000u - size));
+        if (!(bus_debug_watch_ | bus_write_watch_) && whole && fast_ram_pages_[a >> 16]) [[likely]] {
+            if (code_page_[(a >> 12) & (page_gen_slots_ - 1)]) [[unlikely]] {
+                const u32 page = a >> 12;
+                for (u32 i = 0; i < block_watch_count_; ++i)
+                    if (block_watch_pages_[i] == page) block_watch_hit_ = true;
+                bump_page_gen(a);
+            }
+            if (size == 1) fast_ram_[a] = u8(v);
+            else if (size == 2) put_le16(fast_ram_ + a, u16(v));
+            else put_le32(fast_ram_ + a, v);
+            return;
+        }
+        if (size == 1) bus_.write8(phys, u8(v));
+        else if (size == 2) bus_.write16(phys, u16(v));
+        else bus_.write32(phys, v);
+    }
+    [[nodiscard]] u32 fast_load(u32 phys, int size) const {
+        const u32 a = phys & fast_a20_mask_;
+        const bool whole = size == 1 ? (a < fast_ram_size_)
+                                     : (a + u32(size) <= fast_ram_size_ &&
+                                        (a & 0xffffu) <= u32(0x10000u - size));
+        if (!bus_debug_watch_ && whole && fast_ram_pages_[a >> 16]) [[likely]]
+            return size == 1 ? fast_ram_[a] : (size == 2 ? le16(fast_ram_ + a) : le32(fast_ram_ + a));
+        if (size == 1) return bus_.read8(phys);
+        if (size == 2) return bus_.read16(phys);
+        return bus_.read32(phys);
+    }
 };
 
 } // namespace oldbox

@@ -1,4 +1,5 @@
 #include "cpu.hpp"
+#include "cpu_jit.hpp"
 #include "cpu_exception.hpp"
 #include <algorithm>
 #include <bit>
@@ -7,6 +8,8 @@
 #include <limits>
 
 namespace oldbox {
+extern u64 g_jit_runs;
+extern u64 g_jit_block_stop, g_jit_irq, g_jit_shadow, g_jit_invalid;
 namespace {
 [[nodiscard]] u32 truncate(u32 v, int size) {
     if (size == 1) return v & 0xffu;
@@ -18,7 +21,33 @@ namespace {
     while (p < v) p <<= 1;
     return p;
 }
+// Temporary block-executor diagnostics (OLDBOX_BLOCK_STATS=1): block starts,
+// instructions per block and the reasons the block loop hands control back to
+// step().  Printed from status_text, removed once the hot path settles.
+struct BlockStats {
+    u64 runs = 0, instrs = 0;
+    u64 br_irq = 0, br_watch = 0, br_gate = 0, br_tf = 0, br_nolink = 0,
+        br_budget = 0, br_dyn = 0, br_fall = 0;
+    u64 lk_chain = 0, lk_empty = 0, lk_phys = 0, lk_cr3 = 0, lk_key = 0, lk_gen = 0, lk_stale = 0;
+    u64 br_stale = 0;
+    u64 op_sample[256] = {};   // opcode histogram, sampled
+    u64 op_total = 0;
+    u64 generic_ops[16] = {};
+    u64 ph_a = 0, ph_b = 0, ph_c = 0, ph_n = 0; // per-phase cycle accumulators
+    u64 cs_sample[8] = {};   // sampled instructions per CS selector
+    u32 cs_ids[8] = {};
+    u32 cs_n = 0;
+    u64 interrupts = 0;
+    u64 exceptions = 0;
+    u64 fall_eip[32] = {};
+    u32 fall_n = 0;
+};
+BlockStats g_block_stats;
+int g_no_blocks = -1;
+int g_no_faststore = -1;
+int g_no_cross = -1;
 }
+
 
 Cpu::Cpu(Bus& bus, u32 mhz, bool deschutes)
     : bus_(bus), mhz_(mhz), tsc_mhz_(mhz), deschutes_(deschutes) {
@@ -32,17 +61,44 @@ Cpu::Cpu(Bus& bus, u32 mhz, bool deschutes)
     page_gen_slots_ = std::max(16384u, next_pow2(pages));
     dcache_ = std::make_unique<DecodeCacheEntry[]>(dcache_slots_);
     page_gen_ = std::make_unique<PageGen[]>(page_gen_slots_);
+    dcache_next_ = std::make_unique<u32[]>(dcache_slots_);
+    dcache_hot_ = std::make_unique<u16[]>(dcache_slots_);
+    // Indexed like page_gen_ (masked, tag-aliased): decodes can live in ROM or
+    // PAM pages far above the RAM size, so the map must cover all of them.
+    code_page_ = std::make_unique<u8[]>(page_gen_slots_);
+    std::fill_n(dcache_next_.get(), dcache_slots_, kNoDcacheLink);
     tlb_tag_.fill(0xffffffffu);
     tlb_phys_.fill(0);
     tlb_flags_.fill(0);
+    refresh_fast_mem();
     reset();
+    // The JIT is opt-in while its code generator is being validated:
+    // OLDBOX_JIT=1 enables native units over the block executor.
+    set_jit_enabled(std::getenv("OLDBOX_JIT") != nullptr);
+}
+
+void Cpu::set_jit_enabled(bool v) {
+    jit_enabled_ = v;
+    if (v && !jit_) jit_ = std::make_unique<CpuJit>(*this);
 }
 
 Cpu::~Cpu() = default;
 
+void Cpu::refresh_fast_mem() {
+    fast_disabled_ = std::getenv("OLDBOX_NO_FASTSTORE") != nullptr;
+    fast_ram_ = bus_.ram_data();
+    fast_ram_pages_ = bus_.ram_page_map();
+    fast_ram_size_ = bus_.ram_size();
+    bus_debug_watch_ = bus_.debug_watch();
+    bus_write_watch_ = bus_.write_watch_active();
+    fast_a20_mask_ = state_.a20 ? 0xffffffffu : ~0x100000u;
+}
+
 void Cpu::reset() {
     vme_policy_fault_ = false;
     state_ = CpuState{};
+    block_stop_ = 0;
+    refresh_perf_en();
     tsc_frac_ = 0;
     state_.eflags = 0x00000002;
     state_.cr0 = 0x60000010;
@@ -104,12 +160,19 @@ void Cpu::flush_decode_cache() {
     }
     std::fill_n(dcache_.get(), dcache_slots_, DecodeCacheEntry{});
     std::fill_n(page_gen_.get(), page_gen_slots_, PageGen{});
+    std::fill_n(dcache_next_.get(), dcache_slots_, kNoDcacheLink);
+    std::fill_n(code_page_.get(), page_gen_slots_, u8(0));
     if (active_ptr) *active_ptr = active;
     dcache_epoch_ = 1;
     dcache_hits_ = 0;
     dcache_misses_ = 0;
     dcache_cur_ = 0;
     dcache_mrm_idx_ = 0;
+    dcache_prefix_state_ = 0xffffu;
+    block_watch_count_ = 0;
+    block_watch_hit_ = false;
+    if (jit_) jit_->reset();
+    if (dcache_hot_) std::fill_n(dcache_hot_.get(), dcache_slots_, u16(0));
 }
 
 u32 Cpu::dcache_context() const {
@@ -141,7 +204,24 @@ void Cpu::invalidate_code(u32 phys, u32 size) {
     u32 page = phys >> 12;
     const u32 last = (phys + size - 1) >> 12;
     for (;;) {
-        bump_page_gen(page << 12);
+        // Only pages that actually hold a cached decode need a generation
+        // bump; a store into plain data (stack, heap, video RAM) would
+        // otherwise pay the bump on every write.  The store self-mod watch of
+        // the block executor rides on the same check.
+        const u32 m = page & (page_gen_slots_ - 1);
+        if (code_page_[m]) {
+            // Block self-mod watch: is the written page one of the pages the
+            // currently running block decodes from?  Checked only here (on a
+            // code-page write), never on the per-instruction path.
+            for (u32 i = 0; i < block_watch_count_; ++i) {
+                if (block_watch_pages_[i] == page) {
+                    block_watch_hit_ = true;
+                    stop(kStopWatch);
+                    break;
+                }
+            }
+            bump_page_gen(page << 12);
+        }
         if (page == last) break;
         ++page;
     }
@@ -172,14 +252,40 @@ void Cpu::apply_prefixes(u16 p) {
     else seg_override_.reset();
 }
 
-void Cpu::dcache_begin() {
+// The decode-time page-directory: paging off makes everything identity
+// mapped, so CR3 is irrelevant and normalized to 0.
+u32 Cpu::decode_cr3() const {
+    return (state_.cr0 & 0x80000000u) ? (state_.cr3 & ~0xfffu) : 0;
+}
+
+// Physical address of the instruction following `e`, whose linear start is
+// `instr_start` and fall-through address `fall_eip`.  Inside one linear page
+// the physical layout is contiguous; a boundary crossing is signalled by
+// returning e.phys0 (the caller re-translates in that case).
+static u32 next_phys_of(const DecodeCacheEntry& e, u32 instr_start, u32 fall_eip) {
+    if ((instr_start & ~0xfffu) != (fall_eip & ~0xfffu)) return e.phys0;
+    return e.page_count == 2
+        ? e.phys1 + (e.len - (0x1000u - (e.phys0 & 0xfffu)))
+        : e.phys0 + e.len;
+}
+
+u32 Cpu::dcache_slot(u32 phys, u64 key2) const {
+    // Direct-mapped slot from a cheap shift/xor mix.  Folding the upper
+    // address bits into the low ones keeps page-aligned code (protected-mode
+    // segment bases) spread over the whole table, and the context term
+    // separates aliased code (same bytes executed in different
+    // modes/segments).  No multiply: the lookup runs on every instruction.
+    return (phys ^ (phys >> dcache_shift_) ^ u32(key2)) & (dcache_slots_ - 1);
+}
+
+u32 Cpu::dcache_lookup() {
     dcache_replay_ = false;
     dcache_record_ = false;
     dcache_hit_ = nullptr;
     dcache_cur_ = 0;
     dcache_mrm_idx_ = 0;
     dcache_imm_idx_ = 0;
-    if (!dcache_lookup_enabled_) return; // disabled: exact pre-cache execution path
+    if (!dcache_lookup_enabled_) return kNoDcacheLink; // disabled: exact pre-cache execution path
     const auto& cs = state_.seg[unsigned(SegReg::cs)];
     dcache_mask_ = state_.mode == CpuMode::protected_mode ? 0xffffffffu : 0xffffu;
     const u32 off = state_.eip & dcache_mask_;
@@ -191,49 +297,471 @@ void Cpu::dcache_begin() {
     // memory the bytes come from, so mask it exactly like the bus does.
     const u32 phys = translate(lin, false) & (state_.a20 ? 0xffffffffu : ~(1u << 20));
     const u32 ctx = dcache_context();
-    // Direct-mapped slot from a cheap shift/xor mix.  Folding the upper
-    // address bits into the low ones keeps page-aligned code (protected-mode
-    // segment bases) spread over the whole table, and the context term
-    // separates aliased code (same bytes executed in different
-    // modes/segments).  No multiply: the lookup runs on every instruction.
-    const u32 idx = (phys ^ (phys >> dcache_shift_) ^ ctx) & (dcache_slots_ - 1);
+    const u32 idx = dcache_slot(phys, ctx);
     const u64 key2 = (u64(cs.limit) << 32) | ctx;
     const DecodeCacheEntry& e = dcache_[idx];
-    if (e.phys0 == phys && e.key2 == key2 && e.len != 0 &&
+    const u32 cr3 = decode_cr3();
+    if (e.phys0 == phys && e.cr3 == cr3 && e.key2 == key2 && e.len != 0 &&
         e.gen0 == page_gen(e.phys0) &&
         (e.page_count == 1 || e.gen1 == page_gen(e.phys1))) {
-        // Cache hit: execute from the recorded decode, pointing straight
-        // into the cache array (no per-instruction copy).  EIP advances over
-        // the whole instruction at once: the replayed fetches are pure
-        // buffer reads, and relative branches computed by the handlers as
-        // eip+disp still resolve against the instruction end, exactly as on
-        // the decode path.
-        dcache_hit_ = &e;
-        dcache_replay_ = true;
-        dcache_cur_ = e.opcode_ofs;
-        if (e.prefixes) apply_prefixes(e.prefixes);
-        state_.eip = (state_.eip & ~dcache_mask_) | ((off + e.len) & dcache_mask_);
-        if (e.opcode_ofs) cycles_ += 2 * int(e.opcode_ofs);
         ++dcache_hits_;
-        return;
+        return idx;
     }
     // Cache miss: decode and record this execution.
     pending_ = DecodeCacheEntry{};
     pending_.phys0 = phys;
     pending_.gen0 = page_gen(phys);
+    pending_.cr3 = cr3;
     pending_.page_count = 1;
-    pending_.key2 = (u64(cs.limit) << 32) | ctx;
+    pending_.key2 = key2;
     dcache_record_ = true;
     ++dcache_misses_;
+    return kNoDcacheLink;
 }
 
-void Cpu::dcache_commit() {
-    if (!dcache_record_) return;
+void Cpu::dcache_arm_hit(u32 idx) {
+    // Cache hit: execute from the recorded decode, pointing straight
+    // into the cache array (no per-instruction copy).  EIP advances over
+    // the whole instruction at once: the replayed fetches are pure
+    // buffer reads, and relative branches computed by the handlers as
+    // eip+disp still resolve against the instruction end, exactly as on
+    // the decode path.
+    const DecodeCacheEntry& e = dcache_[idx];
+    dcache_hit_ = &e;
+    dcache_replay_ = true;
     dcache_record_ = false;
-    if (pending_.len == 0) return;
-    const u32 idx = (pending_.phys0 ^ (pending_.phys0 >> dcache_shift_) ^ u32(pending_.key2)) & (dcache_slots_ - 1);
+    dcache_cur_ = e.opcode_ofs;
+    dcache_mrm_idx_ = 0;
+    dcache_imm_idx_ = 0;
+    // Flat-mode code usually repeats the same (default) prefix word on every
+    // instruction; only a change needs the latch stores.
+    if (e.prefixes != dcache_prefix_state_) {
+        set_prefix_state(e.prefixes);
+        dcache_prefix_state_ = e.prefixes;
+    }
+    state_.eip = (state_.eip & ~dcache_mask_) | ((state_.eip + e.len) & dcache_mask_);
+    if (e.opcode_ofs) cycles_ += 2 * int(e.opcode_ofs);
+}
+
+void Cpu::dcache_begin() {
+    const u32 idx = dcache_lookup();
+    if (idx != kNoDcacheLink) dcache_arm_hit(idx);
+}
+
+// Minimal arming for entries that execute straight from the decoded record:
+// no replay cursor, no ModRM/immediate indices, no record flag.  Blocks only
+// run in protected mode, so the EIP advance needs no 16-bit mask.
+void Cpu::dcache_arm_lean(u32 idx) {
+    const DecodeCacheEntry& e = dcache_[idx];
+    dcache_hit_ = nullptr;
+    dcache_replay_ = false;
+    dcache_record_ = false;
+    if (e.prefixes != dcache_prefix_state_) {
+        set_prefix_state(e.prefixes);
+        dcache_prefix_state_ = e.prefixes;
+    }
+    state_.eip += e.len;
+    if (e.opcode_ofs) cycles_ += 2 * int(e.opcode_ofs);
+}
+
+void Cpu::set_prefix_state(u16 p) {
+    // The replay path never re-parses prefix bytes, so the "already seen"
+    // latches are always at their end-of-decode values.
+    opsize32_ = (p & 0x01u) != 0;
+    addrsize32_ = (p & 0x02u) != 0;
+    rep_ = (p & 0x04u) != 0;
+    repne_ = (p & 0x08u) != 0;
+    lock_ = (p & 0x10u) != 0;
+    if (p & 0x20u) seg_override_ = SegReg((p >> 6) & 7);
+    else seg_override_.reset();
+    opsize_prefix_seen_ = true;
+    addrsize_prefix_seen_ = true;
+}
+
+void Cpu::dcache_mark_code(const DecodeCacheEntry& e) {
+    const u32 mask = page_gen_slots_ - 1;
+    code_page_[(e.phys0 >> 12) & mask] = 1;
+    if (e.page_count == 2) code_page_[(e.phys1 >> 12) & mask] = 1;
+}
+
+u32 Cpu::dcache_commit() {
+    if (!dcache_record_) return kNoDcacheLink;
+    dcache_record_ = false;
+    if (pending_.len == 0) return kNoDcacheLink;
+    const u32 idx = dcache_slot(pending_.phys0, u32(pending_.key2));
     pending_.lean_tag = dcache_lean_tag(pending_);
     dcache_[idx] = pending_;
+    dcache_mark_code(pending_);
+    return idx;
+}
+
+// ---------------------------------------------------------------------------
+// Block executor
+// ---------------------------------------------------------------------------
+
+bool Cpu::can_block() const {
+    if (g_no_blocks < 0) g_no_blocks = std::getenv("OLDBOX_NO_BLOCKS") ? 1 : 0;
+    if (g_no_blocks) return false;
+    // The block executor needs the per-instruction interrupt model of step()
+    // to collapse into its cheap gate (IF AND PIC line), which holds only
+    // without the VME/PVI VIF games and outside SMM.  Debug facilities,
+    // tracing and the standalone-CPU mode (no wired PIC line) stay on the
+    // legacy path so their exact per-instruction semantics are untouched.
+    return dcache_lookup_enabled_ && irq_line_known_ && !trace_ && !memory_logging_ &&
+           state_.mode == CpuMode::protected_mode && (state_.cr4 & 3u) == 0 && !state_.smm &&
+           !state_.halted && !state_.shutdown && !state_.nmi_pending && !state_.smi_pending &&
+           apic_vectors_.empty() && !ss_inhibit_ && !sti_inhibit_ &&
+           (state_.dr[7] & 0x000000ffu) == 0 && // no breakpoints armed (reset DR7 is 0x400)
+           (state_.eflags & (TF | RF)) == 0;
+}
+
+bool Cpu::chain_breaks(const DecodeCacheEntry& e) {
+    // Instructions that can change the execution context while still falling
+    // through never link a fall-through, so blocks always end on them.
+    // Transfers that move EIP (jumps, calls, returns, interrupts) need no
+    // entry here: the fall-through check ends the block on them anyway.
+    const u8 op = e.opcode;
+    if (op == 0xcc || op == 0xcd || op == 0xce) return true; // int3/int/into
+    if (op == 0x0f) {
+        const u8 op2 = e.bytes[e.opcode_ofs + 1];
+        switch (op2) {
+        case 0x00: case 0x01:            // group 6/7: lldt/ltr/lgdt/lidt/lmsw/invlpg
+        case 0x06: case 0x08: case 0x09: // clts/invd/wbinvd
+        case 0x20: case 0x22: case 0x23: // mov to/from CR/DR: paging and debug state
+        case 0xaa:                       // rsm
+            return true;
+        default:
+            return false;
+        }
+    }
+    return false;
+}
+
+u32 Cpu::dcache_link_fallthrough(u32 idx, u32 next_phys, u64 key2) {
+    if (chain_breaks(dcache_[idx])) { ++g_block_stats.lk_chain; return kNoDcacheLink; }
+    const u32 next = dcache_slot(next_phys, u32(key2));
+    const DecodeCacheEntry& e2 = dcache_[next];
+    if (e2.len == 0) { ++g_block_stats.lk_empty; return kNoDcacheLink; }
+    if (e2.phys0 != next_phys) { ++g_block_stats.lk_phys; return kNoDcacheLink; }
+    if (e2.cr3 != dcache_[idx].cr3) { ++g_block_stats.lk_cr3; return kNoDcacheLink; }
+    if (e2.key2 != key2) { ++g_block_stats.lk_key; return kNoDcacheLink; }
+    if (e2.gen0 != page_gen(e2.phys0) ||
+        (e2.page_count == 2 && e2.gen1 != page_gen(e2.phys1))) { ++g_block_stats.lk_gen; return kNoDcacheLink; }
+    dcache_next_[idx] = next;
+    return next;
+}
+
+u32 Cpu::block_enter(u32 target_eip) {
+    // Resolve a taken relative transfer to a cached slot without returning to
+    // step().  The fault checks mirror dcache_lookup: a fetch fault at the
+    // target belongs to the target instruction, and the caller has already
+    // pointed opcode_ip_ at it.
+    if (!dcache_lookup_enabled_) return kNoDcacheLink;
+    const auto& cs = state_.seg[unsigned(SegReg::cs)];
+    dcache_mask_ = state_.mode == CpuMode::protected_mode ? 0xffffffffu : 0xffffu;
+    const u32 off = target_eip & dcache_mask_;
+    if (state_.mode == CpuMode::protected_mode && off > cs.limit) return kNoDcacheLink;
+    const u32 lin = cs.base + off;
+    const u32 phys = translate(lin, false) & (state_.a20 ? 0xffffffffu : ~(1u << 20));
+    const u32 ctx = dcache_context();
+    const u32 idx = dcache_slot(phys, ctx);
+    const u64 key2 = (u64(cs.limit) << 32) | ctx;
+    const u32 cr3 = decode_cr3();
+    const DecodeCacheEntry& e = dcache_[idx];
+    if (e.phys0 != phys || e.cr3 != cr3 || e.key2 != key2 || e.len == 0 ||
+        e.gen0 != page_gen(e.phys0) ||
+        (e.page_count == 2 && e.gen1 != page_gen(e.phys1))) return kNoDcacheLink;
+    ++dcache_hits_;
+    return idx;
+}
+
+void Cpu::run_block() {
+    // First instruction.  A miss decodes through the legacy path (whose
+    // faults step() already handles); a hit is validated by the lookup and
+    // armed by the loop below.
+    u32 idx = dcache_lookup();
+    const u64 instr_at_entry = state_.instructions;
+    ++g_block_stats.runs;
+    auto end_stats = [&]() { g_block_stats.instrs += state_.instructions - instr_at_entry; };
+    u64 key2 = 0;
+    u32 cur_page = 0xffffffffu;
+    u32 budget = kMaxBlockInstructions;
+    block_watch_count_ = 0;
+    block_watch_hit_ = false;
+    clear_stop(kStopWatch);
+    if (idx == kNoDcacheLink) {
+        execute_one();
+        idx = dcache_commit();
+        if (last_opcode_ != 0xcf && last_opcode_ != 0x0faau) state_.eflags &= ~RF;
+        finish_instruction();
+        tick_check();
+        if (idx == kNoDcacheLink) { end_stats(); return; }
+        const DecodeCacheEntry& e0 = dcache_[idx];
+        key2 = e0.key2;
+        // Fall-through from the freshly decoded instruction: same linear
+        // page links by physical contiguity, a linear page boundary
+        // re-translates (identical to the in-loop chain below; under paging
+        // phys0+len would point at an unrelated page).
+        const u32 mask = dcache_mask_;
+        const u32 start = opcode_ip_;
+        const u32 fall = (start & ~mask) | ((start + e0.len) & mask);
+        if (state_.eip != fall) { end_stats(); return; }
+        u32 next = kNoDcacheLink;
+        if ((start & ~0xfffu) == (fall & ~0xfffu)) {
+            const u32 next_phys = e0.page_count == 2
+                ? e0.phys1 + (e0.len - (0x1000u - (e0.phys0 & 0xfffu)))
+                : e0.phys0 + e0.len;
+            next = dcache_link_fallthrough(idx, next_phys, key2);
+        } else {
+            opcode_ip_ = fall;
+            next = block_enter(fall);
+        }
+        if (next == kNoDcacheLink) { end_stats(); return; }
+        idx = next;
+    } else {
+        key2 = dcache_[idx].key2;
+        // Native-code unit: entry validation (generations, EIP anchor, gates),
+        // then run compiled units back to back while the next anchor matches
+        // the EIP the previous unit left behind; the per-unit gates keep
+        // interrupt and tick parity with the interpreter.
+        if (jit_enabled_ && jit_) {
+            for (;;) {
+                JitUnit* u = jit_->unit(idx);
+                if (!u || block_stop_ != 0 || irq_line_ || ss_inhibit_ || sti_inhibit_ ||
+                    !u->valid(*this)) {
+                    if (u == nullptr && idx < dcache_slots_ && !jit_->full() &&
+                        ++dcache_hot_[idx] >= 64u) {
+                        dcache_hot_[idx] = 0;
+                        jit_->compile(idx);
+                    }
+                    break;
+                }
+                sync_flags();
+                ++g_jit_runs;
+                const u64 cyc_before = state_.cycles;
+                u->code(this);
+                // The unit keeps the exact per-instruction model itself.
+                if (idx < dcache_slots_) dcache_hot_[idx] = 0;
+                block_watch_count_ = 0;
+                block_watch_hit_ = false;
+                clear_stop(kStopWatch);
+                // A unit whose tick gate fired before its first instruction
+                // made no progress: hand control back so the interpreter (and
+                // the device tick) runs, exactly like a step() would.
+                if (state_.cycles == cyc_before) {
+                    state_.cycles += 1;
+                    break;
+                }
+                // locate the decode slot of the instruction the unit ended at
+                const u32 eip = state_.eip;
+                const auto& cs = state_.seg[unsigned(SegReg::cs)];
+                const u32 lin = cs.base + eip;
+                const u32 phys = translate(lin, false) & (state_.a20 ? 0xffffffffu : ~0x100000u);
+                const u32 c2 = dcache_context();
+                u32 next_idx = dcache_slot(phys, c2);
+                const DecodeCacheEntry& e2 = dcache_[next_idx];
+                const u64 k2 = (u64(cs.limit) << 32) | c2;
+                if (e2.len == 0 || e2.phys0 != phys || e2.cr3 != decode_cr3() ||
+                    e2.key2 != k2 || e2.gen0 != page_gen(e2.phys0)) {
+                    break;
+                }
+                idx = next_idx;
+            }
+            end_stats();
+            return;
+        }
+    }
+    for (;;) {
+        DecodeCacheEntry& e = dcache_[idx];
+        // Per-page work, once per page per pass: generation validation and
+        // registering the page with the self-modification watch.
+        const u32 pg = e.phys0 >> 12;
+        if (pg != cur_page) {
+            if (e.gen0 != page_gen(e.phys0) ||
+                (e.page_count == 2 && e.gen1 != page_gen(e.phys1))) break;
+            bool watched = false;
+            for (u32 i = 0; i < block_watch_count_; ++i)
+                if (block_watch_pages_[i] == pg) { watched = true; break; }
+            if (!watched) {
+                // Every page the block decodes from must stay in the watch
+                // set; once it is full a new page would be unguarded against
+                // self-modification, so the block ends here instead.
+                if (block_watch_count_ >= kMaxBlockWatchPages) break;
+                block_watch_pages_[block_watch_count_++] = pg;
+            }
+            cur_page = pg;
+        }
+        cycles_ = 0;
+        const u32 instr_start = state_.eip;
+        opcode_ip_ = instr_start;
+        // Copy the chain-relevant fields: the handler call may write memory,
+        // so the compiler would otherwise treat the entry as mutable.
+        const u32 e_len = e.len;
+        const u32 e_phys0 = e.phys0;
+        const u32 e_page2 = e.page_count;
+        const u32 e_cr3 = e.cr3;
+        const u8 e_tag = e.lean_tag;
+        const u64 t0 = (++g_block_stats.ph_n & 63) == 1 ? __rdtsc() : 0;
+        if (e_tag) dcache_arm_lean(idx);
+        else {
+            dcache_arm_hit(idx);
+            // The debug PC ring keeps step() granularity only on the legacy
+            // path; a block records its entry point once per run_block call.
+            pc_ring_[pc_ring_pos_++ & 63u] = (u32(state_.seg[1].selector) << 16) | (instr_start & 0xffffu);
+        }
+        const u64 t1 = t0 ? __rdtsc() : 0;
+        try {
+            if (e_tag) dcache_lean_execute(e);
+            else execute_one();
+        } catch (const CpuException& ex) {
+            // Restart the faulting instruction, exactly like the legacy step():
+            // handle_exception rewinds EIP to opcode_ip_.
+            opcode_ip_ = instr_start;
+            ++g_block_stats.exceptions;
+            handle_exception(ex.vector, ex.error, ex.has_error);
+            finish_instruction();
+            end_stats();
+            return;
+        } catch (const std::exception& ex) {
+            debug_pending_ = 0;
+            logf(LogLevel::error, "cpu", "fatal at {:04x}:{:08x}: {}",
+                 state_.seg[unsigned(SegReg::cs)].selector, instr_start, ex.what());
+            state_.shutdown = true; stop(kStopShutdown);
+            finish_instruction();
+            end_stats();
+            return;
+        }
+        // debug_pending_ can never be set inside a block (DR7 is disarmed at
+        // entry and MOV DR ends blocks), so only RF needs the one-instruction
+        // lifetime treatment here.
+        if (state_.eflags & RF) {
+            if (last_opcode_ != 0xcf && last_opcode_ != 0x0faau) state_.eflags &= ~RF;
+        }
+        const u64 t2 = t0 ? __rdtsc() : 0;
+        finish_instruction();
+        if ((state_.instructions & 0x3ff) == 0) {
+            ++g_block_stats.op_sample[e.opcode];
+            ++g_block_stats.op_total;
+            const u32 sel = state_.seg[1].selector;
+            u32 k = 0;
+            for (; k < g_block_stats.cs_n; ++k)
+                if (g_block_stats.cs_ids[k] == sel) break;
+            if (k == g_block_stats.cs_n && g_block_stats.cs_n < 8) {
+                g_block_stats.cs_ids[k] = sel;
+                ++g_block_stats.cs_n;
+            }
+            if (k < 8) ++g_block_stats.cs_sample[k];
+        }
+        tick_check();
+        if (t0) {
+            g_block_stats.ph_a += t1 - t0;
+            g_block_stats.ph_b += t2 - t1;
+            g_block_stats.ph_c += __rdtsc() - t2;
+        }
+        if (--budget == 0) { ++g_block_stats.br_budget; break; }
+        // --- gates: anything that needs the full step() machinery ----------
+        // dr7 and mode cannot change while falling through a block (MOV DR,
+        // LMSW and the CR writes are chain-breaking; protected-mode POPF
+        // cannot flip the mode), so the stop byte, the interrupt line/IF pair
+        // and the single-step flags are the only per-instruction tests.
+        if (block_stop_) {
+            if (block_stop_ & kStopWatch) { ++g_block_stats.br_watch; break; }
+            ++g_block_stats.br_gate;
+            break;
+        }
+        {
+            const u32 efl = state_.eflags;
+            if (irq_line_ && (efl & IF)) { ++g_block_stats.br_irq; break; }
+            if (efl & (TF | RF)) {
+                if (efl & TF) { ++g_block_stats.br_tf; break; }
+                if (last_opcode_ != 0xcf && last_opcode_ != 0x0faau) state_.eflags &= ~RF;
+            }
+        }
+        // --- fall-through chain --------------------------------------------
+        const u32 mask = dcache_mask_;
+        const u32 fall_eip = (instr_start & ~mask) | ((instr_start + e_len) & mask);
+        if (state_.eip == fall_eip) {
+            if ((instr_start & ~0xfffu) == (fall_eip & ~0xfffu)) {
+                // Same linear page: the physical layout is contiguous.
+                const u32 next_phys = e_page2 == 2
+                    ? dcache_[idx].phys1 + (e_len - (0x1000u - (e_phys0 & 0xfffu)))
+                    : e_phys0 + e_len;
+                u32 next = dcache_next_[idx];
+                if (next != kNoDcacheLink) {
+                    const DecodeCacheEntry& e2 = dcache_[next];
+                    if (e2.phys0 == next_phys && e2.cr3 == e.cr3 && e2.key2 == key2) {
+                        idx = next;
+                        continue;
+                    }
+                    // Stale link: the slot was evicted by a hash collision.
+                    // Drop it and link anew right away.
+                    dcache_next_[idx] = kNoDcacheLink;
+                    ++g_block_stats.lk_stale;
+                    next = kNoDcacheLink;
+                }
+                next = dcache_link_fallthrough(idx, next_phys, key2);
+                if (next != kNoDcacheLink) {
+                    const DecodeCacheEntry& e2 = dcache_[next];
+                    if (e2.phys0 == next_phys && e2.cr3 == e_cr3 && e2.key2 == key2) {
+                        idx = next;
+                        continue;
+                    }
+                }
+            } else {
+                // Linear page boundary: the next physical address comes from
+                // the current mapping, so re-translate every time (a fetch
+                // fault here belongs to the next instruction).  The link is
+                // deliberately not cached: a PTE edit or remap would make a
+                // cached one silently stale, and crossings are rare.
+                if (g_no_cross < 0) g_no_cross = std::getenv("OLDBOX_NO_CROSS") ? 1 : 0;
+                if (g_no_cross) break;
+                opcode_ip_ = fall_eip;
+                const u32 next = block_enter(fall_eip);
+                if (next != kNoDcacheLink) {
+                    const DecodeCacheEntry& e2 = dcache_[next];
+                    if (e2.cr3 == e_cr3 && e2.key2 == key2) {
+                        idx = next;
+                        continue;
+                    }
+                }
+            }
+            ++g_block_stats.br_fall;
+            if ((g_block_stats.br_fall & 1023) == 1 && g_block_stats.fall_n < 32)
+                g_block_stats.fall_eip[g_block_stats.fall_n++] =
+                    (u64(state_.seg[1].selector) << 48) | (u64(instr_start) << 16) | e.len;
+            break;
+        }
+        // --- taken relative transfer ---------------------------------------
+        // jcc/jmp rel/call rel/loop have static targets: continue the block at
+        // the destination instead of returning to step().  Dynamic transfers
+        // (ret, jmp reg/mem, int, ...) end the block here.
+        switch (e.lean_tag) {
+        case 6:  // jcc rel8
+        case 19: // jmp rel8
+        case 20: // jmp rel32/16
+        case 21: // call rel
+        case 41: // 0F jcc rel
+        case 48: // loop/jcxz
+            break;
+        default:
+            ++g_block_stats.br_dyn;
+            block_watch_count_ = 0;
+            block_watch_hit_ = false;
+            clear_stop(kStopWatch);
+            end_stats();
+            return;
+        }
+        // Taken relative transfer: resolve the target through the TLB (a
+        // fetch fault at the target is the target's fault).
+        opcode_ip_ = state_.eip;
+        idx = block_enter(state_.eip);
+        cur_page = 0xffffffffu;
+        if (idx == kNoDcacheLink) { ++g_block_stats.br_nolink; break; }
+    }
+    block_watch_count_ = 0;
+    block_watch_hit_ = false;
+    clear_stop(kStopWatch);
+    end_stats();
 }
 
 // Classifies an opcode for the lean (fully pre-parsed) execution path, or 0
@@ -310,7 +838,10 @@ u8 Cpu::dcache_lean_tag(const DecodeCacheEntry& e) const {
 // slots were captured at decode time; the semantics of each block below are
 // copied verbatim from the matching execute_one() cases.
 void Cpu::dcache_lean_execute() {
-    const DecodeCacheEntry& e = *dcache_hit_;
+    dcache_lean_execute(*dcache_hit_);
+}
+
+void Cpu::dcache_lean_execute(const DecodeCacheEntry& e) {
     const u8 op = e.opcode;
     last_opcode_ = op;
     cycles_ += 2;
@@ -356,14 +887,14 @@ void Cpu::dcache_lean_execute() {
         else { a = read_reg_index(t.reg_field, size); b = rm_read(t, size); }
         u32 r = 0;
         switch (kind) {
-        case 0: r = a + b; set_add(a, b, r, size); break;
-        case 1: r = a | b; set_logic(r, size); break;
-        case 2: { const u32 c = get_flag(CF) ? 1u : 0u; r = a + b + c; set_add(a, b, r, size, c); break; }
-        case 3: { const u32 c = get_flag(CF) ? 1u : 0u; r = a - b - c; set_sub(a, b, r, size, c); break; }
-        case 4: r = a & b; set_logic(r, size); break;
-        case 5: r = a - b; set_sub(a, b, r, size); break;
-        case 6: r = a ^ b; set_logic(r, size); break;
-        default: r = a - b; set_sub(a, b, r, size); break;
+        case 0: r = a + b; lf_set(LfAdd, a, b, r, size); break;
+        case 1: r = a | b; lf_set(LfLogic, a, b, r, size); break;
+        case 2: { const u32 c = get_flag(CF) ? 1u : 0u; r = a + b + c; lf_set(LfAdd, a, b + c, r, size); break; }
+        case 3: { const u32 c = get_flag(CF) ? 1u : 0u; r = a - b - c; lf_set(LfSub, a, b + c, r, size); break; }
+        case 4: r = a & b; lf_set(LfLogic, a, b, r, size); break;
+        case 5: r = a - b; lf_set(LfSub, a, b, r, size); break;
+        case 6: r = a ^ b; lf_set(LfLogic, a, b, r, size); break;
+        default: r = a - b; lf_set(LfSub, a, b, r, size); break;
         }
         if (kind != 7) {
             if (rm_dest) rm_write(t, r, size);
@@ -379,14 +910,14 @@ void Cpu::dcache_lean_execute() {
         const u32 a = size == 1 ? reg8(0) : (size == 2 ? reg16(0) : state_.gpr[0]);
         u32 r = 0;
         switch (kind) {
-        case 0: r = a + imm; set_add(a, imm, r, size); break;
-        case 1: r = a | imm; set_logic(r, size); break;
-        case 2: { const u32 c = get_flag(CF) ? 1u : 0u; r = a + imm + c; set_add(a, imm, r, size, c); break; }
-        case 3: { const u32 c = get_flag(CF) ? 1u : 0u; r = a - imm - c; set_sub(a, imm, r, size, c); break; }
-        case 4: r = a & imm; set_logic(r, size); break;
-        case 5: r = a - imm; set_sub(a, imm, r, size); break;
-        case 6: r = a ^ imm; set_logic(r, size); break;
-        default: r = a - imm; set_sub(a, imm, r, size); break;
+        case 0: r = a + imm; lf_set(LfAdd, a, imm, r, size); break;
+        case 1: r = a | imm; lf_set(LfLogic, a, imm, r, size); break;
+        case 2: { const u32 c = get_flag(CF) ? 1u : 0u; r = a + imm + c; lf_set(LfAdd, a, imm + c, r, size); break; }
+        case 3: { const u32 c = get_flag(CF) ? 1u : 0u; r = a - imm - c; lf_set(LfSub, a, imm + c, r, size); break; }
+        case 4: r = a & imm; lf_set(LfLogic, a, imm, r, size); break;
+        case 5: r = a - imm; lf_set(LfSub, a, imm, r, size); break;
+        case 6: r = a ^ imm; lf_set(LfLogic, a, imm, r, size); break;
+        default: r = a - imm; lf_set(LfSub, a, imm, r, size); break;
         }
         if (kind != 7) {
             if (size == 1) set_reg8(0, u8(r)); else if (size == 2) set_reg16(0, u16(r)); else set_reg(0, r);
@@ -399,7 +930,7 @@ void Cpu::dcache_lean_execute() {
         const bool inc = op < 0x48;
         const u32 a = read_reg_index(i, size);
         const u32 r = inc ? a + 1 : a - 1;
-        set_incdec(a, r, size, inc);
+        lf_set(inc ? LfInc : LfDec, a, 0, r, size);
         write_reg_index(i, r, size);
         break;
     }
@@ -424,14 +955,14 @@ void Cpu::dcache_lean_execute() {
         const u32 a = rm_read(t, size);
         u32 r = 0;
         switch (t.reg_field) {
-        case 0: r = a + imm; set_add(a, imm, r, size); break;
-        case 1: r = a | imm; set_logic(r, size); break;
-        case 2: { const u32 c = get_flag(CF) ? 1u : 0u; r = a + imm + c; set_add(a, imm, r, size, c); break; }
-        case 3: { const u32 c = get_flag(CF) ? 1u : 0u; r = a - imm - c; set_sub(a, imm, r, size, c); break; }
-        case 4: r = a & imm; set_logic(r, size); break;
-        case 5: r = a - imm; set_sub(a, imm, r, size); break;
-        case 6: r = a ^ imm; set_logic(r, size); break;
-        default: r = a - imm; set_sub(a, imm, r, size); break;
+        case 0: r = a + imm; lf_set(LfAdd, a, imm, r, size); break;
+        case 1: r = a | imm; lf_set(LfLogic, a, imm, r, size); break;
+        case 2: { const u32 c = get_flag(CF) ? 1u : 0u; r = a + imm + c; lf_set(LfAdd, a, imm + c, r, size); break; }
+        case 3: { const u32 c = get_flag(CF) ? 1u : 0u; r = a - imm - c; lf_set(LfSub, a, imm + c, r, size); break; }
+        case 4: r = a & imm; lf_set(LfLogic, a, imm, r, size); break;
+        case 5: r = a - imm; lf_set(LfSub, a, imm, r, size); break;
+        case 6: r = a ^ imm; lf_set(LfLogic, a, imm, r, size); break;
+        default: r = a - imm; lf_set(LfSub, a, imm, r, size); break;
         }
         if (t.reg_field != 7) rm_write(t, r, size);
         break;
@@ -439,7 +970,9 @@ void Cpu::dcache_lean_execute() {
     case 8: { // test r/m
         const int size = (op & 1) ? opsize() : 1;
         const ModRmTemplate& t = e.mrm[0];
-        set_logic(rm_read(t, size) & read_reg_index(t.reg_field, size), size);
+        const u32 a = rm_read(t, size);
+        const u32 r = a & read_reg_index(t.reg_field, size);
+        lf_set(LfLogic, a, r, r, size);
         break;
     }
     case 9: { // mov r/m
@@ -498,7 +1031,8 @@ void Cpu::dcache_lean_execute() {
         const u32 imm = size == 1 ? e.bytes[e.len - 1]
                                   : (e.imm_size[0] == 4 ? e.imm[0] : (e.imm[0] & 0xffffu));
         const u32 a = size == 1 ? reg8(0) : (size == 2 ? reg16(0) : state_.gpr[0]);
-        set_logic(a & imm, size);
+        const u32 r = a & imm;
+        lf_set(LfLogic, a, r, r, size);
         break;
     }
     case 18: { // mov r/m,imm (C7)
@@ -555,7 +1089,7 @@ void Cpu::dcache_lean_execute() {
             break;
         }
         case 2: rm_write(t, ~a, size); break;
-        case 3: { const u32 r = (0 - a) & mask; set_sub(0, a, r, size); rm_write(t, r, size); break; }
+        case 3: { const u32 r = (0 - a) & mask; lf_set(LfSub, 0, a, r, size); rm_write(t, r, size); break; }
         case 4: {
             if (size == 1) { const u16 r = u16(u32(reg8(0)) * (a & 0xffu)); set_reg16(0, r); set_flag(CF, (r & 0xff00u) != 0); set_flag(OF, (r & 0xff00u) != 0); }
             else if (size == 2) { const u32 r = u32(reg16(0)) * (a & 0xffffu); set_reg16(0, u16(r)); set_reg16(2, u16(r >> 16)); set_flag(CF, (r >> 16) != 0); set_flag(OF, (r >> 16) != 0); }
@@ -601,8 +1135,8 @@ void Cpu::dcache_lean_execute() {
     case 25: { // group 4 (FE)
         const ModRmTemplate& t = e.mrm[0];
         const u32 a = rm_read(t, 1);
-        if (t.reg_field == 0) { const u32 r = a + 1; set_incdec(a, r, 1, true); rm_write(t, r, 1); }
-        else if (t.reg_field == 1) { const u32 r = a - 1; set_incdec(a, r, 1, false); rm_write(t, r, 1); }
+        if (t.reg_field == 0) { const u32 r = a + 1; lf_set(LfInc, a, 0, r, 1); rm_write(t, r, 1); }
+        else if (t.reg_field == 1) { const u32 r = a - 1; lf_set(LfDec, a, 0, r, 1); rm_write(t, r, 1); }
         else raise_exception(6);
         break;
     }
@@ -610,8 +1144,8 @@ void Cpu::dcache_lean_execute() {
         const int size = opsize();
         const ModRmTemplate& t = e.mrm[0];
         switch (t.reg_field) {
-        case 0: { const u32 a = rm_read(t, size); const u32 r = a + 1; set_incdec(a, r, size, true); rm_write(t, r, size); break; }
-        case 1: { const u32 a = rm_read(t, size); const u32 r = a - 1; set_incdec(a, r, size, false); rm_write(t, r, size); break; }
+        case 0: { const u32 a = rm_read(t, size); const u32 r = a + 1; lf_set(LfInc, a, 0, r, size); rm_write(t, r, size); break; }
+        case 1: { const u32 a = rm_read(t, size); const u32 r = a - 1; lf_set(LfDec, a, 0, r, size); rm_write(t, r, size); break; }
         case 2: {
             const u32 target = rm_read(t, size) & (size == 2 ? 0xffffu : 0xffffffffu);
             trace_control("CALLI", target, stack_pointer());
@@ -924,10 +1458,12 @@ void Cpu::dcache_lean_execute() {
         if (op == 0x9c) {
             if (state_.mode == CpuMode::virtual86 && ((state_.eflags >> 12) & 3u) != 3u)
                 raise_exception(13, 0, true);
+            sync_flags();
             push_value(state_.eflags & (opsize32_ ? 0x00fcffffu : 0x0000ffffu), opsize());
         } else {
             if (state_.mode == CpuMode::virtual86 && ((state_.eflags >> 12) & 3u) != 3u)
                 raise_exception(13, 0, true);
+            sync_flags();
             const u32 f = pop_value(opsize());
             if (state_.mode == CpuMode::virtual86) {
                 if (opsize32_) {
@@ -964,6 +1500,8 @@ void Cpu::dcache_lean_execute() {
         }
         break;
     case 51: // sahf/lahf (0x9E/0x9F)
+        sync_flags();
+        sync_flags();
         if (op == 0x9e) state_.eflags = (state_.eflags & ~0xd5u) | (u32(reg8(4)) & 0xd5u);
         else set_reg8(4, u8(state_.eflags & 0xd5u));
         break;
@@ -1157,12 +1695,16 @@ void Cpu::flush_tlb(bool preserve_global) {
         tlb_tag_[i] = 0xffffffffu;
         tlb_flags_[i] = 0;
     }
+    // The block executor's transfer links point at entries resolved under
+    // the translations this flush discards; drop them together.
+    std::fill_n(dcache_next_.get(), dcache_slots_, kNoDcacheLink);
 }
 
 void Cpu::invalidate_tlb_page(u32 linear) {
     const u32 page = (linear >> 12) & 0x3ffu;
     tlb_tag_[page] = 0xffffffffu;
     tlb_flags_[page] = 0;
+    std::fill_n(dcache_next_.get(), dcache_slots_, kNoDcacheLink);
 }
 
 void Cpu::update_mode_from_cr0() {
@@ -1250,11 +1792,11 @@ u32 Cpu::translate_slow(u32 linear, bool write, bool supervisor) {
     return phys;
 }
 
-u8 Cpu::read_linear8(u32 addr) { return bus_.read8(translate(addr, false)); }
+u8 Cpu::read_linear8(u32 addr) { return u8(fast_load(translate(addr, false), 1)); }
 u16 Cpu::read_linear16(u32 addr) {
     if ((state_.cr0 & 0x80000000u) && (addr & 0xfffu) == 0xfffu)
         return u16(read_linear8(addr) | (u16(read_linear8(addr + 1)) << 8));
-    return bus_.read16(translate(addr, false));
+    return u16(fast_load(translate(addr, false), 2));
 }
 u32 Cpu::read_linear32(u32 addr) {
     if ((state_.cr0 & 0x80000000u) && (addr & 0xfffu) > 0xffcu) {
@@ -1262,7 +1804,7 @@ u32 Cpu::read_linear32(u32 addr) {
         for (u32 i = 0; i < 4; ++i) result |= u32(read_linear8(addr + i)) << (i * 8);
         return result;
     }
-    return bus_.read32(translate(addr, false));
+    return fast_load(translate(addr, false), 4);
 }
 void Cpu::write_linear8(u32 addr, u8 v) { bus_.write8(translate(addr, true), v); }
 void Cpu::write_linear16(u32 addr, u16 v) {
@@ -1277,7 +1819,7 @@ void Cpu::write_linear32(u32 addr, u32 v) {
         for (u32 i = 0; i < 4; ++i) write_linear8(addr + i, u8(v >> (i * 8)));
         return;
     }
-    bus_.write32(translate(addr, true), v);
+    fast_store(translate(addr, true), v, 4);
 }
 
 // Descriptor tables, the TSS and paging structures are accessed with
@@ -1316,8 +1858,7 @@ void Cpu::write_linear32_super(u32 addr, u32 v) {
 u32 Cpu::offset_mask(int address_size) const { return address_size == 2 ? 0xffffu : 0xffffffffu; }
 
 void Cpu::update_performance_counters(bool instruction, bool interrupt, u64 count) {
-    const u64 sel0 = msr_[0x186];
-    if ((sel0 & (1ull << 22)) == 0) return; // EN is in EVNTSEL0
+    if (!perf_en_) return; // EN is in EVNTSEL0, cached
     for (int i = 0; i < 2; ++i) {
         const u64 sel = msr_[0x186 + u32(i)];
         const u32 event = u32(sel & 0xffu);
@@ -1389,6 +1930,12 @@ u32 Cpu::loop_ip(u32 v) const {
 
 void Cpu::check_segment(SegReg s, u32 offset, u32 size, bool write) {
     const auto& sg = state_.seg[unsigned(s)];
+    // Fast path: a valid, present, expand-up, writable 32-bit data segment
+    // with a full-size limit (the flat-model shape) cannot fault unless the
+    // access itself wraps past the end of the address space.
+    if ((sg.access & 0x1eu) == 0x12u && sg.valid && sg.limit >= 0xfffffffcu) {
+        if (offset <= sg.limit - (u32(size == 0 ? 1 : size) - 1)) return;
+    }
     if (!sg.valid) { exception_gp(sg.selector & ~3u); return; }
     if (state_.mode == CpuMode::real) {
         // Real-address mode does not enforce 64 KiB segment limits; a 32-bit
@@ -1477,6 +2024,7 @@ void Cpu::clear_prefixes() {
     lock_ = false;
     seg_override_.reset();
     cycles_ = 0;
+    dcache_prefix_state_ = 0xffffu;
 }
 
 u8 Cpu::default_operand_size() const {
@@ -1678,13 +2226,87 @@ void Cpu::write_reg_index(int i, u32 v, int size) {
 }
 
 bool Cpu::parity(u8 v) { return (0x9669u >> ((v ^ (v >> 4)) & 0xf)) & 1; }
+
+// Materialize the pending arithmetic flags into EFLAGS.
+void Cpu::sync_flags() {
+    if (lf_op_ == LfNone) return;
+    const u32 m = size_mask(lf_size_);
+    const u32 a = lf_a_ & m, b = lf_b_ & m, r = lf_r_ & m;
+    const u32 sign = sign_bit(lf_size_);
+    u32 flags = state_.eflags & ~(CF | PF | AF | ZF | SF | OF);
+    switch (lf_op_) {
+    case LfLogic:
+        break; // CF, OF and AF cleared
+    case LfAdd:
+        if (u64(a) + u64(b) > m) flags |= CF;
+        if ((~(a ^ b) & (a ^ r)) & sign) flags |= OF;
+        if ((a ^ b ^ r) & 0x10u) flags |= AF;
+        break;
+    case LfSub:
+        if (a < b) flags |= CF;
+        if (((a ^ b) & (a ^ r)) & sign) flags |= OF;
+        if ((a ^ b ^ r) & 0x10u) flags |= AF;
+        break;
+    case LfInc:
+    case LfDec:
+        // INC/DEC leave CF alone (it stays whatever EFLAGS holds).
+        if (lf_op_ == LfInc) {
+            if (((a & sign) == 0) && ((r & sign) != 0)) flags |= OF; else flags &= ~OF;
+        } else {
+            if (((a & sign) != 0) && ((r & sign) == 0)) flags |= OF; else flags &= ~OF;
+        }
+        if ((a ^ r) & 0x10u) flags |= AF; else flags &= ~AF;
+        break;
+    }
+    if (r == 0) flags |= ZF;
+    if (r & sign) flags |= SF;
+    if (parity(u8(r))) flags |= PF;
+    state_.eflags = flags;
+    lf_op_ = LfNone;
+}
+
+// Single-flag reads for cond(): no full materialization, no EFLAGS traffic.
+bool Cpu::lf_cf() const {
+    const u32 m = size_mask(lf_size_);
+    const u32 a = lf_a_ & m, b = lf_b_ & m;
+    switch (lf_op_) {
+    case LfLogic: return false;
+    case LfAdd: return u64(a) + u64(b) > m;
+    case LfSub: return a < b;
+    case LfInc:
+    case LfDec: return (state_.eflags & CF) != 0; // preserved by INC/DEC
+    default: return (state_.eflags & CF) != 0;
+    }
+}
+
+bool Cpu::lf_of() const {
+    const u32 m = size_mask(lf_size_);
+    const u32 a = lf_a_ & m, b = lf_b_ & m, r = lf_r_ & m;
+    const u32 sign = sign_bit(lf_size_);
+    switch (lf_op_) {
+    case LfLogic: return false;
+    case LfAdd: return ((~(a ^ b) & (a ^ r)) & sign) != 0;
+    case LfSub: return (((a ^ b) & (a ^ r)) & sign) != 0;
+    case LfInc: return ((a & sign) == 0) && ((r & sign) != 0);
+    case LfDec: return ((a & sign) != 0) && ((r & sign) == 0);
+    default: return (state_.eflags & OF) != 0;
+    }
+}
+
+u32 Cpu::get_flag(u32 f) {
+    if (lf_op_ != LfNone) sync_flags();
+    return state_.eflags & f;
+}
+
 void Cpu::set_szp(u32 result, int size) {
+    sync_flags();
     result = truncate(result, size);
     set_flag(ZF, result == 0);
     set_flag(SF, (result & sign_bit(size)) != 0);
     set_flag(PF, parity(u8(result)));
 }
 void Cpu::set_add(u32 a, u32 b, u32 r, int size, u32 carry) {
+    sync_flags();
     const u32 m = size_mask(size);
     r &= m; a &= m; b &= m;
     const u64 full = u64(a) + u64(b) + u64(carry);
@@ -1694,6 +2316,7 @@ void Cpu::set_add(u32 a, u32 b, u32 r, int size, u32 carry) {
     set_szp(r, size);
 }
 void Cpu::set_sub(u32 a, u32 b, u32 r, int size, u32 carry) {
+    sync_flags();
     const u32 m = size_mask(size);
     r &= m; a &= m; b &= m;
     const u64 subtrahend = u64(b) + u64(carry);
@@ -1702,8 +2325,9 @@ void Cpu::set_sub(u32 a, u32 b, u32 r, int size, u32 carry) {
     set_flag(AF, ((a ^ b ^ r) & 0x10u) != 0);
     set_szp(r, size);
 }
-void Cpu::set_logic(u32 r, int size) { set_flag(CF, false); set_flag(OF, false); set_flag(AF, false); set_szp(r, size); }
+void Cpu::set_logic(u32 r, int size) { sync_flags(); set_flag(CF, false); set_flag(OF, false); set_flag(AF, false); set_szp(r, size); }
 void Cpu::set_incdec(u32 a, u32 r, int size, bool inc) {
+    sync_flags();
     const u32 m = size_mask(size);
     a &= m; r &= m;
     // Signed overflow for INC/DEC: INC overflows when a positive value wraps
@@ -1714,8 +2338,37 @@ void Cpu::set_incdec(u32 a, u32 r, int size, bool inc) {
     set_szp(r, size);
 }
 
-bool Cpu::cond(int cc) const {
-    const bool cf = get_flag(CF), zf = get_flag(ZF), sf = get_flag(SF), of = get_flag(OF), pf = get_flag(PF);
+bool Cpu::cond(int cc) {
+    if (lf_op_ != LfNone) {
+        switch (cc) {
+        case 0: return lf_of();
+        case 1: return !lf_of();
+        case 2: return lf_cf();
+        case 3: return !lf_cf();
+        case 4: return (lf_r_ & size_mask(lf_size_)) == 0;
+        case 5: return (lf_r_ & size_mask(lf_size_)) != 0;
+        case 6: return lf_cf() || (lf_r_ & size_mask(lf_size_)) == 0;
+        case 7: return !lf_cf() && (lf_r_ & size_mask(lf_size_)) != 0;
+        case 8: return (lf_r_ & sign_bit(lf_size_)) != 0;
+        case 9: return (lf_r_ & sign_bit(lf_size_)) == 0;
+        case 10: return parity(u8(lf_r_));
+        case 11: return !parity(u8(lf_r_));
+        case 12: return ((lf_r_ & sign_bit(lf_size_)) != 0) != lf_of();
+        case 13: return ((lf_r_ & sign_bit(lf_size_)) != 0) == lf_of();
+        case 14: return (lf_r_ & size_mask(lf_size_)) == 0 ||
+                        (((lf_r_ & sign_bit(lf_size_)) != 0) != lf_of());
+        default: return (lf_r_ & size_mask(lf_size_)) != 0 &&
+                        (((lf_r_ & sign_bit(lf_size_)) != 0) == lf_of());
+        }
+    }
+    return cond_impl(cc);
+}
+
+bool Cpu::cond_impl(int cc) const {
+    // LfNone here: plain EFLAGS reads, no materialization needed.
+    const bool cf = (state_.eflags & CF) != 0, zf = (state_.eflags & ZF) != 0,
+               sf = (state_.eflags & SF) != 0, of = (state_.eflags & OF) != 0,
+               pf = (state_.eflags & PF) != 0;
     switch (cc & 15) {
     case 0x0: return of;                    // O
     case 0x1: return !of;                   // NO
@@ -1845,7 +2498,7 @@ void Cpu::load_segment(SegReg seg, u16 selector) {
     // MOV SS / POP SS / LSS inhibit interrupts until after the following
     // instruction.  The Award flash utility's real-mode call thunk relies on
     // this when it switches stacks without CLI.
-    if (seg == SegReg::ss) ss_inhibit_ = true;
+    if (seg == SegReg::ss) { ss_inhibit_ = true; stop(kStopSsShadow); }
     if (state_.mode != CpuMode::protected_mode) {
         load_segment_8086(seg, selector);
         return;
@@ -2116,6 +2769,7 @@ void Cpu::do_far_return(int size, u16 extra) {
     clear_inaccessible_data_segments(sel & 3);
 }
 void Cpu::do_iret(int size) {
+    sync_flags();
     if (state_.mode == CpuMode::real) {
         const u32 off = pop_value(size);
         const u16 sel = u16(pop_value(size));
@@ -2221,6 +2875,7 @@ void Cpu::do_iret(int size) {
         nf &= ~VM;
     }
     if (old_cpl <= int((nf >> 12) & 3u)) nf = (nf & ~IF) | (flags & IF);
+    sync_flags();
     state_.eflags = nf | 2u;
     update_mode_from_cr0();
 }
@@ -2271,6 +2926,7 @@ void Cpu::deliver_interrupt(int vector, bool software) {
     } debug_suppress_guard(debug_suppress_);
     if (vector < 0 || vector > 255) return;
     last_interrupt_ = u32(vector);
+    sync_flags();
     const u32 old_flags = state_.eflags;
     const u16 old_cs = state_.seg[unsigned(SegReg::cs)].selector;
     const u32 old_eip = state_.eip;
@@ -2329,10 +2985,10 @@ void Cpu::deliver_interrupt(int vector, bool software) {
         }
     }
 
-    if (u32(vector) * 8 + 7 > state_.idtr_limit) { logf(LogLevel::error, "cpu", "IDT limit exceeded for vector {} (limit {:x})", vector, state_.idtr_limit); state_.shutdown = true; return; }
+    if (u32(vector) * 8 + 7 > state_.idtr_limit) { logf(LogLevel::error, "cpu", "IDT limit exceeded for vector {} (limit {:x})", vector, state_.idtr_limit); state_.shutdown = true; stop(kStopShutdown); return; }
     const u32 g = state_.idtr_base + u32(vector) * 8;
     const u8 type = read_linear8_super(g + 5);
-    if (!(type & 0x80)) { logf(LogLevel::error, "cpu", "IDT gate {} not present (type {:02x})", vector, type); state_.shutdown = true; return; }
+    if (!(type & 0x80)) { logf(LogLevel::error, "cpu", "IDT gate {} not present (type {:02x})", vector, type); state_.shutdown = true; stop(kStopShutdown); return; }
     const u8 attr = type & 0x1f;
     if (attr == 0x05) { // task gate
         const u16 task_sel = u16(read_linear8_super(g + 2) | (u16(read_linear8_super(g + 3)) << 8));
@@ -2343,7 +2999,7 @@ void Cpu::deliver_interrupt(int vector, bool software) {
         return;
     }
     const bool is32 = (attr & 0x0f) == 0x0e || (attr & 0x0f) == 0x0f;
-    if (!is32 && !((attr & 0x0f) == 0x06 || (attr & 0x0f) == 0x07)) { logf(LogLevel::error, "cpu", "bad gate type {:02x} for vector {}", attr, vector); state_.shutdown = true; return; }
+    if (!is32 && !((attr & 0x0f) == 0x06 || (attr & 0x0f) == 0x07)) { logf(LogLevel::error, "cpu", "bad gate type {:02x} for vector {}", attr, vector); state_.shutdown = true; stop(kStopShutdown); return; }
     if (v86 && !is32) throw CpuException{13, 0, true};
     u32 off = u32(read_linear8_super(g)) | (u32(read_linear8_super(g + 1)) << 8) |
               (u32(read_linear8_super(g + 6)) << 16) | (u32(read_linear8_super(g + 7)) << 24);
@@ -2462,6 +3118,91 @@ void Cpu::deliver_interrupt(int vector, bool software) {
     last_delivery_size_ = is32 ? 4 : 2;
 }
 
+// access-byte bit tests used by the string bulk path
+[[nodiscard]] static bool bit_test(u8 v, int bit) { return (v >> bit) & 1u; }
+
+// Forward dword-granular REP MOVSD (mov=true) / STOSD (mov=false) between
+// flat segments.  Both linear ranges are walked page by page: translate once
+// per page (the TLB hit is the common case), memcpy inside plain RAM, bump
+// generations of code pages once per page, and commit ESI/EDI/ECX after each
+// page so a page fault mid-string restarts with the remaining count, exactly
+// like the element-wise path.
+void Cpu::bulk_string(bool mov, u32 count) {
+    u64 src = mov ? (u64(state_.seg[unsigned(seg_override_.value_or(SegReg::ds))].base) + string_index(6))
+                  : 0;
+    u64 dst = u64(state_.seg[unsigned(SegReg::es)].base) + string_index(7);
+    const u32 fill = state_.gpr[0];
+    // Overlapping ranges must keep the element-wise copy order: restart the
+    // string with element granularity (the caller's loop handles it).
+    const u64 bytes = u64(count) * 4;
+    if (mov && src < dst + bytes && dst < src + bytes) {
+        state_.gpr[1] = count; // restore the full count for the element loop
+        return;
+    }
+    while (count) {
+        // dwords that fit before the next page boundary on either side
+        const u32 src_room = mov ? u32(0x1000u - (u32(src) & 0xfffu)) >> 2 : 0xffffffffu;
+        const u32 dst_room = u32(0x1000u - (u32(dst) & 0xfffu)) >> 2;
+        u32 n = count < src_room ? count : src_room;
+        if (dst_room < n) n = dst_room;
+        if (n == 0) {
+            // a single element straddles the next boundary: fall back to the
+            // element path for it (handles the page crossing), then continue
+            if (mov) {
+                const u32 v = read_mem(u32(src), 4, seg_override_.value_or(SegReg::ds));
+                write_mem(u32(dst), v, 4, SegReg::es);
+                advance_string(6, 4);
+            } else {
+                write_mem(u32(dst), fill, 4, SegReg::es);
+            }
+            advance_string(7, 4);
+            --count;
+            if (mov) src += 4;
+            dst += 4;
+            continue;
+        }
+        if (mov) {
+            const u32 spa = translate(u32(src), false) & fast_a20_mask_;
+            const u32 dpa = translate(u32(dst), true) & fast_a20_mask_;
+            // both sides must be plain RAM for the memcpy
+            const bool ram = spa < fast_ram_size_ && fast_ram_pages_[spa >> 16] &&
+                             dpa < fast_ram_size_ && fast_ram_pages_[dpa >> 16];
+            if (ram) {
+                std::memcpy(fast_ram_ + dpa, fast_ram_ + spa, size_t(n) * 4);
+                if (code_page_[(dpa >> 12) & (page_gen_slots_ - 1)]) {
+                    const u32 page = dpa >> 12;
+                    for (u32 i = 0; i < block_watch_count_; ++i)
+                        if (block_watch_pages_[i] == page) { block_watch_hit_ = true; stop(kStopWatch); }
+                    bump_page_gen(dpa);
+                }
+            } else {
+                for (u32 i = 0; i < n; ++i)
+                    write_mem(u32(dst) + i * 4, read_mem(u32(src) + i * 4, 4, seg_override_.value_or(SegReg::ds)), 4, SegReg::es);
+            }
+            advance_string(6, int(n) * 4);
+            src += u64(n) * 4;
+        } else {
+            const u32 dpa = translate(u32(dst), true) & fast_a20_mask_;
+            if (dpa < fast_ram_size_ && fast_ram_pages_[dpa >> 16]) {
+                u32* p = reinterpret_cast<u32*>(fast_ram_ + dpa);
+                for (u32 i = 0; i < n; ++i) p[i] = fill;
+                if (code_page_[(dpa >> 12) & (page_gen_slots_ - 1)]) {
+                    const u32 page = dpa >> 12;
+                    for (u32 i = 0; i < block_watch_count_; ++i)
+                        if (block_watch_pages_[i] == page) { block_watch_hit_ = true; stop(kStopWatch); }
+                    bump_page_gen(dpa);
+                }
+            } else {
+                for (u32 i = 0; i < n; ++i)
+                    write_mem(u32(dst) + i * 4, fill, 4, SegReg::es);
+            }
+        }
+        advance_string(7, int(n) * 4);
+        dst += u64(n) * 4;
+        count -= n;
+    }
+}
+
 void Cpu::execute_string(u8 op) {
     const int size = (op & 1) ? opsize() : 1;
     int kind = 0;
@@ -2474,6 +3215,29 @@ void Cpu::execute_string(u8 op) {
     if (rep_ && count == 0) return;
     const bool direction = get_flag(DF);
     const int delta = direction ? -size : size;
+    // Bulk path for the video-blit shapes (forward REP MOVSD/STOSD between
+    // plain-RAM flat segments): translates page by page and memcpys, so the
+    // per-element segment/alignment/TLB work collapses into a few checks per
+    // 4 KiB.  A fault mid-run commits progress page by page, exactly like the
+    // element-wise restart after a #PF.
+    if (rep_ && size == 4 && !direction && (kind == 0 || (kind == 2 && (op == 0xaa || op == 0xab))) &&
+        addrsize32_ && cpl() != 3 && (state_.dr[7] & 0x000000ffu) == 0) {
+        const SegReg src_seg = kind == 0 ? seg_override_.value_or(SegReg::ds) : SegReg::ds;
+        const auto& ss = state_.seg[unsigned(src_seg)];
+        const auto& sd = state_.seg[unsigned(SegReg::es)];
+        // Flat, expand-up, present data segments on both sides (the same
+        // predicate check_segment would enforce per element).
+        const bool flat = ss.valid && !bit_test(ss.access, 2) && bit_test(ss.access, 4) && ss.limit >= 0xfffffffcu &&
+                          sd.valid && !bit_test(sd.access, 2) && bit_test(sd.access, 4) && sd.limit >= 0xfffffffcu;
+        if (flat) {
+            bulk_string(kind == 0, count);
+            // The bulk loop consumes the whole REP count; mirror it in ECX
+            // exactly like the element-wise loop would.
+            if (addrsize32_) state_.gpr[1] = 0;
+            else set_reg16(1, 0);
+            return;
+        }
+    }
     for (u32 i = 0; i < count; ++i) {
         if (kind == 0) {
             const u32 v = read_mem(string_index(6), size, seg_override_.value_or(SegReg::ds));
@@ -2531,7 +3295,7 @@ bool Cpu::io_allowed(u16 port) {
 void Cpu::inject_machine_check(u32 bank, u64 status, u64 address) {
     if (bank >= mc_status_.size()) return;
     if (mcg_status_ & 0x4u) { // a second machine check while MCIP is set shuts down
-        state_.shutdown = true;
+        state_.shutdown = true; stop(kStopShutdown);
         return;
     }
     mc_status_[bank] = status;
@@ -2541,7 +3305,7 @@ void Cpu::inject_machine_check(u32 bank, u64 status, u64 address) {
         try {
             deliver_interrupt(18);
         } catch (...) {
-            state_.shutdown = true;
+            state_.shutdown = true; stop(kStopShutdown);
         }
     }
 }
@@ -2624,9 +3388,9 @@ void Cpu::handle_exception(int vector, u32 error, bool has_error) {
         }
     } catch (const CpuException& nested) {
         logf(LogLevel::warn, "cpu", "fault {} err={} while delivering exception {}", nested.vector, nested.error, vector);
-        state_.shutdown = true;
+        state_.shutdown = true; stop(kStopShutdown);
     } catch (...) {
-        state_.shutdown = true;
+        state_.shutdown = true; stop(kStopShutdown);
     }
 }
 
@@ -2638,14 +3402,16 @@ void Cpu::step() {
     const bool irq_shadow = ss_inhibit_ || sti_inhibit_;
     ss_inhibit_ = false;
     sti_inhibit_ = false;
+    clear_stop(kStopSsShadow | kStopStiShadow);
     const bool ints_on = interrupts_enabled();
     // A wired PIC keeps irq_line_ current; a standalone CPU (unit tests) has
     // no line source and must poll the acknowledge callback as before.
     const bool irq_candidate = !irq_line_known_ || irq_line_;
+    refresh_stop_flags();
     if (state_.halted) {
         state_.cycles += 1;
         if (state_.smi_pending && !state_.smm) { enter_smm(); return; }
-        if (state_.nmi_pending && !state_.smm) { state_.halted = false; state_.nmi_pending = false; deliver_interrupt(2); }
+        if (state_.nmi_pending && !state_.smm) { state_.halted = false; state_.nmi_pending = false; clear_stop(kStopNmi | kStopHalted); deliver_interrupt(2); }
         else if (ints_on && irq_candidate) {
             if (irq_ack_) { int v = irq_ack_(); if (v >= 0) { state_.halted = false; deliver_interrupt(v); } }
         }
@@ -2663,8 +3429,10 @@ void Cpu::step() {
     }
     if (state_.nmi_pending && !state_.smm) {
         state_.nmi_pending = false;
+        clear_stop(kStopNmi);
         deliver_interrupt(2);
         state_.halted = false;
+        clear_stop(kStopHalted);
     } else if (!state_.smm && !irq_shadow && ints_on && irq_candidate) {
         const int v = irq_ack_ ? irq_ack_() : -1;
         if (v >= 0) {
@@ -2685,11 +3453,15 @@ void Cpu::step() {
         try {
             deliver_interrupt(1);
         } catch (...) {
-            state_.shutdown = true;
+            state_.shutdown = true; stop(kStopShutdown);
         }
     } else {
         bool completed = false;
         try {
+            if (can_block()) {
+                run_block(); // executes whole instruction chains, with its own fault handling
+                return;
+            }
             dcache_begin();
             if (dcache_hit_ && dcache_hit_->lean_tag) dcache_lean_execute();
             else execute_one();
@@ -2699,7 +3471,7 @@ void Cpu::step() {
         } catch (const std::exception& ex) {
             debug_pending_ = 0;
             logf(LogLevel::error, "cpu", "fatal at {:04x}:{:08x}: {}", state_.seg[unsigned(SegReg::cs)].selector, state_.eip, ex.what());
-            state_.shutdown = true;
+            state_.shutdown = true; stop(kStopShutdown);
         }
         if (completed) {
             dcache_commit();
@@ -2712,7 +3484,7 @@ void Cpu::step() {
                 try {
                     deliver_interrupt(1);
                 } catch (...) {
-                    state_.shutdown = true;
+                    state_.shutdown = true; stop(kStopShutdown);
                 }
             } else if (last_opcode_ != 0xcf && last_opcode_ != 0x0faau) {
                 // RF lives for exactly one instruction after IRET/RSM.
@@ -2720,10 +3492,60 @@ void Cpu::step() {
             }
         }
     }
+    finish_instruction();
+}
+
+// One decoded instruction through the normal interpreter paths, for the JIT's
+// single-entry fallback.  The unit emits its own cycle/instruction counters,
+// so this must not add any.
+void Cpu::jit_exec_one_cached(u32 slot) {
+    const DecodeCacheEntry& e = dcache_[slot];
+    dcache_hit_ = &e;
+    dcache_replay_ = true;
+    dcache_record_ = false;
+    dcache_mask_ = 0xffffffffu;
+    dcache_cur_ = e.opcode_ofs;
+    dcache_mrm_idx_ = 0;
+    dcache_imm_idx_ = 0;
+    if (e.prefixes != dcache_prefix_state_) {
+        set_prefix_state(e.prefixes);
+        dcache_prefix_state_ = e.prefixes;
+    }
+    opcode_ip_ = state_.eip;
+    state_.eip = state_.eip + e.len;
+    if (e.lean_tag) dcache_lean_execute();
+    else execute_one();
+    dcache_hit_ = nullptr;
+    dcache_replay_ = false;
+    dcache_cur_ = 0;
+}
+
+void Cpu::fatal_shutdown() {
+    debug_pending_ = 0;
+    logf(LogLevel::error, "cpu", "fatal at {:04x}:{:08x}",
+         state_.seg[unsigned(SegReg::cs)].selector, state_.eip);
+    state_.shutdown = true;
+    stop(kStopShutdown);
+}
+
+// The single device-tick cadence gate (512 cycles per batch, as the classic
+// per-instruction scheduler did).  Used by the block loop and by Machine's
+// run_to loop; the reference lives here so both paths stay in lockstep.
+void Cpu::tick_check() {
+    const u64 now = state_.cycles;
+    if (now - tick_last_ < 512) return;
+    tick_last_ = now;
+    if (tick_cb_enabled_ && tick_cb_) tick_cb_(now);
+}
+
+// The per-instruction accounting tail shared by the legacy step() path and
+// the block executor.
+void Cpu::finish_instruction() {
     update_performance_counters(true, false);
     state_.instructions++;
-    state_.cycles += u64(std::max(cycles_, 1));
-    advance_tsc(u64(std::max(cycles_, 1)));
+    const u64 c = u64(std::max(cycles_, 1));
+    state_.cycles += c;
+    advance_tsc(c);
     if (trace_) trace_current();
 }
 
@@ -3080,8 +3902,9 @@ void Cpu::execute_one() {
         update_mode_from_cr0();
         break;
     }
-    case 0x9e: state_.eflags = (state_.eflags & ~0xd5u) | (u32(reg8(4)) & 0xd5u); break; // SAHF
-    case 0x9f: set_reg8(4, u8(state_.eflags & 0xd5u)); break; // LAHF
+    case 0x9e: sync_flags();
+        state_.eflags = (state_.eflags & ~0xd5u) | (u32(reg8(4)) & 0xd5u); break; // SAHF
+    case 0x9f: sync_flags(); set_reg8(4, u8(state_.eflags & 0xd5u)); break; // LAHF
     case 0xa0: case 0xa1: case 0xa2: case 0xa3: {
         const int size = (op & 1) ? opsize() : 1;
         const u32 off = addrsize32_ ? fetch32() : fetch16();
@@ -3176,7 +3999,7 @@ void Cpu::execute_one() {
     case 0xef: if (opsize32_) ioport_write(4, state_.gpr[0]); else ioport_write(2, reg16(0)); break;
     case 0x0f: execute_0f(); break;
     case 0xf1: trace_control("INT1", 0, stack_pointer()); deliver_interrupt(1, false); break; // ICEBP
-    case 0xf4: if (state_.mode != CpuMode::real && cpl() != 0) raise_exception(13, 0, true); state_.halted = true; break;
+    case 0xf4: if (state_.mode != CpuMode::real && cpl() != 0) raise_exception(13, 0, true); state_.halted = true; stop(kStopHalted); break;
     case 0xf5: set_flag(CF, !get_flag(CF)); break;
     case 0xf6: case 0xf7: execute_grp3(op); break;
     case 0xf8: set_flag(CF, false); break;
@@ -3215,7 +4038,7 @@ void Cpu::do_cli() {
 }
 
 void Cpu::do_sti() {
-    if (state_.mode == CpuMode::real) { set_flag(IF, true); sti_inhibit_ = true; return; }
+    if (state_.mode == CpuMode::real) { set_flag(IF, true); sti_inhibit_ = true; stop(kStopStiShadow); return; }
     const u32 iopl = (state_.eflags >> 12) & 3u;
     if (state_.mode == CpuMode::virtual86) {
         if (state_.cr4 & 1u) {
@@ -3231,17 +4054,20 @@ void Cpu::do_sti() {
             raise_exception(13, 0, true);
         }
         sti_inhibit_ = true;
+        stop(kStopStiShadow);
         return;
     }
     if ((state_.cr4 & 2u) && cpl() == 3 && iopl < 3u) {
         if (state_.eflags & VIP) raise_exception(13, 0, true);
         state_.eflags |= VIF;
         sti_inhibit_ = true;
+        stop(kStopStiShadow);
         return;
     }
     if (cpl() > int(iopl)) raise_exception(13, 0, true);
     set_flag(IF, true);
     sti_inhibit_ = true;
+    stop(kStopStiShadow);
 }
 
 void Cpu::execute_grp1(u8 opcode) {
@@ -3464,6 +4290,62 @@ void Cpu::fpu_update_tag() {
     for (int phys = 0; phys < 8; ++phys) {
         if (state_.fpu[phys].empty) state_.fpu_tag |= u16(3u << (phys * 2));
     }
+}
+
+
+
+// Temporary block-executor diagnostics (OLDBOX_BLOCK_STATS=1): block starts,
+// instructions per block and the reasons the block loop hands control back to
+// step().  Printed from Machine::status_text; removed once the hot path
+// settles.
+const void* oldbox_block_stats() {
+    static std::string s;
+    const unsigned long long n = g_block_stats.instrs;
+    const unsigned long long r = g_block_stats.runs;
+    s = std::format("runs={} instrs={} avg={:.2f}  breaks: budget={} dyn={} fall={} gate={} nolink={} tf={} watch={} irq={}",
+                    r, n, r ? double(n) / double(r) : 0.0,
+                    g_block_stats.br_budget, g_block_stats.br_dyn, g_block_stats.br_fall,
+                    g_block_stats.br_gate, g_block_stats.br_nolink,
+                    g_block_stats.br_tf, g_block_stats.br_watch, g_block_stats.br_irq);
+    s += std::format("  links: chain={} empty={} phys={} cr3={} key={} gen={} stale={}",
+                     g_block_stats.lk_chain, g_block_stats.lk_empty, g_block_stats.lk_phys,
+                     g_block_stats.lk_cr3, g_block_stats.lk_key, g_block_stats.lk_gen,
+                     g_block_stats.lk_stale);
+    s += std::format(" br_stale={}", g_block_stats.br_stale);
+    s += " cs:";
+    for (u32 k = 0; k < g_block_stats.cs_n; ++k)
+        s += std::format(" {:04x}:{:.1f}%", g_block_stats.cs_ids[k],
+                         100.0 * double(g_block_stats.cs_sample[k]) / double(g_block_stats.op_total));
+    s += std::format(" exceptions={}", g_block_stats.exceptions);
+    if (g_block_stats.ph_n) {
+        const double n = double(g_block_stats.ph_n >> 6 << 6);
+        s += std::format(" phA={:.1f} phB={:.1f} phC={:.1f} cycles/inst={:.1f}",
+                         g_block_stats.ph_a / n, g_block_stats.ph_b / n, g_block_stats.ph_c / n,
+                         double(g_block_stats.ph_a + g_block_stats.ph_b + g_block_stats.ph_c) / n);
+    }
+    {
+        // top-16 sampled opcodes
+        u32 idx[16] = {};
+        for (u32 k = 0; k < 16; ++k) {
+            u32 best = 0;
+            for (u32 j = 0; j < 256; ++j) {
+                bool used = false;
+                for (u32 m = 0; m < k; ++m) if (idx[m] == j) used = true;
+                if (!used && g_block_stats.op_sample[j] > g_block_stats.op_sample[best]) best = j;
+            }
+            idx[k] = best;
+        }
+        s += " top:";
+        for (u32 k = 0; k < 16; ++k)
+            s += std::format(" {:02x}:{}", idx[k], g_block_stats.op_sample[idx[k]]);
+        s += std::format(" sampled={}", g_block_stats.op_total);
+    }
+    s += " fall@";
+    for (u32 i = 0; i < g_block_stats.fall_n; ++i)
+        s += std::format(" {:04x}:{:08x}+{}", u16(g_block_stats.fall_eip[i] >> 48),
+                         u32(g_block_stats.fall_eip[i] >> 16) & 0xffffffffu,
+                         g_block_stats.fall_eip[i] & 0xffffu);
+    return s.c_str();
 }
 
 } // namespace oldbox
