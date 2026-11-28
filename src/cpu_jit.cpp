@@ -152,13 +152,13 @@ public:
         modrm(3, src, dst); // 89 /r: reg = source, rm = destination
     }
     void alu_rr(unsigned op, unsigned dst, unsigned src) { // dst op= src
-        b(u8(0x01u | (op << 3)));
         rex(false, src, dst);
+        b(u8(0x01u | (op << 3)));
         modrm(3, src, dst);
     }
     void test_rr(unsigned a, unsigned b2) {
-        b(0x85u);
         rex(false, a, b2);
+        b(0x85u);
         modrm(3, a, b2);
     }
     void incdec_r32(unsigned r, bool inc) {
@@ -243,13 +243,13 @@ public:
         w32(v);
     }
     void sub_r64_imm(unsigned r, u32 v) {
-        b(0x49u);
+        rex(true, 0, r); // W only; B for r8-r15 (RSP needs NO B in mod=3)
         b(0x81u);
         modrm(3, 5, r);
         w32(v);
     }
     void add_r64_imm(unsigned r, u32 v) {
-        b(0x49u);
+        rex(true, 0, r);
         b(0x81u);
         modrm(3, 0, r);
         w32(v);
@@ -356,10 +356,10 @@ public:
         w32(u32(rel));
         return pos() - 4;
     }
-    void call_r64(unsigned r) {
+    void call_r64(unsigned r) { // FF /2: call r64 (mod=3, reg=2, rm=r)
         rex(false, 0, r);
         b(0xFFu);
-        modrm(2, 2, r);
+        modrm(3, 2, r);
     }
     void ret() { b(0xC3u); }
     void push(unsigned r) {
@@ -508,7 +508,11 @@ CpuJit::CpuJit(Cpu& cpu) : cpu_(cpu) {
     std::fill_n(units_.get(), slots_, nullptr);
 #ifdef _WIN32
     cap_ = 16u << 20;
-    code_ = static_cast<u8*>(VirtualAlloc(nullptr, cap_, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+    // RWX arena: units and future code share pages, so per-unit W^X flips
+    // would strip execute permission from live code.  A local emulator is
+    // not a sandbox; keep the whole arena writable+executable.
+    code_ = static_cast<u8*>(VirtualAlloc(nullptr, cap_, MEM_COMMIT | MEM_RESERVE,
+                                          PAGE_EXECUTE_READWRITE));
 #else
     cap_ = 16u << 20;
     code_ = static_cast<u8*>(std::malloc(cap_));
@@ -527,6 +531,24 @@ void CpuJit::reset() {
     std::fill_n(units_.get(), slots_, nullptr);
     used_ = 0;
     n_units_ = 0;
+}
+
+// noinline: MSVC does not restore nonvolatile registers across __except, so
+// an exception inside the generated code would leave stale values (e.g. the
+// guest's EBX=0) in the caller's registers if this were inlined.
+__declspec(noinline) bool CpuJit::call_trapped(Cpu* c, JitUnit* u) {
+#ifdef _WIN32
+    __try {
+        u->code(c);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+    return true;
+#else
+    (void)c;
+    u->code(c);
+    return true;
+#endif
 }
 
 bool JitUnit::valid(Cpu& cpu) const {
@@ -558,7 +580,11 @@ struct CpuJit::Ctx {
     std::vector<u32> label;                // item index -> host offset
     std::vector<std::pair<u32, u32>> jfix; // (rel32 pos, item index)
     std::vector<u32> esc;                  // rel32 positions -> epilogue
+    std::vector<u32> entry_esc;            // rel32 positions -> entry epilogue
+    std::vector<u32> restore_esc;          // rel32 positions -> register restore
     u32 epilogue_pos = 0xffffffffu;
+    u32 entry_epilogue_pos = 0xffffffffu;
+    u32 restore_pos = 0xffffffffu;
     u32 eip_end = 0;
     bool lf_pending = false;
     bool paging = false;
@@ -567,6 +593,13 @@ struct CpuJit::Ctx {
 
     void escape() {
         esc.push_back(e.pos() + 1); // jmp_rel32: E9 opcode, rel32 at pos+1
+        e.jmp_rel32(0);
+    }
+    void escape_entry() {
+        // Before the unit's first instruction: unwind to the unit anchor so
+        // the dispatcher hands control back without skipping instructions.
+        e.mov_cpu_imm32(off().eip, items[0].eip);
+        entry_esc.push_back(e.pos() + 1);
         e.jmp_rel32(0);
     }
     void escape_eip(u32 v) {
@@ -644,9 +677,12 @@ void emit_inline_load(CpuJit::Ctx& ctx) {
     }
 }
 
-// store through the helper; faults and self-mod hits escape (EIP = instr end)
+// store through the helper; the EA must already be in R_10 and the value in
+// R_8.  Faults and self-mod hits escape (EIP = instr end).
 void emit_store_checked(CpuJit::Ctx& ctx, u32 eip_end) {
     Emitter& e = ctx.e;
+    e.mov_rr64(R_CX, R_CPU);      // rcx = Cpu*
+    e.mov_rr32(R_DX, R_10);       // edx = linear address
     emit_call(e, reinterpret_cast<void*>(&jit_store32));
     e.test_rr(R_AX, R_AX);
     ctx.esc.push_back(e.pos() + 2);
@@ -657,20 +693,35 @@ void emit_store_checked(CpuJit::Ctx& ctx, u32 eip_end) {
     (void)eip_end;
 }
 
-// per-instruction interpreter-parity gates + counters
-void emit_entry_head(CpuJit::Ctx& ctx, const CpuJit::Ctx::Item& it) {
+// per-instruction interpreter-parity gates + counters.  Native ops charge
+// their own 2 cycles here; helper-executed entries are charged by the
+// interpreter itself (lean/execute_one add cycles), so only the counter.
+void emit_entry_head(CpuJit::Ctx& ctx, const CpuJit::Ctx::Item& it, bool helper) {
     Emitter& e = ctx.e;
+    const bool first = &it == &ctx.items[0];
     e.mov_cpu_imm32(off().eip, it.eip);              // fault anchor
-    e.addsub_cpu_imm64(off().cyc, true, 2u);         // cycles += 2
+    if (!helper) e.addsub_cpu_imm64(off().cyc, true, 2u); // cycles += 2
     e.addsub_cpu_imm64(off().ins, true, 1u);         // instructions += 1
     e.mov_r64_cpu(off().cyc, R_AX);
     e.sub_r64_cpu(off().tck, R_AX);
     e.cmp_r64_imm(R_AX, 512u);
-    ctx.esc.push_back(e.jcc_rel32(3, 0));           // jae -> epilogue: interpreter ticks
+    // The unit-entry gates unwind to the anchor (nothing executed yet);
+    // mid-unit gates unwind to the unit end.
+    if (first) {
+        ctx.entry_esc.push_back(e.jcc_rel32(3, 0)); // jae: interpreter ticks
+        e.cmp_cpu_byte_imm(off().prf, 0);
+        ctx.entry_esc.push_back(e.jcc_rel32(5, 0)); // jne: profiler armed
+        e.cmp_cpu_byte_imm(off().irq, 0);
+        ctx.entry_esc.push_back(e.jcc_rel32(5, 0)); // jne: PIC line high
+        return;
+    }
+    // Mid-unit gates: EIP already holds this instruction's address, so the
+    // interpreter can resume exactly here — jump straight to the restore.
+    ctx.restore_esc.push_back(e.jcc_rel32(3, 0));   // jae: interpreter ticks
     e.cmp_cpu_byte_imm(off().prf, 0);
-    ctx.esc.push_back(e.jcc_rel32(5, 0));           // jne -> epilogue: profiler armed
+    ctx.restore_esc.push_back(e.jcc_rel32(5, 0));   // jne: profiler armed
     e.cmp_cpu_byte_imm(off().irq, 0);
-    ctx.esc.push_back(e.jcc_rel32(5, 0));           // jne -> epilogue: PIC line high
+    ctx.restore_esc.push_back(e.jcc_rel32(5, 0));   // jne: PIC line high
 }
 
 // fused jcc tail: host-flags conditional jump + lazy-flag stores
@@ -695,6 +746,7 @@ void emit_jcc_fused(CpuJit::Ctx& ctx, u32 k) {
 JitUnit* CpuJit::compile(u32 slot) {
     ++g_jit_compiles;
     if (!code_ || used_ + (64u << 10) >= cap_ || full()) { ++g_jit_bail_full; return nullptr; }
+
     Cpu& c = cpu_;
     const DecodeCacheEntry& e0 = c.dcache_[slot];
     if (e0.len == 0) return nullptr;
@@ -716,6 +768,15 @@ JitUnit* CpuJit::compile(u32 slot) {
             if (next == Cpu::kNoDcacheLink) break;
             const DecodeCacheEntry& e2 = c.dcache_[next];
             if (e2.len == 0 || e2.cr3 != cr3 || e2.key2 != key2) break;
+            // The link may be stale after self-modification: the target slot
+            // must still hold the decode of the instruction that physically
+            // follows this one, with live page generations.
+            const u32 next_phys = en.page_count == 2
+                ? en.phys1 + (en.len - (0x1000u - (en.phys0 & 0xfffu)))
+                : en.phys0 + en.len;
+            if (e2.phys0 != next_phys) break;
+            if (e2.gen0 != c.page_gen_pub(e2.phys0) ||
+                (e2.page_count == 2 && e2.gen1 != c.page_gen_pub(e2.phys1))) break;
             eip += en.len;
             idx = next;
         }
@@ -734,6 +795,15 @@ JitUnit* CpuJit::compile(u32 slot) {
     e.push(12); e.push(13); e.push(14);
     e.sub_r64_imm(4, 0x28);
     e.mov_rr64(R_CPU, R_CX); // the unit's Cpu* argument arrives in RCX
+    // Load the guest GPRs the unit keeps in host registers.  Guest ESP stays
+    // in memory (no supported shape touches it).
+    e.mov_r32_cpu(off().gpr + 0, 12);   // eax
+    e.mov_r32_cpu(off().gpr + 4, 13);   // ecx
+    e.mov_r32_cpu(off().gpr + 8, 14);   // edx
+    e.mov_r32_cpu(off().gpr + 12, 3);   // ebx
+    e.mov_r32_cpu(off().gpr + 20, 5);   // ebp
+    e.mov_r32_cpu(off().gpr + 24, 6);   // esi
+    e.mov_r32_cpu(off().gpr + 28, 7);   // edi
     e.mov_cpu_imm32(off().lfs, 4u);
 
     // ---- per-entry emission ----
@@ -743,7 +813,7 @@ JitUnit* CpuJit::compile(u32 slot) {
         const auto& it = ctx.items[k];
         const DecodeCacheEntry& en = *it.en;
         ctx.label.push_back(e.pos());
-        emit_entry_head(ctx, it);
+        emit_entry_head(ctx, it, it.kind == SHelper);
 
         const bool fused = k + 1 < ctx.n && ctx.items[k + 1].kind == SJcc;
         const bool mem_op = en.mrm_count == 1 && en.mrm[0].mod != 3;
@@ -793,6 +863,7 @@ JitUnit* CpuJit::compile(u32 slot) {
                     ctx.lf_pending = true;
                 }
                 emit_jcc_fused(ctx, k);
+                ++k; // the fused jcc item is consumed by this pair
                 // (lf_op already stored by the sequence above; the call's
                 // lf_op argument is unused there)
             } else {
@@ -858,6 +929,7 @@ JitUnit* CpuJit::compile(u32 slot) {
                 e.mov_cpu_imm32(off().lfo, 1u);
                 ctx.lf_pending = true;
                 emit_jcc_fused(ctx, k);
+                ++k; // the fused jcc item is consumed by this pair
             } else {
                 if (ctx.lf_pending) {
                     emit_call(e, reinterpret_cast<void*>(&jit_sync));
@@ -921,6 +993,7 @@ JitUnit* CpuJit::compile(u32 slot) {
                 e.mov_cpu_imm32(off().lfo, inc ? 4u : 5u);
                 ctx.lf_pending = true;
                 emit_jcc_fused(ctx, k);
+                ++k; // the fused jcc item is consumed by this pair
             } else {
                 if (ctx.lf_pending) {
                     emit_call(e, reinterpret_cast<void*>(&jit_sync));
@@ -960,7 +1033,7 @@ JitUnit* CpuJit::compile(u32 slot) {
                 emit_call(e, reinterpret_cast<void*>(&jit_sync));
                 ctx.lf_pending = false;
             }
-            e.mov_rr32(R_CX, R_CPU);
+            e.mov_rr64(R_CX, R_CPU);
             e.mov_r32_imm(R_DX, en.opcode & 0xfu);
             emit_call(e, reinterpret_cast<void*>(&jit_cond));
             e.test_rr(R_AX, R_AX);
@@ -1005,11 +1078,12 @@ JitUnit* CpuJit::compile(u32 slot) {
             break;
         }
         default: { // SHelper
-            e.mov_rr32(R_CX, R_CPU);
+            e.mov_rr64(R_CX, R_CPU);
             e.mov_r32_imm(R_DX, it.slot);
             emit_call(e, reinterpret_cast<void*>(&jit_exec_entry));
             e.test_rr(R_AX, R_AX);
-            ctx.escape(); // fault: EIP = instruction start, interpreter re-runs it
+            ctx.restore_esc.push_back(e.pos() + 2);
+            e.jcc_rel32(4, 0); // je -> register restore (interpreter re-runs it)
             if (it.ends) ctx.escape_eip(it.eip + en.len);
             ctx.lf_pending = true; // handler may have left lazy state
             ++k;
@@ -1018,17 +1092,37 @@ JitUnit* CpuJit::compile(u32 slot) {
         }
     }
 
-    // ---- epilogue ----
+    // ---- epilogues ----
+    // Two entry points share one register-restore: the main epilogue (mid-
+    // unit escapes: EIP = unit end) and the entry epilogue (unit-entry gates
+    // fired before the first instruction: EIP = unit start).  Without the
+    // separate entry target, the main epilogue's EIP write would skip the
+    // whole unit.
+    for (const auto& [pos, target] : ctx.jfix) {
+        const i32 rel = i32(ctx.label[target]) - i32(pos + 4);
+        std::memcpy(e.data() + pos, &rel, 4);
+    }
+    // main epilogue
     ctx.epilogue_pos = e.pos();
     for (const u32 p : ctx.esc) {
         const i32 rel = i32(ctx.epilogue_pos) - i32(p + 4);
         std::memcpy(e.data() + p, &rel, 4);
     }
-    for (const auto& [pos, target] : ctx.jfix) {
-        const i32 rel = i32(ctx.label[target]) - i32(pos + 4);
-        std::memcpy(e.data() + pos, &rel, 4);
-    }
     e.mov_cpu_imm32(off().eip, ctx.eip_end);
+    // entry epilogue (before any instruction executed)
+    ctx.entry_epilogue_pos = e.pos();
+    for (const u32 p : ctx.entry_esc) {
+        const i32 rel = i32(ctx.entry_epilogue_pos) - i32(p + 4);
+        std::memcpy(e.data() + p, &rel, 4);
+    }
+    e.mov_cpu_imm32(off().eip, ctx.items[0].eip);
+    e.jmp_rel32(i32(ctx.restore_pos) - i32(e.pos() + 4));
+    // shared register restore
+    ctx.restore_pos = e.pos();
+    for (const u32 p : ctx.restore_esc) {
+        const i32 rel = i32(ctx.restore_pos) - i32(p + 4);
+        std::memcpy(e.data() + p, &rel, 4);
+    }
     e.mov_cpu_r32(off().gpr + 0, 12);
     e.mov_cpu_r32(off().gpr + 4, 13);
     e.mov_cpu_r32(off().gpr + 8, 14);
@@ -1064,11 +1158,44 @@ JitUnit* CpuJit::compile(u32 slot) {
     }
     u->n_pages = np;
 #ifdef _WIN32
-    DWORD old = 0;
-    if (!VirtualProtect(e.data(), e.pos(), PAGE_EXECUTE_READ, &old)) {
-        delete u;
-        return nullptr;
+    // Unwind info for the fixed prologue: 8 nonvolatile pushes (r15, rbx,
+    // rbp, rsi, rdi, r12, r13, r14) then sub rsp,0x28.  Without this the OS
+    // unwinder cannot walk JIT frames, and an SEH catch inside a unit leaves
+    // callee-saved registers at their crashed values (observed: rbx=0).
+    {
+        const u32 code_size = e.pos();
+        u32 unwind_off = u32((code_size + 3u) & ~3u); // UNWIND_INFO is 4-aligned
+        // UNWIND_INFO: version 1, no flags, prologue size 19 (0x13), 10 slots
+        // UNWIND_INFO v1, prologue 19 bytes (0x13), 10 code slots:
+        // 9 unwind codes (8 pushes + ALLOC_SMALL) + 1 padding slot.
+        // Slot bytes (reverse execution order, each: offset<<4 | op):
+        //  0x32 ALLOC_SMALL 40 @12, pushes r14/r13/r12/rdi/rsi/rbp/rbx/r15
+        const u8 info[4] = {0x01, 0x13, 0x0a, 0x00};
+        const u8 codes[20] = {
+            0x32, 0xa0, 0x85, 0x66, 0x57, 0x47, 0x37, 0x23, 0x07,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+        std::memcpy(e.data() + unwind_off, info, 4);
+        std::memcpy(e.data() + unwind_off + 4, codes, sizeof codes);
+        const u32 total = unwind_off + 4 + sizeof codes;
+
+        // RUNTIME_FUNCTION lives in the arena itself: RtlAddFunctionTable
+        // keeps the pointer, so the storage must outlive this call.
+        const u32 rt_off = (total + 3u) & ~3u;
+        RUNTIME_FUNCTION rt{};
+        rt.BeginAddress = 0;
+        rt.EndAddress = code_size;
+        rt.UnwindData = unwind_off;
+        std::memcpy(e.data() + rt_off, &rt, sizeof rt);
+        if (!RtlAddFunctionTable(reinterpret_cast<PRUNTIME_FUNCTION>(e.data() + rt_off), 1,
+                                 reinterpret_cast<DWORD64>(e.data()))) {
+            delete u;
+            return nullptr;
+        }
+        used_ = rt_off + u32(sizeof(RUNTIME_FUNCTION));
     }
+#else
+    (void)0;
+#endif
     FlushInstructionCache(GetCurrentProcess(), e.data(), e.pos());
     if (const char* dump = std::getenv("OLDBOX_JIT_DUMP")) {
         FILE* f = std::fopen(dump, "ab");
@@ -1080,7 +1207,6 @@ JitUnit* CpuJit::compile(u32 slot) {
             std::fclose(f);
         }
     }
-#endif
     units_[slot] = u;
     ++n_units_;
     ++g_jit_stored;

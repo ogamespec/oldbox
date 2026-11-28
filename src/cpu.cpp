@@ -1,6 +1,13 @@
 #include "cpu.hpp"
 #include "cpu_jit.hpp"
 #include "cpu_exception.hpp"
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <excpt.h>
+#endif
 #include <algorithm>
 #include <bit>
 #include <cstdio>
@@ -523,9 +530,13 @@ void Cpu::run_block() {
         // Native-code unit: entry validation (generations, EIP anchor, gates),
         // then run compiled units back to back while the next anchor matches
         // the EIP the previous unit left behind; the per-unit gates keep
-        // interrupt and tick parity with the interpreter.
+        // interrupt and tick parity with the interpreter.  Falling back to
+        // the interpretive loop below is always allowed: it re-validates the
+        // anchor itself, so a unit that made no progress cannot wedge the
+        // dispatcher (the interpreter executes at least one instruction).
         if (jit_enabled_ && jit_) {
-            for (;;) {
+            bool ran_any = false;
+            for (int dispatch = 0; dispatch < 1 /* TEMP: single unit */; ++dispatch) {
                 JitUnit* u = jit_->unit(idx);
                 if (!u || block_stop_ != 0 || irq_line_ || ss_inhibit_ || sti_inhibit_ ||
                     !u->valid(*this)) {
@@ -538,37 +549,48 @@ void Cpu::run_block() {
                 }
                 sync_flags();
                 ++g_jit_runs;
-                const u64 cyc_before = state_.cycles;
-                u->code(this);
+                ran_any = true;
+                if (std::getenv("OLDBOX_JIT_TRACE"))
+                    std::fprintf(stderr, "jit run slot=%u eip=%08x end=%08x\n",
+                                 u->first_slot, u->eip_start, u->eip_end);
+                if (!jit_->call_trapped(this, u)) {
+                    // The generated code faulted: drop the unit, rewind to
+                    // the anchor and let the interpreter re-execute it.
+                    std::fprintf(stderr, "JIT: fault inside unit slot=%u eip_start=%08x, guest eip=%08x\n",
+                                 u->first_slot, u->eip_start, state_.eip);
+                    jit_->drop(u->first_slot);
+                    state_.eip = u->eip_start;
+                    state_.cycles += 1;
+                    break;
+                }
                 // The unit keeps the exact per-instruction model itself.
                 if (idx < dcache_slots_) dcache_hot_[idx] = 0;
                 block_watch_count_ = 0;
                 block_watch_hit_ = false;
                 clear_stop(kStopWatch);
-                // A unit whose tick gate fired before its first instruction
-                // made no progress: hand control back so the interpreter (and
-                // the device tick) runs, exactly like a step() would.
-                if (state_.cycles == cyc_before) {
-                    state_.cycles += 1;
-                    break;
-                }
                 // locate the decode slot of the instruction the unit ended at
                 const u32 eip = state_.eip;
                 const auto& cs = state_.seg[unsigned(SegReg::cs)];
                 const u32 lin = cs.base + eip;
                 const u32 phys = translate(lin, false) & (state_.a20 ? 0xffffffffu : ~0x100000u);
                 const u32 c2 = dcache_context();
-                u32 next_idx = dcache_slot(phys, c2);
-                const DecodeCacheEntry& e2 = dcache_[next_idx];
                 const u64 k2 = (u64(cs.limit) << 32) | c2;
+                const u32 next_idx = dcache_slot(phys, c2);
+                const DecodeCacheEntry& e2 = dcache_[next_idx];
                 if (e2.len == 0 || e2.phys0 != phys || e2.cr3 != decode_cr3() ||
                     e2.key2 != k2 || e2.gen0 != page_gen(e2.phys0)) {
                     break;
                 }
                 idx = next_idx;
             }
-            end_stats();
-            return;
+            if (ran_any) {
+                // Units executed at least one instruction each; returning at
+                // this point keeps instruction boundaries exact.
+                end_stats();
+                return;
+            }
+            // nothing ran: fall through, `idx` still anchors state_.eip and
+            // the interpretive loop below executes this instruction.
         }
     }
     for (;;) {

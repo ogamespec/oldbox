@@ -33,6 +33,9 @@ public:
     CpuJit& operator=(const CpuJit&) = delete;
 
     [[nodiscard]] JitUnit* unit(u32 slot) { return units_[slot]; }
+    // Call the unit with a structured-exception guard (Windows); returns
+    // false when the generated code faulted.
+    bool call_trapped(Cpu* c, JitUnit* u);
     [[nodiscard]] JitUnit* const* unit_table() const { return units_.get(); }
     JitUnit* compile(u32 slot);
     void drop(u32 slot) { units_[slot] = nullptr; }
@@ -56,6 +59,9 @@ private:
     std::unique_ptr<JitUnit*[]> units_;
     u32 slots_ = 0;
     u64 n_units_ = 0;
+#ifdef _WIN32
+    unsigned long old_protect_ = 0; // VirtualProtect's DWORD, no windows.h here
+#endif
 };
 
 } // namespace oldbox
