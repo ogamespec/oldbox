@@ -1163,7 +1163,10 @@ void Cpu::v86_redirect_interrupt(u8 vector) {
     if (u32(vector) * 4u + 3u > 0x3ffu) exception_gp(0);
     const u16 off = u16(read_linear16(u32(vector) * 4u));
     const u16 seg = u16(read_linear16(u32(vector) * 4u + 2u));
-    const u32 flags = (state_.eflags & 0xffffu) & ~u32(NT | IOPL);
+    // The pushed flags image always carries IOPL=3, independent of the
+    // stored IOPL (Intel SDM Vol. 1, 21.1: "the IOPL field is always 3").
+    // NT is pushed as stored; V86 code cannot set it.
+    const u32 flags = ((state_.eflags & 0xffffu) & ~u32(NT)) | IOPL;
     push16(u16(flags));
     push16(state_.seg[unsigned(SegReg::cs)].selector);
     push16(u16(state_.eip));

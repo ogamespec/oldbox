@@ -45,14 +45,18 @@ extended bank). Образ читается после начального сб
 (таблица разделов MBR, раздел FAT16), подключается опцией `--hdd FILE` как
 Primary Master (BIOS определяет его как `LBA, Mode 4, 524MB`; параметры primary
 master пишутся в CMOS при сбросе, поэтому C: переживает `Save & Exit Setup`).
-Текущее состояние исследования установки Windows 95 (что проверено и где
-именно остаётся блокер) описано в [docs/win95-blocker.md](docs/win95-blocker.md).
-Ошибка `SUWIN caused a General Protection Fault in module SETUPX.DLL` на 19%
-исправлена: `RETF` на not-present LDT-селектор теперь оставляет кадр возврата
-для #NP-обработчика, и Setup доходит до диалога лицензии. Следующий GPF
-(`SYSDETMG.DLL` при анализе конфигурации и `WINSETUP` на 0147:00CA) — это
-call gate на ring-0 цель с RPL=3: RPL цели gate больше не сравнивается с
-новым CPL. Разбор — в [docs/dosx-investigation.md](docs/dosx-investigation.md).
+Состояние исследования установки Windows 95 — в
+[docs/win95-blocker.md](docs/win95-blocker.md) и
+[docs/dosx-investigation.md](docs/dosx-investigation.md).  Исправления CPU,
+сделавшие установку работоспособной: `RETF` на not-present LDT-селектор
+оставляет кадр возврата для #NP-обработчика (SUWIN на 19%), а call gate на
+ring-0 цель с RPL=3 больше не сравнивает RPL цели с новым CPL (SYSDETMG,
+WINSETUP на 0147:00CA).  После них Setup проходит лицензию, анализ
+конфигурации, полное копирование файлов и финальные страницы мастера;
+установка с диска `C:\Isos\Windows95OSR2.iso` на чистый
+`assets\hdd\win95-hdd.img` доходит до перезагрузки.  Диалог «Вставка
+диска» (создание системной дискеты) закрывайте клавишей Esc или кнопкой
+«Отмена».
 На запросе «Вставка диска» (создание системного диска Windows 95) выбирайте
 **Отмена**: установка продолжится без загрузочной дискеты. «OK» пытается
 форматировать A:, где лежит загрузочная дискета MS-DOS, и затирает её.
@@ -67,10 +71,14 @@ boot sector.
 (`CMOS[3Ch] & 80h`); если он включён, boot sector не запишется без
 подтверждения — см. [docs/cmos.md](docs/cmos.md#virus-warning-и-запись-boot-sector).
 
-Для уже установленной Windows 95 используйте пункт **12**: BIOS не
-передаёт управление MBR IDE-диска напрямую (`DISK BOOT FAILURE`), поэтому
-загрузочная дискета `assets\floppy\hddboot.img` читает MBR через INT 13h и
-передаёт управление ему. Дискету собирает
+После завершения установки Award BIOS загружает систему с IDE-диска
+напрямую: процедура INT 13h AH=00h (reset) после импульса SRST ждёт
+диагностический код `01h` в регистре Error ATA-устройства, и INT 19h
+передаёт управление MBR. Раньше модель возвращала там `00h`, BIOS сообщал
+«reset failed» и печатал `DISK BOOT FAILURE` — детали в
+[specs/ata-ide.md](specs/ata-ide.md). Пункт **12** остаётся запасным
+вариантом: загрузочная дискета `assets\floppy\hddboot.img` читает MBR через
+INT 13h и передаёт управление ему. Дискету собирает
 `python3 tools/make_hddboot_floppy.py`.
 
 Пункт 11 в `run.bat` — вариант установки: MS-DOS 7.

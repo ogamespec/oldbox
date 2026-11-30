@@ -612,7 +612,9 @@ TEST(mode_v86_vme_redirects_software_interrupt_to_ivt) {
     CHECK_EQ(h.r(4), 0x0800u - 6u);
     CHECK_EQ(h.bus.read16(0x20000u + h.r(4)), 0x1002u);
     CHECK_EQ(h.bus.read16(0x20000u + h.r(4) + 2), 0x0000u);
-    CHECK_EQ(h.bus.read16(0x20000u + h.r(4) + 4), u16((2u | IF) & ~u32(NT | IOPL)));
+    // The flags image always carries IOPL=3 (SDM Vol. 1, 21.1); NT is
+    // pushed as stored, which is clear here.
+    CHECK_EQ(h.bus.read16(0x20000u + h.r(4) + 4), u16(((2u | IF) & ~u32(NT)) | IOPL));
     CHECK_EQ(h.state().eflags & IF, 0u);
     CHECK(h.state().eflags & VM);
 }
@@ -632,6 +634,41 @@ TEST(mode_v86_vme_redirection_bit_selects_protected_handler) {
     CHECK_EQ(int(h.state().mode), int(CpuMode::protected_mode));
     CHECK_EQ(h.state().seg[1].selector, 0x08u);
     CHECK_EQ(h.state().eip, 0x3000u);
+}
+
+TEST(mode_v86_int_pushes_iopl3_in_flags_image) {
+    // A V86-mode INT delivered through the IVT (VME method 5) pushes a
+    // 16-bit flags image whose IOPL field is always 3, even if the stored
+    // IOPL differs (Intel SDM Vol. 1, 21.1: "the IOPL field is always 3").
+    // Windows 95's VMM reads this image when bookkeeping the interrupted
+    // V86 program, so clearing IOPL here desynchronises the VMM.
+    CpuHarness h;
+    h.make_flat_gdt();
+    install_tss(h, 0x100, 0x80);
+    h.state().idtr_base = 0x600; h.state().idtr_limit = 0x7ff;
+    gate(h, 13, 0x08, 0x3000);
+    h.bus.write8(0x3000, 0xf4);
+    // Redirection bitmap: the 32 bytes below the I/O bitmap at 0x80.
+    // Vector 0x21 -> byte 4, bit 1: clear it so INT 21h uses method 5.
+    h.bus.write8(0x2000 + 0x60 + 4, 0x00);
+    h.state().cr4 |= 0x1; // VME
+    // IVT entry for vector 0x21.
+    h.bus.write16(0x21 * 4, 0x1234);
+    h.bus.write16(0x21 * 4 + 2, 0x1a00);
+    enter_v86(h, 0x1000, 0, 0x2000, 0x0800, 3);
+    h.emit(0xcd); h.emit(0x21); // int 21h
+    h.halt();
+    h.cpu.step();
+    CHECK_EQ(int(h.state().mode), int(CpuMode::virtual86));
+    CHECK_EQ(h.state().seg[1].selector, 0x1a00u);
+    CHECK_EQ(h.state().eip, 0x1234u);
+    CHECK_EQ(h.state().gpr[4], 0x0800u - 6u);
+    // Stack image: [ip][cs][flags]; the flags image must read IOPL=3.
+    const u32 sp = 0x20000 + 0x0800 - 6;
+    const u16 img = h.bus.read16(sp + 4);
+    CHECK_EQ((img >> 12) & 3u, 3u);
+    CHECK_EQ(h.bus.read16(sp + 2), 0u);       // pushed CS
+    CHECK_EQ(h.bus.read16(sp), 0x1002u);       // pushed IP (after int 21h)
 }
 
 TEST(mode_v86_vme_virtual_interrupt_flag) {

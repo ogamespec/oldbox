@@ -32,8 +32,11 @@ CMOV, PAT, PSE36, MMX; SSE/SSE2/FXSR не выставляются.
   V86 и восстанавливает сегменты. Реализованы IOPL-проверки INTn/PUSHF/
   POPF/IRET/CLI/STI, I/O permission bitmap и VME: CR4.VME, interrupt
   redirection bitmap, VIF/VIP, перенаправление software INT в IVT (method 5)
-  и method-4 кадр для аппаратных прерываний. V86-задача может быть запущена
-  через IRET или task gate.
+  и method-4 кадр для аппаратных прерываний. Образ флагов, помещаемый в стек
+  INTn/PUSHF в V86, всегда несёт IOPL=3 независимо от хранимого IOPL
+  (Intel SDM Vol. 1, 21.1: «the IOPL field is always 3»); NT помещается как
+  есть (в V86 он всегда 0). V86-задача может быть запущена через IRET или
+  task gate.
 - **Paging**: 4 KiB, PSE 4 MiB, PAE (3 уровня, 2 MiB/4 KiB), CR0.WP, U/S,
   page-fault error code (P/W/U), CR2, A/D-биты, TLB с учётом CR3/CR4/PGE.
 - **SMM**: вход по SMI, state-save в SMRAM (`SMBASE`, по умолчанию
