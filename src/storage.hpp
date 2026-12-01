@@ -230,8 +230,11 @@ private:
     bool io_enabled_ = false;
     u16 mapped_bar_[5]{};
     u16 mapped_size_[5]{};
-    u8 idetim_[2]{};
+    // IDE timing/Ultra DMA registers (PCI function 1, offsets 40h-4Bh).
+    u16 idetim_[2]{};
+    u8 sidetim_ = 0;
     u8 udma_ctl_ = 0;
+    u16 udmatim_ = 0;
     u64 tick_acc_ = 0;
     std::map<std::string, std::fstream> host_files_;
     void flush_host_files();

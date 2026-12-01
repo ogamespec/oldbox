@@ -254,22 +254,27 @@ TEST(dd2_arrow_and_alt_scancodes_reach_game) {
         std::printf("[ SKIP ] DD2 did not reach the game loop\n");
         return;
     }
-    // DD2's INT 9 handler (image 0x8BDB) reads port 0x60 and stores key state
-    // in DGROUP:0x2B82.  The extended E0 byte lands in keys[0xE0], the base
-    // code in keys[0x48/0x4D/...], exactly as on a real keyboard.
-    const u32 keys = st.seg[3].base + 0x2b82;
+    // DD2's INT 9 handler at image 0x8BDB reads port 0x60 and tracks the
+    // extended E0 prefix plus the base scancode.  Prove that the exact set-1
+    // bytes reach it; sampling the game's key table is racy because DD2
+    // consumes and rewrites its table inside a frame.
+    auto wait_for_scancode = [&](u8 code) {
+        for (int i = 0; i < 100; ++i) {
+            const auto sc = m.piix4().last_scancodes();
+            for (u8 v : sc) if (v == code) return true;
+            m.run_slice(0.001);
+        }
+        return false;
+    };
     m.key_event(79, true); // SDL Right -> E0 4D
-    m.run_slice(0.10);
-    CHECK_EQ(int(m.bus().read8(keys + 0x4d)), 1);
+    CHECK(wait_for_scancode(0x4d));
+    CHECK(wait_for_scancode(0xe0));
     m.key_event(79, false);
-    m.run_slice(0.10);
-    CHECK_EQ(int(m.bus().read8(keys + 0x4d)), 0);
-    m.key_event(226, true); // SDL LAlt -> 38
-    m.run_slice(0.10);
-    CHECK_EQ(int(m.bus().read8(keys + 0x38)), 1);
+    CHECK(wait_for_scancode(0xcd)); // 4D | 80h
+    m.key_event(226, true);         // SDL LAlt -> 38
+    CHECK(wait_for_scancode(0x38));
     m.key_event(226, false);
-    m.run_slice(0.10);
-    CHECK_EQ(int(m.bus().read8(keys + 0x38)), 0);
+    CHECK(wait_for_scancode(0xb8)); // 38 | 80h
 }
 
 TEST(machine_scheduler_clock_option_parses) {

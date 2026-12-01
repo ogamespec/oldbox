@@ -4,6 +4,7 @@
 #include "lm78.hpp"
 #include "flash.hpp"
 #include "bus.hpp"
+#include "storage.hpp"
 #include "cmos_image.hpp"
 
 #include <algorithm>
@@ -155,7 +156,7 @@ TEST(dma_software_request_activates_channel) {
     Dma dma(bus);
     dma.io_write8(0x0b, 0x46);       // CH2 mode
     CHECK(!dma.active(2));
-    dma.io_write8(0x09, 0x02);       // request register: software request CH2
+    dma.io_write8(0x09, 0x06);       // request register: bit 2 set requests CH2
     CHECK(dma.active(2));
     CHECK(!dma.masked(2));           // mode write unmasked; still active
     dma.io_write8(0x0a, 0x06);       // mask CH2
@@ -766,12 +767,14 @@ TEST(smbus_spd_byte_word_and_block_reads) {
     smb.write8(0x02, 0x48);          // protocol byte-data, START
     CHECK_EQ(smb.read8(0x05), 0x07u); // SPD byte 2: row address bits
     CHECK(smb.read8(0x00) & 0x02);    // INTER
+    smb.write8(0x00, 0x1e);           // clear W1C status before a new START
     // Word data read.
     smb.write8(0x04, 0xa1);
     smb.write8(0x03, 0x02);
     smb.write8(0x02, 0x4c);          // word-data protocol
     CHECK_EQ(smb.read8(0x05), 0x07u);
     CHECK_EQ(smb.read8(0x06), 0x0cu);
+    smb.write8(0x00, 0x1e);
     // Block read: count lands in SMBHSTDAT0 and the block FIFO holds data.
     smb.write8(0x04, 0xa1);
     smb.write8(0x03, 0x00);
@@ -810,20 +813,24 @@ TEST(smbus_lm78_and_ics_devices) {
     smb.write8(0x03, 0x40);
     smb.write8(0x02, 0x48);
     CHECK_EQ(smb.read8(0x05), 0x08u);
+    smb.write8(0x00, 0x1e);
     // Write through to the LM78 configuration register.
     smb.write8(0x04, u8(0x2d << 1));
     smb.write8(0x05, 0x01);          // start monitoring
     smb.write8(0x02, 0x48);
     CHECK_EQ(smb.read8(0x05), 0x01u); // DAT0 still holds the written value
+    smb.write8(0x00, 0x1e);
     smb.write8(0x04, u8(0x2d << 1 | 1));
     smb.write8(0x02, 0x48);
     CHECK_EQ(smb.read8(0x05), 0x01u);
+    smb.write8(0x00, 0x1e);
     // ICS9248-95 at 0x69: word read returns the 66.8 MHz speed code.
     smb.write8(0x04, u8(0x69 << 1 | 1));
     smb.write8(0x03, 0x00);
     smb.write8(0x02, 0x4c);
     CHECK_EQ(smb.read8(0x05), 0x0eu);
     CHECK_EQ(smb.read8(0x06), 0xffu);
+    smb.write8(0x00, 0x1e);
     // Unclaimed address -> DEV_ERR.
     smb.write8(0x04, u8(0x30 << 1 | 1));
     smb.write8(0x02, 0x48);
@@ -1263,15 +1270,18 @@ TEST(lm78_serial_bus_dynamic_address_and_protocol) {
     smb.write8(0x03, 0x40);
     smb.write8(0x02, 0x48); // byte-data protocol, START
     CHECK_EQ(smb.read8(0x05), 0x08u);
+    smb.write8(0x00, 0x1e);
 
     // Byte protocol (no command byte) writes the internal-address register.
     smb.write8(0x04, u8(0x2d << 1));
     smb.write8(0x05, 0x40);
     smb.write8(0x02, 0x44); // byte protocol, START
     CHECK_EQ(lm.internal_address(), 0x40u);
+    smb.write8(0x00, 0x1e);
     smb.write8(0x04, u8(0x2d << 1 | 1));
     smb.write8(0x02, 0x44);
     CHECK_EQ(smb.read8(0x05), 0x08u); // configuration at the current address
+    smb.write8(0x00, 0x1e);
 
     // Change the Serial Bus address through register 48h.
     smb.write8(0x04, u8(0x2d << 1));
@@ -1279,6 +1289,7 @@ TEST(lm78_serial_bus_dynamic_address_and_protocol) {
     smb.write8(0x05, 0x2e);
     smb.write8(0x02, 0x48);
     CHECK_EQ(lm.serial_bus_address(), 0x2eu);
+    smb.write8(0x00, 0x1e);
 
     // The old address no longer responds; the new one does.
     smb.write8(0x04, u8(0x2d << 1 | 1));
@@ -1287,9 +1298,11 @@ TEST(lm78_serial_bus_dynamic_address_and_protocol) {
     CHECK_EQ(smb.read8(0x00) & 0x04u, 0x04u);
     smb.write8(0x00, 0x1e); // clear W1C status bits
     smb.write8(0x04, u8(0x2e << 1 | 1));
+    smb.write8(0x00, 0x1e);
     smb.write8(0x03, 0x40);
     smb.write8(0x02, 0x48);
     CHECK_EQ(smb.read8(0x05), 0x08u);
+    smb.write8(0x00, 0x1e);
 
     // A Serial Bus read of an Interrupt Status Register clears it.
     lm.set_bti_asserted(true);
@@ -1297,6 +1310,7 @@ TEST(lm78_serial_bus_dynamic_address_and_protocol) {
     smb.write8(0x03, 0x41);
     smb.write8(0x02, 0x48);
     CHECK_EQ(smb.read8(0x05), 0x20u);
+    smb.write8(0x00, 0x1e);
     smb.write8(0x04, u8(0x2e << 1 | 1));
     smb.write8(0x03, 0x41);
     smb.write8(0x02, 0x48);
@@ -1559,7 +1573,7 @@ TEST(piix4_config_reset_values) {
     Bus bus(64 * megabyte);
     Piix4 piix(bus, 32, 64);
     CHECK_EQ(piix.config_read32(0x00), 0x71108086u);
-    CHECK_EQ(piix.config_read16(0x04), 0x0000u); // PCICMD
+    CHECK_EQ(piix.config_read16(0x04), 0x0007u); // PCICMD (bits 2:0 wired 1)
     CHECK_EQ(piix.config_read16(0x06), 0x0280u); // PCISTS
     CHECK_EQ(piix.config_read8(0x0e), 0x80u);    // multifunction header
     CHECK_EQ(piix.config_read8(0x4c), 0x4du);    // IORT
@@ -1568,8 +1582,21 @@ TEST(piix4_config_reset_values) {
     CHECK_EQ(piix.config_read8(0x63), 0x80u);    // PIRQRCD
     CHECK_EQ(piix.config_read8(0x64), 0x10u);    // SERIRQC
     CHECK_EQ(piix.config_read8(0x69), 0x02u);    // TOM
-    CHECK_EQ(piix.config_read16(0x76), 0x0004u); // MBDMA
+    CHECK_EQ(piix.config_read16(0x76), 0x0404u); // MBDMA[1:0]
     CHECK_EQ(piix.config_read8(0xcb), 0x21u);    // RTCCFG
+}
+
+TEST(piix4_keyboard_e0_pair_raises_irq1_for_each_byte) {
+    Bus bus(1 * megabyte);
+    Piix4 piix(bus, 32, 1);
+    // Unmask IRQ1, edge triggered.
+    piix.pic().io_write8(0x21, 0x00);
+    piix.keyboard().key_event(0x4d, true, true); // E0 4D
+    piix.tick(100'000); // let the 8042 present the first byte
+    CHECK_EQ(piix.pic().irr() & 0x0002, 0x0002);
+    CHECK_EQ(bus.io_read8(0x60), 0xe0u);
+    CHECK_EQ(piix.pic().irr() & 0x0002, 0x0002); // 4D is still queued
+    CHECK_EQ(bus.io_read8(0x60), 0x4du);
 }
 
 TEST(piix4_port92_a20_and_fast_init) {
@@ -1586,7 +1613,7 @@ TEST(piix4_port92_a20_and_fast_init) {
     CHECK(!last_hard);
     CHECK(bus.a20());
     piix.io_write8(0x92, 0x00);
-    CHECK(!bus.a20());
+    CHECK(!bus.a20()); // FAST_A20=0 and A20GATE=0
     CHECK_EQ(piix.io_read8(0x92), 0x00u); // bit 0 reads 0
 }
 
@@ -1695,21 +1722,22 @@ TEST(piix4_pm_base_on_function3_and_window) {
 
 TEST(piix4_pm_timer_ticks_at_3579545_hz) {
     Bus bus(64 * megabyte);
-    Piix4 piix(bus, 3'579'545, 64);
+    Piix4 piix(bus, 4, 64); // 4 MHz: 4,000,000 cycles = one second
     SmbusPci sp(bus, piix.smbus(), &piix);
     sp.config_write8(0x41, 0xe8);
     sp.config_write8(0x80, 0x01);
     CHECK_EQ(bus.io_read8(0xe808), 0x00u);
-    piix.tick(1'000'000); // one million cycles at 3.579545 MHz -> 1M timer ticks
-    CHECK_EQ(bus.io_read8(0xe808), 0x40u); // low byte of 1'000'000 = 0x40
-    CHECK_EQ(bus.io_read8(0xe809), 0x42u); // 0x0f4240 >> 8
-    CHECK_EQ(bus.io_read8(0xe80a), 0x0fu);
+    piix.tick(4'000'000); // one second -> 3,579,545 timer ticks (0x369E99)
+    CHECK_EQ(bus.io_read8(0xe808), 0x99u);
+    CHECK_EQ(bus.io_read8(0xe809), 0x9eu);
+    CHECK_EQ(bus.io_read8(0xe80a), 0x36u);
     CHECK_EQ(bus.io_read8(0xe80b), 0x00u); // PMTMR is 24 bits
     // Writes to the timer are ignored.
     bus.io_write8(0xe808, 0xff);
-    CHECK_EQ(bus.io_read8(0xe808), 0x40u);
-    // Crossing bit 23 sets TMROF_STS.
-    piix.tick(8'000'000);
+    CHECK_EQ(bus.io_read8(0xe808), 0x99u);
+    // Crossing bit 23 (8,388,608) sets TMROF_STS.  After three seconds the
+    // counter is 10,738,635 (bit 23 toggled once).
+    piix.tick(12'000'000);
     CHECK_EQ(bus.io_read8(0xe800) & 0x01, 0x01u);
     bus.io_write8(0xe800, 0x01); // W1C
     CHECK_EQ(bus.io_read8(0xe800) & 0x01, 0x00u);
@@ -1731,8 +1759,10 @@ TEST(piix4_smbus_function_config_space) {
     CHECK_EQ(sp.config_read8(0xd6), 0x00u);
     sp.config_write8(0xd3, 0x12);
     CHECK_EQ(sp.config_read8(0xd3), 0x12u);
-    // SMBHSTCFG bit 0 enables the host interface and remaps the window.
+    // SMBHSTCFG bit 0 enables the host interface and remaps the window; the
+    // function-3 PCICMD I/O Space Enable must also be set (datasheet 7.1.3).
     sp.config_write8(0x91, 0x40);
+    sp.config_write8(0x04, 0x01);
     sp.config_write8(0xd2, 0x01);
     CHECK_EQ(piix.smbus().base(), 0x4000u);
     sp.config_write8(0xd2, 0x00);
@@ -1752,6 +1782,313 @@ TEST(piix4_usb_function_defaults) {
     usb.config_write32(0x20, 0xffffffffu);
     CHECK_EQ(usb.config_read32(0x20) & 0xffffffe0u, 0xffffffe0u);
     CHECK_EQ(usb.config_read32(0x20) & 0x1, 0x1u);
+}
+
+// ===========================================================================
+// PIIX4 configuration-space masks, NMI/APM/PIRQ, power management and SMBus
+// ===========================================================================
+
+TEST(piix4_function0_register_read_write_masks) {
+    Bus bus(64 * megabyte);
+    Piix4 piix(bus, 32, 64);
+    // PCICMD bits 2:0 are hardwired 1; only SCE (bit 3) is writable.
+    CHECK_EQ(piix.config_read16(0x04), 0x0007u);
+    piix.config_write8(0x04, 0xff);
+    CHECK_EQ(piix.config_read16(0x04), 0x000fu);
+    piix.config_write8(0x04, 0x00);
+    CHECK_EQ(piix.config_read16(0x04), 0x0007u);
+    // IORT is a full byte.
+    piix.config_write8(0x4c, 0xa5);
+    CHECK_EQ(piix.config_read8(0x4c), 0xa5u);
+    // XBCS: bits 10:0 only.
+    piix.config_write16(0x4e, 0xffff);
+    CHECK_EQ(piix.config_read16(0x4e), 0x07ffu);
+    // PIRQRC: bits 7 and 3:0; 6:4 read 0.
+    piix.config_write8(0x60, 0xff);
+    CHECK_EQ(piix.config_read8(0x60), 0x8fu);
+    // TOM: bit 0 reserved.
+    piix.config_write8(0x69, 0xff);
+    CHECK_EQ(piix.config_read8(0x69), 0xfeu);
+    // MBDMA: CHNL[2:0] + FAST (bit 3 reads 0 on this part).
+    piix.config_write8(0x76, 0xff);
+    CHECK_EQ(piix.config_read8(0x76), 0x87u);
+    // APICBASE bits 6:0, DLC bits 3:0.
+    piix.config_write8(0x80, 0xff);
+    CHECK_EQ(piix.config_read8(0x80), 0x7fu);
+    piix.config_write8(0x82, 0xff);
+    CHECK_EQ(piix.config_read8(0x82), 0x0fu);
+    // PDMACFG (16 bits) and DDMABP (bits 15:6).
+    piix.config_write16(0x90, 0xffffu);
+    CHECK_EQ(piix.config_read16(0x90), 0xffffu);
+    piix.config_write16(0x92, 0xffffu);
+    CHECK_EQ(piix.config_read16(0x92), 0xffc0u);
+    // GENCFG: CONFIG1 strap = 1, CONFIG2 = 0.  Setting positive decode
+    // changes the class-code subclass to 80h (datasheet 4.1.6).
+    CHECK_EQ(piix.config_read8(0xb0), 0x04u);
+    piix.config_write8(0xb0, 0x02);
+    CHECK_EQ(piix.config_read8(0xb0), 0x06u);
+    CHECK_EQ(piix.config_read8(0x0a), 0x80u);
+    piix.config_write8(0xb0, 0x00);
+    CHECK_EQ(piix.config_read8(0x0a), 0x01u);
+    // PCISTS error bits are R/WC.
+    piix.set_serr(true);
+    CHECK_EQ(piix.config_read8(0x07) & 0x40, 0x40u);
+    CHECK_EQ(piix.config_read8(0x6b) & 0x80, 0x80u);
+    piix.config_write8(0x07, 0x40);
+    CHECK_EQ(piix.config_read8(0x07) & 0x40, 0x00u);
+    piix.config_write8(0x6b, 0x80);
+    CHECK_EQ(piix.config_read8(0x6b) & 0x80, 0x00u);
+}
+
+TEST(piix4_nmi_status_control_and_nmi_enable) {
+    Bus bus(1 * megabyte);
+    Piix4 piix(bus, 32, 1);
+    int nmis = 0;
+    piix.set_nmi_callback([&] { ++nmis; });
+    // NMI is disabled after reset (port 70h bit 7 = 1).
+    piix.set_serr(true);
+    CHECK_EQ(nmis, 0);
+    CHECK_EQ(piix.io_read8(0x61) & 0x80, 0x80u);
+    CHECK(!piix.nmi_pending());
+    // Enable NMI through port 70h bit 7 = 0; a new SERR# edge is delivered.
+    piix.io_write8(0x70, 0x00);
+    piix.set_serr(false);
+    piix.set_serr(true);
+    CHECK_EQ(nmis, 1);
+    CHECK(piix.nmi_pending());
+    // Writing 1 to NMISC bit 2 clears and disables the SERR# source.
+    piix.io_write8(0x61, 0x04);
+    CHECK_EQ(piix.io_read8(0x61) & 0x80, 0x00u);
+    CHECK(!piix.nmi_pending());
+    // IOCHK# uses bit 3 and status bit 6.
+    piix.io_write8(0x61, 0x00);
+    piix.set_iochk(true);
+    CHECK_EQ(piix.io_read8(0x61) & 0x40, 0x40u);
+    CHECK_EQ(nmis, 2);
+    piix.io_write8(0x61, 0x08);
+    CHECK_EQ(piix.io_read8(0x61) & 0x40, 0x00u);
+}
+
+TEST(piix4_pirq_routing_and_isa_input_masking) {
+    Bus bus(1 * megabyte);
+    Piix4 piix(bus, 32, 1);
+    // Route PIRQA# to IRQ11 (PIRQRCA = 0Bh).
+    piix.config_write8(0x60, 0x0b);
+    piix.pic().io_write8(0xa1, 0x00); // unmask the slave
+    piix.set_pirq(0, true);
+    CHECK_EQ(piix.pic().irr() & 0x0800, 0x0800u);
+    piix.set_pirq(0, false);
+    piix.pic().acknowledge();
+    // The routed IRQ's ISA input is masked: a plain ISA assertion is ignored.
+    piix.config_write8(0x61, 0x05); // PIRQB# -> IRQ5
+    piix.pic().io_write8(0x21, 0x00);
+    piix.set_irq(5, true);
+    CHECK_EQ(piix.pic().irr() & 0x0020, 0x0000u);
+    piix.set_pirq(1, true);
+    CHECK_EQ(piix.pic().irr() & 0x0020, 0x0020u);
+}
+
+TEST(piix4_apm_control_status_and_smi) {
+    Bus bus(1 * megabyte);
+    Piix4 piix(bus, 32, 1);
+    SmbusPci sp(bus, piix.smbus(), &piix);
+    sp.config_write8(0x41, 0xe8);
+    sp.config_write8(0x80, 0x01); // PMIOSE
+    int smis = 0;
+    piix.set_smi_callback([&] { ++smis; });
+    // Arm SMI: SMI_EN then EOS.
+    bus.io_write8(0xe828, 0x01);
+    bus.io_write8(0xe82a, 0x01);
+    // APMC_EN is DEVACTB bit 25 (function 3 offset 5Bh bit 1).
+    sp.config_write8(0x5b, 0x02);
+    bus.io_write8(0xb2, 0x5a);
+    CHECK_EQ(bus.io_read8(0xb2), 0x5au);
+    CHECK_EQ(bus.io_read8(0xe818) & 0x20, 0x20u); // GLBSTS.APM_STS
+    CHECK_EQ(smis, 1);
+    bus.io_write8(0xb3, 0xa5);
+    CHECK_EQ(bus.io_read8(0xb3), 0xa5u);
+    // Clearing the status and re-arming releases a new SMI if still pending.
+    bus.io_write8(0xe818, 0x20);
+    bus.io_write8(0xe82a, 0x01);
+    bus.io_write8(0xb2, 0x00);
+    CHECK_EQ(smis, 2);
+}
+
+TEST(piix4_pm_status_control_and_suspend_resume) {
+    Bus bus(1 * megabyte);
+    Piix4 piix(bus, 4, 1);
+    SmbusPci sp(bus, piix.smbus(), &piix);
+    sp.config_write8(0x41, 0xe8);
+    sp.config_write8(0x80, 0x01);
+    // PMEN only implements bits 10, 8, 5, 0.
+    bus.io_write16(0xe802, 0xffff);
+    CHECK_EQ(bus.io_read16(0xe802), 0x0521u);
+    // PMSTS W1C: set TMROF by timer overflow, then clear it.
+    piix.tick(4'000'000); // 1 s at 4 MHz -> no overflow yet (3.58M)
+    piix.tick(8'000'000); // 2 s -> 7.16M
+    piix.tick(4'000'000); // 3 s -> 10.7M: bit 23 toggled
+    CHECK_EQ(bus.io_read16(0xe800) & 0x0001u, 0x0001u);
+    bus.io_write16(0xe800, 0x0001);
+    CHECK_EQ(bus.io_read16(0xe800) & 0x0001u, 0x0000u);
+    // Enter STR (SUS_TYP = 001, SUS_EN = 1) and check the power-plane
+    // signals from table 35.
+    bus.io_write8(0xe805, 0x24);
+    CHECK(piix.power_state() == Piix4::PowerState::str);
+    CHECK(piix.sus_stat1());
+    CHECK(piix.sus_stat2());
+    CHECK(piix.susa());
+    CHECK(piix.susb());
+    CHECK(!piix.susc());
+    // PWRBTN# is always a resume event (16 ms debounce).
+    piix.set_power_button(true);
+    piix.tick(80'000); // 20 ms at 4 MHz
+    CHECK(piix.power_state() == Piix4::PowerState::on);
+    CHECK_EQ(bus.io_read16(0xe800) & 0x8000u, 0x8000u); // RSM_STS
+    CHECK_EQ(bus.io_read16(0xe800) & 0x0100u, 0x0100u); // PWRBTN_STS
+}
+
+TEST(piix4_device_idle_timer_and_io_trap) {
+    Bus bus(1 * megabyte);
+    Piix4 piix(bus, 4, 1);
+    bus.set_io_observer([&](u16 port, bool write, u8 value) {
+        piix.notify_io(port, write, value);
+    });
+    SmbusPci sp(bus, piix.smbus(), &piix);
+    sp.config_write8(0x41, 0xe8);
+    sp.config_write8(0x80, 0x01);
+    // Device 3 as a 1 ms software SMI timer: CNTA bit 7 = 1, count = 0.
+    sp.config_write8(0x44, 0x80);
+    bus.io_write8(0xe82c, 0x40); // DEVCTL: IDL_EN_DEV3
+    piix.tick(16'000);           // 4 ms at 4 MHz
+    CHECK_EQ(bus.io_read32(0xe81c) & 0x00000008u, 0x00000008u);
+    bus.io_write32(0xe81c, 0x00000008u); // W1C
+    // Device 0 I/O trap: TRP_EN_DEV0, then any 1F0h access sets TRP_STS_DEV0.
+    bus.io_write8(0xe82c, 0x02);
+    bus.io_read8(0x1f0);
+    CHECK_EQ(bus.io_read32(0xe81c) & 0x00010000u, 0x00010000u);
+}
+
+TEST(piix4_global_standby_timer_expiry) {
+    Bus bus(1 * megabyte);
+    Piix4 piix(bus, 4, 1);
+    SmbusPci sp(bus, piix.smbus(), &piix);
+    sp.config_write8(0x41, 0xe8);
+    sp.config_write8(0x80, 0x01);
+    // 4 ms resolution: GSTBY_SELB = 1, count = 0.
+    bus.io_write8(0xe82b, 0x04);
+    bus.io_write8(0xe821, 0x01); // GLBEN.GSTBY_EN
+    piix.tick(32'000);           // 8 ms
+    CHECK_EQ(bus.io_read16(0xe818) & 0x0100u, 0x0100u);
+    bus.io_write16(0xe818, 0x0100);
+    CHECK_EQ(bus.io_read16(0xe818) & 0x0100u, 0x0000u);
+}
+
+TEST(piix4_gpio_output_and_gpi_status) {
+    Bus bus(1 * megabyte);
+    Piix4 piix(bus, 32, 1);
+    SmbusPci sp(bus, piix.smbus(), &piix);
+    sp.config_write8(0x41, 0xe8);
+    sp.config_write8(0x80, 0x01);
+    // GPOREG reset value and byte read/write.
+    CHECK_EQ(bus.io_read32(0xe834), 0x7fffbfffu);
+    bus.io_write8(0xe834, 0x00);
+    CHECK_EQ(bus.io_read32(0xe834), 0x7fffbf00u);
+    // GPI1 asserted low sets GPI_STS when GPEN.GPI_EN is set.
+    bus.io_write16(0xe80e, 0x0200);
+    piix.set_gpi(1, false);
+    CHECK_EQ(bus.io_read16(0xe80c) & 0x0200u, 0x0200u);
+    bus.io_write16(0xe80c, 0x0200);
+    CHECK_EQ(bus.io_read16(0xe80c) & 0x0200u, 0x0000u);
+    CHECK(!piix.gpi(1));
+}
+
+TEST(piix4_alternate_access_mode_reads_write_only_registers) {
+    Bus bus(1 * megabyte);
+    Piix4 piix(bus, 32, 1);
+    piix.dma().io_write8(0x0c, 0x00);
+    piix.dma().io_write8(0x00, 0x34);
+    piix.dma().io_write8(0x00, 0x12);
+    // Enter alternate access (GENCFG bit 5).
+    piix.config_write8(0xb0, 0x20);
+    // In ALT mode a write updates the current register, a read returns base.
+    piix.dma().io_write8(0x00, 0x78);
+    piix.dma().io_write8(0x00, 0x56);
+    CHECK_EQ(piix.dma().io_read8(0x00), 0x34u);
+    piix.config_write8(0xb0, 0x00); // leave ALT mode
+    piix.dma().io_write8(0x0c, 0x00);
+    CHECK_EQ(piix.dma().io_read8(0x00), 0x78u);
+    CHECK_EQ(piix.dma().io_read8(0x00), 0x56u);
+    // PIC ALT read sequence starts with ICW1 of controller 1.
+    piix.config_write8(0xb0, 0x20);
+    CHECK_EQ(piix.pic().io_read8(0x20), 0x11u);
+    CHECK_EQ(piix.pic().io_read8(0x20), 0x08u);
+    CHECK_EQ(piix.pic().io_read8(0x20), 0x04u);
+    CHECK_EQ(piix.pic().io_read8(0x20), 0x01u);
+}
+
+TEST(piix4_smbus_interrupt_route_and_start_gate) {
+    Bus bus(1 * megabyte);
+    Piix4 piix(bus, 32, 1);
+    SmbusPci sp(bus, piix.smbus(), &piix);
+    sp.config_write8(0x04, 0x01); // function 3 IOSE
+    sp.config_write8(0x91, 0x40); // SMBBA = 4000h
+    sp.config_write8(0xd2, 0x09); // SMB_INTRSEL = IRQ9, host enable
+    CHECK_EQ(piix.smbus().base(), 0x4000u);
+    bus.io_write8(0x4004, 0xa0); // SPD address 0x50 (7-bit) + write
+    bus.io_write8(0x4003, 0x00);
+    bus.io_write8(0x4005, 0xaa);
+    bus.io_write8(0x4002, 0x49); // START | byte-data protocol | INTEREN
+    CHECK_EQ(bus.io_read8(0x4000) & 0x02, 0x02u); // INTER
+    CHECK_EQ(piix.pic().irr() & 0x0200, 0x0200u); // internal IRQ9
+    // Clear the status; a new START is accepted only after all W1C bits clear.
+    bus.io_write8(0x4000, 0x1e);
+    bus.io_write8(0x4005, 0x55);
+    bus.io_write8(0x4002, 0x49);
+    CHECK_EQ(bus.io_read8(0x4000) & 0x02, 0x02u);
+}
+
+TEST(piix4_smbus_slave_ports_and_alert) {
+    Bus bus(1 * megabyte);
+    Piix4 piix(bus, 32, 1);
+    SmbusPci sp(bus, piix.smbus(), &piix);
+    sp.config_write8(0x04, 0x01);
+    sp.config_write8(0x91, 0x40);
+    sp.config_write8(0xd2, 0x01);
+    sp.config_write8(0xd3, 0x12); // SMBSLVC command
+    sp.config_write8(0xd4, 0x40); // shadow port 1 -> 7-bit 0x20
+    sp.config_write8(0xd5, 0x44); // shadow port 2 -> 7-bit 0x22
+    bus.io_write16(0x400a, 0x0001); // SMBSLVEVT
+    bus.io_write8(0x4008, 0x0f);    // SLV_EN, SHDW1_EN, SHDW2_EN, ALERT_EN
+    // Host slave port 10h, matching command and event bit.
+    CHECK(piix.smbus().slave_word_write(0x10, 0x12, 0x0001));
+    CHECK_EQ(bus.io_read8(0x4001) & 0x04, 0x04u); // SLV_STS
+    CHECK_EQ(bus.io_read8(0x4009), 0x12u);        // SMBSHDWCMD
+    CHECK_EQ(bus.io_read16(0x400c), 0x0001u);     // SMBSLVDAT
+    bus.io_write8(0x4001, 0x04);
+    // Shadow port 1 (7-bit address 0x20).
+    CHECK(piix.smbus().slave_word_write(0x20, 0x77, 0x1234));
+    CHECK_EQ(bus.io_read8(0x4001) & 0x08, 0x08u);
+    CHECK_EQ(bus.io_read16(0x400c), 0x1234u);
+    bus.io_write8(0x4001, 0x08);
+    // SMBALERT# sets ALERT_STS when enabled.
+    piix.set_smbalert(true);
+    CHECK_EQ(bus.io_read8(0x4001) & 0x20, 0x20u);
+}
+
+TEST(piix4_ide_function_timing_registers) {
+    Bus bus(1 * megabyte);
+    AtaController ata(bus, [](int, bool) {});
+    CHECK_EQ(ata.config_read8(0x04), 0x00u);
+    ata.config_write8(0x04, 0xff);
+    CHECK_EQ(ata.config_read8(0x04), 0x05u); // IOSE + BME only
+    ata.config_write16(0x40, 0xe3d1u);       // IDETIM primary/secondary
+    CHECK_EQ(ata.config_read16(0x40), 0xe3d1u);
+    ata.config_write8(0x44, 0xb9);           // SIDETIM
+    CHECK_EQ(ata.config_read8(0x44), 0xb9u);
+    ata.config_write8(0x48, 0xff);           // UDMACTL: bits 3:0 only
+    CHECK_EQ(ata.config_read8(0x48), 0x0fu);
+    ata.config_write16(0x4a, 0xffffu);       // UDMATIM: bits 13:0
+    CHECK_EQ(ata.config_read16(0x4a), 0x3fffu);
 }
 
 // ===========================================================================

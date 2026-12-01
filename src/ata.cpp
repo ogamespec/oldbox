@@ -369,19 +369,65 @@ AtaController::~AtaController() {
 }
 
 u8 AtaController::config_read8(u8 off) {
-    return PciDevice::config_read8(off);
+    switch (off) {
+    case 0x04: return u8(cfg_[0x04] & 0x05u); // IOSE + BME only
+    case 0x05: return 0;
+    case 0x06: return 0x80; // FBC = 1
+    case 0x07: return 0x02; // DEVT = 01
+    case 0x40: return u8(idetim_[0]);
+    case 0x41: return u8(idetim_[0] >> 8);
+    case 0x42: return u8(idetim_[1]);
+    case 0x43: return u8(idetim_[1] >> 8);
+    case 0x44: return sidetim_;
+    case 0x48: return udma_ctl_;
+    case 0x4a: return u8(udmatim_);
+    case 0x4b: return u8(udmatim_ >> 8);
+    default: return PciDevice::config_read8(off);
+    }
 }
 u16 AtaController::config_read16(u8 off) {
-    return PciDevice::config_read16(off);
+    switch (off) {
+    case 0x04: return u16(cfg_[0x04] & 0x05u);
+    case 0x06: return 0x0280;
+    case 0x40: return idetim_[0];
+    case 0x42: return idetim_[1];
+    case 0x44: return u16(sidetim_);
+    case 0x4a: return u16(udmatim_ & 0x3fffu);
+    default: return PciDevice::config_read16(off);
+    }
 }
 u32 AtaController::config_read32(u8 off) {
-    return PciDevice::config_read32(off);
+    switch (off) {
+    case 0x04: return u32(cfg_[0x04] & 0x05u);
+    case 0x06: return 0x0280;
+    case 0x40: return u32(idetim_[0]) | (u32(idetim_[1]) << 16);
+    case 0x44: return u32(sidetim_) | (u32(cfg_[0x45]) << 8) |
+                      (u32(cfg_[0x46]) << 16) | (u32(cfg_[0x47]) << 24);
+    case 0x48: return u32(udma_ctl_) | (u32(udmatim_ & 0x3fffu) << 16);
+    default: return PciDevice::config_read32(off);
+    }
 }
 
 void AtaController::config_write8(u8 off, u8 value) {
-    if (off == 0x04) value &= 0x05; // only I/O and bus-master enable
-    else if (off == 0x05) value = 0; // command upper byte is reserved
-    PciDevice::config_write8(off, value);
+    switch (off) {
+    case 0x04:
+        cfg_[0x04] = u8(value & 0x05u);
+        break;
+    case 0x05: return;
+    case 0x06: return;
+    case 0x07: return; // PCISTS W1C bits are handled by the generic path
+    case 0x40: idetim_[0] = u16((idetim_[0] & 0xff00u) | value); return;
+    case 0x41: idetim_[0] = u16((idetim_[0] & 0x00ffu) | (u16(value) << 8)); return;
+    case 0x42: idetim_[1] = u16((idetim_[1] & 0xff00u) | value); return;
+    case 0x43: idetim_[1] = u16((idetim_[1] & 0x00ffu) | (u16(value) << 8)); return;
+    case 0x44: sidetim_ = value; return;
+    case 0x48: udma_ctl_ = u8(value & 0x0fu); return;
+    case 0x4a: udmatim_ = u16(((udmatim_ & 0xff00u) | value) & 0x3fffu); return;
+    case 0x4b: udmatim_ = u16((((udmatim_ & 0x00ffu) | (u16(value) << 8))) & 0x3fffu); return;
+    default:
+        PciDevice::config_write8(off, value);
+        break;
+    }
     if ((off & 0xfcu) == 0x04) {
         const bool enabled = (cfg_[4] & 0x01) != 0;
         if (enabled != io_enabled_) {
@@ -393,6 +439,11 @@ void AtaController::config_write8(u8 off, u8 value) {
 
 void AtaController::config_write16(u8 off, u16 value) {
     if (off == 0x04) value &= 0x0005;
+    if (off >= 0x40 && off <= 0x4b) {
+        config_write8(off, u8(value));
+        config_write8(u8(off + 1), u8(value >> 8));
+        return;
+    }
     PciDevice::config_write16(off, value);
     if ((off & 0xfcu) == 0x04) {
         const bool enabled = (cfg_[4] & 0x01) != 0;
@@ -406,6 +457,10 @@ void AtaController::config_write16(u8 off, u16 value) {
 void AtaController::config_write32(u8 off, u32 value) {
     if ((off & 0xfcu) == 0x04) {
         value = (value & 0x00000005u) | (config_read32(0x04) & 0xFFFF0000u);
+    }
+    if (off >= 0x40 && off <= 0x4b) {
+        for (int i = 0; i < 4; ++i) config_write8(u8(off + i), u8(value >> (8 * i)));
+        return;
     }
     PciDevice::config_write32(off, value);
     if ((off & 0xfcu) == 0x04) {

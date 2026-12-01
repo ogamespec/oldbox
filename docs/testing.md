@@ -8,7 +8,7 @@ ctest --test-dir build --output-on-failure
 ./build/oldbox_tests audit_
 ```
 
-525 тестов, сгруппированных по файлам:
+548 тестов, сгруппированных по файлам:
 
 | Файл | Что проверяет |
 |---|---|
@@ -24,7 +24,8 @@ ctest --test-dir build --output-on-failure
 | `test_audio.cpp` | DSP reset/version/UART, CT1745 mixer и алиасы, CD-вход и его громкость, EMU8000 SF2-банк/регистры/звуковая память, 8/16-бит DMA, ADPCM, OPL3 (два массива регистров, OPL2-совместимость, 8 waveform, все схемы 4-оп, 5 ритм-звуков, LFO, CHA–CHD, таймеры, стерео, отсутствие провалов звука), MPU-401, DAC/DMA IRQ |
 | `test_storage.cpp` | ATA IDENTIFY/read-write, LBA48, missing drive, FDC read/write, ATAPI ISO, BIN/CUE (MODE1/2352 + CD-DA, несколько FILE), TOC/READ CD/PLAY/PAUSE/STOP/SUB-CHANNEL, native BAR |
 | `test_devices.cpp` | PIC/PIT/RTC/SMBus |
-| `test_chipset.cpp` | PIIX4/i440BX, PAM, ATA/FDC, CMOS/NVRAM (standard + extended банк, RTCCFG/lock, образ 256 байт) |
+| `test_chipset.cpp` | PIIX4 function 0 маски регистров, PIRQ-стеринг, NMI/APM, PM/ACPI (PMTMR, suspend/resume, GPIO, idle/trap, global standby, alternate access), SMBus host/slave/IRQ9, IDE IDETIM/SIDETIM/UDMACTL/UDMATIM; i440BX, PAM, ATA/FDC, CMOS/NVRAM (standard + extended банк, RTCCFG/lock, образ 256 байт) |
+| `test_usb.cpp` | UHCI: регистры/reset/halt, W1C статусы, root hub (connect/reset/enable), OUT/IN TD через frame list → QH → TD, IRQ |
 | `test_machine.cpp` | сквозная загрузка FreeDOS с настоящим `EP-ZXA.bin` до промпта `A:\>`; hard reset с сохранением DRAM/CMOS; заполнение Award-геометрии primary master из подключённого HDD |
 | `test_console.cpp` | токенизатор CLI, insert/eject дискет A:/B:, извлечение CD (TEST UNIT READY → `NOT READY/3Ah`), команды `floppy`/`cdrom`/`insert`/`eject`/`key`, пауза и шаг, дополнение путей |
 

@@ -176,6 +176,9 @@ public:
     }
     [[nodiscard]] u16 watch_pc() const { return watch_ip_; }
     [[nodiscard]] u16 watch_cs() const { return watch_cs_; }
+    // Observes every I/O access (used by the PIIX4 device monitors and the IDE
+    // drive-select shadow).  The callback must not perform I/O itself.
+    void set_io_observer(std::function<void(u16, bool, u8)> cb) { io_observer_ = std::move(cb); }
     void set_port80_logging(bool v) { port80_logging_ = v; }
     void set_rom_write_enabled(bool v) { rom_write_enabled_ = v; }
 
@@ -229,6 +232,7 @@ private:
     u16 watch_ip_ = 0;
     u32 watch_lo_ = 0, watch_hi_ = 0;
     std::function<void(u32, u32, int)> write_watch_;
+    std::function<void(u16, bool, u8)> io_observer_;
     std::vector<u8> port80_history_;
 };
 

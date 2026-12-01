@@ -327,7 +327,35 @@ u8 Pit::read_counter(int index) {
     }
 }
 
+u8 Pit::status_byte(int index) const {
+    const Counter& c = counters_[index & 3];
+    // Bit 7 OUT, bit 6 null count, bits 5:4 access mode, bits 3:1 mode, bit 0 BCD.
+    const u8 null_count = c.running ? 0x00 : 0x40;
+    return u8((c.output ? 0x80 : 0x00) | null_count |
+              ((c.access & 0x03u) << 4) | ((c.mode & 0x07u) << 1) |
+              (c.bcd ? 0x01u : 0x00u));
+}
+
+u8 Pit::alt_read() {
+    // Table 53: status 0, then the low/high current counts of counters 0..2.
+    const int idx = alt_index_ % 7;
+    ++alt_index_;
+    if (idx == 0) return status_byte(0);
+    const int counter = (idx - 1) / 2;
+    const bool high = ((idx - 1) & 1) != 0;
+    const u16 v = remaining(counters_[counter]);
+    return high ? u8(v >> 8) : u8(v);
+}
+
 u8 Pit::io_read8(u16 port) {
+    if (alt_access_) {
+        switch (port) {
+        case 0x40: return alt_read();
+        case 0x41: return status_byte(1);
+        case 0x42: return status_byte(2);
+        default: break;
+        }
+    }
     switch (port) {
     case 0x40: return read_counter(0);
     case 0x41: return read_counter(1);
@@ -344,6 +372,7 @@ u8 Pit::io_read8(u16 port) {
 }
 
 void Pit::io_write8(u16 port, u8 value) {
+    if (port == 0x40) alt_index_ = 0;
     switch (port) {
     case 0x40: write_counter(0, value); break;
     case 0x41: write_counter(1, value); break;

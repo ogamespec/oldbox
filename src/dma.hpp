@@ -29,6 +29,11 @@ public:
     [[nodiscard]] bool active(int channel) const { return channels_[channel & 7].active; }
     [[nodiscard]] std::string status() const;
     void acknowledge(int channel);
+    // Alternate access mode (PIIX4 GENCFG bit 5, datasheet table 51): reads
+    // return the base registers, writes update the current registers, and the
+    // command port returns command/request/mode bytes in sequence.
+    void set_alt_access(bool enabled) { alt_access_ = enabled; alt_status_index_ = 0; }
+    [[nodiscard]] bool alt_access() const { return alt_access_; }
 
     u8 io_read8(u16 port) override;
     void io_write8(u16 port, u8 value) override;
@@ -54,6 +59,8 @@ private:
     bool flip_flop_[2]{};
     bool dma_disabled_ = false;
     int current_ = -1;
+    bool alt_access_ = false;
+    int alt_status_index_ = 0;
 
     [[nodiscard]] u32 physical(int channel) const;
     void update_line();

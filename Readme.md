@@ -223,11 +223,17 @@ ATAPI-устройством и отвечает `NOT READY / 3Ah`, пока л�
   machine check, performance counters, APIC, FPU (x87), MMX, строковые
   операции, REP/REPZ/REPNE.
 - i440BX/PIIX4: PCI config mechanism #1, BAR-ы, PIC, PIT, RTC/CMOS, DMA,
-  8042, SMBus + SPD EEPROM, LM78 (ISA 290h и SMBus 2Dh: мониторинг
+  8042, SMBus host/slave + SPD EEPROM, LM78 (ISA 290h и SMBus 2Dh: мониторинг
   температуры/напряжений/вентиляторов, WATCHDOG, POST RAM, прерывания),
-  PM-блок, порт 0x92 (A20/INIT), CF9h (RCPU,
-  SRST: INIT или hard reset), ELCR. Hard reset сохраняет DRAM и CMOS, чтобы
-  Award мог пройти тёплый POST после «Save & Exit Setup».
+  полный PM/ACPI-блок (PMSTS/PMEN/PMCNTRL/PMTMR, GPSTS/GPEN, GLBSTS/GLBEN/
+  GLBCTL, DEVSTS/DEVCTL, GPIO, SMI/SCI, global standby и device idle/trap
+  мониторы), PIRQ-стеринг, NMI (SERR#/IOCHK#), APM (B2h/B3h), alternate
+  access shadow-регистры, suspend/resume (POS/STR/STD) с сигналами
+  SUS_STAT/SUS[A:C], порт 0x92 (A20/INIT), CF9h (RCPU, SRST: INIT или hard
+  reset), ELCR. UHCI USB-контроллер (function 2): frame list, QH/TD,
+  control/bulk/interrupt транзакции, root hub на два порта, LEGSUP.
+  IDE function 1: IDETIM/SIDETIM/UDMACTL/UDMATIM. Hard reset сохраняет DRAM
+  и CMOS, чтобы Award мог пройти тёплый POST после «Save & Exit Setup».
 - S3 Trio64: VGA-плоскости, text 720×400, mode 13h/12h, linear modes,
   palette/DAC, S3 unlock, packed MMIO 2D engine (fill/blit/line).
 - Voodoo SST-1: PCI 121a:0001, 16 MiB BAR, регистровый файл, triangle setup,
@@ -346,6 +352,9 @@ SB16/EMU8000/OPL3, CMOS/NVRAM (оба банка PIIX4, RTCCFG/lock, сохра�
   CMake presets, статический SDL3).
 - [docs/debugging.md](docs/debugging.md) — отладочные опции: `--exc-trace`,
   `--break CS[:IP]`, `--trace-cs`, `--watch-phys`, `--dump-phys`.
+- [docs/piix4.md](docs/piix4.md) — что из даташита PIIX4 реализовано:
+  регистры всех четырёх PCI-функций, PM/ACPI, SMI/SCI, device monitors,
+  SMBus host/slave, UHCI, alternate access и известные ограничения.
 - [specs/piix.md](specs/piix.md) — даташит Intel 82371AB (PIIX4), переведённый
   в Markdown: регистровые таблицы и все рисунки (`specs/img/piix-*`).
 
@@ -357,6 +366,10 @@ SB16/EMU8000/OPL3, CMOS/NVRAM (оба банка PIIX4, RTCCFG/lock, сохра�
   реализованы; упрощён порядок редких ошибок #TS/#GP при повреждённых TSS и
   VME method 3 для аппаратных прерываний.
 - SSE/FXSR не эмулируются (у выбранных Klamath/Deschutes их нет).
+- PIIX4: serial IRQ-кадры, PC/PCI и distributed DMA, I/O APIC (вне чипа),
+  реальный останов тактов CPU при clock control и memory-мониторинг
+  устройств 11–13 не моделируются; SMBus завершает транзакцию синхронно.
+  Подробности — [docs/piix4.md](docs/piix4.md).
 - AWE64 Gold ROM (4 MiB) отсутствует в `specs/`; по умолчанию загружается
   1 MiB E-mu GM SoundFont [assets/audio/1mgm.sf2](assets/audio/1mgm.sf2),
   из которого собирается wavetable-банк EMU8000. Если файл не найден,

@@ -229,16 +229,19 @@ bool Bus::write_bytes(u32 addr, std::span<const u8> in) {
 }
 
 u8 Bus::io_read8(u16 port) {
+    if (io_observer_) io_observer_(port, false, 0);
     auto* d = io_[port];
     return d ? d->io_read8(port) : 0xff;
 }
 u16 Bus::io_read16(u16 port) {
+    if (io_observer_) io_observer_(port, false, 0);
     if (port == 0xffff) return u16(io_read8(port)) | 0xff00u;
     auto* d = io_[port];
     if (d && io_[port + 1] == d) return d->io_read16(port);
     return u16(io_read8(port)) | (u16(io_read8(u16(port + 1))) << 8);
 }
 u32 Bus::io_read32(u16 port) {
+    if (io_observer_) io_observer_(port, false, 0);
     if (port >= 0xfffd) {
         u32 v = 0;
         for (u32 i = 0; i < 4; ++i) {
@@ -252,6 +255,7 @@ u32 Bus::io_read32(u16 port) {
     return u32(io_read16(port)) | (u32(io_read16(u16(port + 2))) << 16);
 }
 void Bus::io_write8(u16 port, u8 value) {
+    if (io_observer_) io_observer_(port, true, value);
     if (port == 0x0080) {
         last_port80_ = value;
         port80_history_.push_back(value);
@@ -261,12 +265,14 @@ void Bus::io_write8(u16 port, u8 value) {
     if (auto* d = io_[port]) d->io_write8(port, value);
 }
 void Bus::io_write16(u16 port, u16 value) {
+    if (io_observer_) io_observer_(port, true, u8(value));
     if (port == 0xffff) { io_write8(port, u8(value)); return; }
     auto* d = io_[port];
     if (d && io_[port + 1] == d) d->io_write16(port, value);
     else { io_write8(port, u8(value)); io_write8(u16(port + 1), u8(value >> 8)); }
 }
 void Bus::io_write32(u16 port, u32 value) {
+    if (io_observer_) io_observer_(port, true, u8(value));
     if (port >= 0xfffd) {
         for (u32 i = 0; i < 4; ++i) {
             const u32 p = u32(port) + i;

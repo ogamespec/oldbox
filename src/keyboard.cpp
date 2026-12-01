@@ -13,7 +13,10 @@ void Keyboard::reset() {
     command_ = 0;
     self_test_ok_ = false;
     keyboard_enabled_ = true;
-    output_port_ = 0x03;
+    // Output port bit 0 (RCIN#) is inactive high; bit 1 (A20GATE) is low after
+    // reset, so A20M# is asserted until the BIOS enables A20 through port 92h
+    // (FAST_A20) or command D1h (FAST_A20=0, A20GATE=1).
+    output_port_ = 0x01;
     output_latch_ = 0xff;
     output_.clear();
     responses_.clear();

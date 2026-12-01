@@ -41,6 +41,10 @@ public:
     void set_cycle_source(std::function<u64()> fn) { now_ = std::move(fn); }
     void begin_speaker_frame();
     SpeakerTimeline take_speaker_frame();
+    // Alternate access mode (PIIX4 GENCFG bit 5): reads of port 40h return
+    // [status 0, CRL0, CRM0, CRL1, CRM1, CRL2, CRM2] (datasheet table 53).
+    void set_alt_access(bool enabled) { alt_access_ = enabled; alt_index_ = 0; }
+    [[nodiscard]] bool alt_access() const { return alt_access_; }
 
     u8 io_read8(u16 port) override;
     void io_write8(u16 port, u8 value) override;
@@ -84,7 +88,11 @@ private:
     u16 speaker_frame_reload_ = 0;
     bool speaker_frame_gate_ = false;
     bool speaker_frame_active_ = false;
+    bool alt_access_ = false;
+    int alt_index_ = 0;
 
+    [[nodiscard]] u8 alt_read();
+    [[nodiscard]] u8 status_byte(int index) const;
     void record_speaker();
     void write_control(u8 value);
     void tick_counter(int index, u64 pit_ticks);

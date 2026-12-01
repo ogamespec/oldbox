@@ -13,6 +13,7 @@ void Pic::reset() {
     slave_.imr = 0xff;
     line_.fill(false);
     cascade_ = true;
+    alt_index_ = 0;
     update_irq();
 }
 
@@ -120,6 +121,7 @@ int Pic::acknowledge() {
 
 void Pic::write_command(Controller& c, u8 value) {
     if (value & 0x10) { // ICW1
+        c.icw1 = value;
         c.irr = c.isr = 0;
         c.imr = 0;
         c.init = true;
@@ -132,6 +134,7 @@ void Pic::write_command(Controller& c, u8 value) {
         return;
     }
     if (value & 0x08) { // OCW3
+        c.ocw3 = value;
         if (value & 0x02) c.read_isr = (value & 0x01) != 0;
         if (value & 0x04) { // poll command: the next read returns the poll word
             c.poll = true;
@@ -140,6 +143,7 @@ void Pic::write_command(Controller& c, u8 value) {
         return;
     }
     // OCW2
+    c.ocw2 = value;
     const u8 cmd = value & 0xe0;
     switch (cmd) {
     case 0x20: { // non-specific EOI
@@ -198,8 +202,8 @@ void Pic::write_command(Controller& c, u8 value) {
 void Pic::write_data(Controller& c, u8 value) {
     if (c.init) {
         switch (c.init_step) {
-        case 1: c.vector_base = value & 0xf8; c.init_step = 2; break;
-        case 2: c.init_step = 3; break; // cascade identity ignored
+        case 1: c.vector_base = value & 0xf8; c.icw2 = value & 0xf8; c.init_step = 2; break;
+        case 2: c.icw3 = value; c.init_step = 3; break;
         case 3: c.icw4 = value; c.auto_eoi = (value & 0x02) != 0;
                 c.init = false; c.init_step = 0; break;
         default: c.init = false; break;
@@ -225,26 +229,54 @@ u8 Pic::read_data(Controller& c) {
     return c.irr;
 }
 
+u8 Pic::alt_read_status() {
+    // Table 54: fourteen consecutive reads from 20h return the ICW/OCW bytes
+    // for both controllers.
+    const int idx = alt_index_ % 14;
+    ++alt_index_;
+    const Controller* c = idx < 7 ? &master_ : &slave_;
+    switch (idx % 7) {
+    case 0: return c->icw1;
+    case 1: return c->icw2;
+    case 2: return c->icw3;
+    case 3: return c->icw4;
+    case 4: return c->imr;
+    case 5: return c->ocw2;
+    case 6: return c->ocw3;
+    default: return 0;
+    }
+}
+
 u8 Pic::io_read8(u16 port) {
+    if (alt_access_) {
+        switch (port) {
+        case 0x20: return alt_read_status();
+        case 0x21: return master_.isr;
+        case 0xa0: return slave_.irr;
+        case 0xa1: return slave_.isr;
+        default: break;
+        }
+    }
     switch (port) {
     case 0x20: return read_data(master_);
     case 0x21: return master_.imr;
     case 0xa0: return read_data(slave_);
     case 0xa1: return slave_.imr;
-    case 0x4d0: return master_.elcr;
-    case 0x4d1: return slave_.elcr;
+    case 0x4d0: return u8(master_.elcr & 0xf8u);
+    case 0x4d1: return u8(slave_.elcr & 0xdeu);
     default: return 0xff;
     }
 }
 
 void Pic::io_write8(u16 port, u8 value) {
     switch (port) {
-    case 0x20: write_command(master_, value); break;
-    case 0x21: write_data(master_, value); break;
-    case 0xa0: write_command(slave_, value); break;
-    case 0xa1: write_data(slave_, value); break;
-    case 0x4d0: master_.elcr = value; if (std::getenv("OLDBOX_PIC_TRACE")) std::fprintf(stderr, "ELCR1 <- %02x\n", value); break;
-    case 0x4d1: slave_.elcr = value; if (std::getenv("OLDBOX_PIC_TRACE")) std::fprintf(stderr, "ELCR2 <- %02x\n", value); break;
+    case 0x20: alt_index_ = 0; write_command(master_, value); break;
+    case 0x21: alt_index_ = 0; write_data(master_, value); break;
+    case 0xa0: alt_index_ = 0; write_command(slave_, value); break;
+    case 0xa1: alt_index_ = 0; write_data(slave_, value); break;
+    // IRQ0/1/2/8 and 13 are hardwired edge sensitive (datasheet 4.2.2.9/10).
+    case 0x4d0: master_.elcr = u8(value & 0xf8u); if (std::getenv("OLDBOX_PIC_TRACE")) std::fprintf(stderr, "ELCR1 <- %02x\n", value); break;
+    case 0x4d1: slave_.elcr = u8(value & 0xdeu); if (std::getenv("OLDBOX_PIC_TRACE")) std::fprintf(stderr, "ELCR2 <- %02x\n", value); break;
     default: break;
     }
 }

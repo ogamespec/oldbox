@@ -151,6 +151,7 @@ void Dma::update_line() {
 void Dma::tick(u64) {}
 
 u8 Dma::io_read8(u16 port) {
+    if (port != 0x08 && port != 0xd0) alt_status_index_ = 0;
     auto& c = channels_[(port & 7) & 7];
     if (port <= 0x0f || (port >= 0xc0 && port <= 0xdf)) {
         const bool slave = port >= 0xc0;
@@ -165,22 +166,41 @@ u8 Dma::io_read8(u16 port) {
             Channel& chn = channels_[ch];
             const bool high = slave ? ((r / 2) & 1) != 0 : (r & 1) != 0;
             if (!high) {
+                const u16 v = alt_access_ ? chn.base : chn.base_cur;
                 if (!flip_hi) {
                     flip_flop_[slave ? 1 : 0] = true;
-                    return u8(chn.base_cur);
+                    return u8(v);
                 }
                 flip_flop_[slave ? 1 : 0] = false;
-                return u8(chn.base_cur >> 8);
+                return u8(v >> 8);
             }
+            const u16 v = alt_access_ ? chn.count : chn.count_cur;
             if (!flip_hi) {
                 flip_flop_[slave ? 1 : 0] = true;
-                return u8(chn.count_cur);
+                return u8(v);
             }
             flip_flop_[slave ? 1 : 0] = false;
-            return u8(chn.count_cur >> 8);
+            return u8(v >> 8);
         }
         switch (cmd) {
-        case 0: { // status register: TC bits, cleared by the read
+        case 0: {
+            if (alt_access_) {
+                // Table 51: command, request, mode 0..3 in sequence.
+                const int idx = alt_status_index_ % 6;
+                ++alt_status_index_;
+                if (idx == 0) return command_;
+                if (idx == 1) {
+                    const int first = slave ? 4 : 0;
+                    for (int i = 0; i < 4; ++i) {
+                        if (channels_[first + i].request)
+                            return u8(0x04u | u8(i));
+                    }
+                    return 0;
+                }
+                const int first = slave ? 4 : 0;
+                return channels_[first + (idx - 2)].mode;
+            }
+            // status register: TC bits, cleared by the read
             const u8 v = status_;
             status_ = 0;
             return v;
@@ -217,6 +237,7 @@ u8 Dma::io_read8(u16 port) {
 }
 
 void Dma::io_write8(u16 port, u8 value) {
+    if (port != 0x08 && port != 0xd0) alt_status_index_ = 0;
     if (port <= 0x0f || (port >= 0xc0 && port <= 0xdf)) {
         const bool slave = port >= 0xc0;
         const u16 base = slave ? 0xc0 : 0x00;
@@ -227,21 +248,25 @@ void Dma::io_write8(u16 port, u8 value) {
             Channel& c = channels_[ch];
             const bool high = slave ? ((r / 2) & 1) != 0 : (r & 1) != 0;
             const bool& ff = flip_flop_[slave ? 1 : 0];
+            u16& addr = alt_access_ ? c.base_cur : c.base;
+            u16& cnt = alt_access_ ? c.count_cur : c.count;
             if (!high) {
-                if (!ff) { c.base = u16((c.base & 0xff00u) | value); c.base_cur = c.base; flip_flop_[slave ? 1 : 0] = true; }
-                else { c.base = u16((c.base & 0x00ffu) | (u16(value) << 8)); c.base_cur = c.base; flip_flop_[slave ? 1 : 0] = false; }
+                if (!ff) { addr = u16((addr & 0xff00u) | value); if (!alt_access_) c.base_cur = c.base; flip_flop_[slave ? 1 : 0] = true; }
+                else { addr = u16((addr & 0x00ffu) | (u16(value) << 8)); if (!alt_access_) c.base_cur = c.base; flip_flop_[slave ? 1 : 0] = false; }
             } else {
-                if (!ff) { c.count = u16((c.count & 0xff00u) | value); c.count_cur = c.count; flip_flop_[slave ? 1 : 0] = true; }
-                else { c.count = u16((c.count & 0x00ffu) | (u16(value) << 8)); c.count_cur = c.count; flip_flop_[slave ? 1 : 0] = false; }
+                if (!ff) { cnt = u16((cnt & 0xff00u) | value); if (!alt_access_) c.count_cur = c.count; flip_flop_[slave ? 1 : 0] = true; }
+                else { cnt = u16((cnt & 0x00ffu) | (u16(value) << 8)); if (!alt_access_) c.count_cur = c.count; flip_flop_[slave ? 1 : 0] = false; }
             }
             return;
         }
+        if (cmd >= 1 && cmd <= 3 && alt_access_) return; // reserved in alt mode
         switch (cmd) {
         case 0: command_ = value; dma_disabled_ = (value & 0x04) != 0; break;
         case 1: { // request register: software-initiated DMA service request
             const int ch = (slave ? 4 : 0) + (value & 3);
-            channels_[ch].request = 1;
-            if (!masked(ch)) channels_[ch].active = true;
+            channels_[ch].request = (value & 0x04) != 0;
+            if (channels_[ch].request && !masked(ch)) channels_[ch].active = true;
+            if (!channels_[ch].request) channels_[ch].active = false;
             break;
         }
         case 2: {
@@ -258,8 +283,16 @@ void Dma::io_write8(u16 port, u8 value) {
             break;
         }
         case 4: flip_flop_[slave ? 1 : 0] = false; break;
-        case 5: reset(); break;
-        case 6: for (auto& c : channels_) c.masked = false; break;
+        case 5:
+            // Master clear acts on one controller only.
+            for (int i = 0; i < 4; ++i) channels_[(slave ? 4 : 0) + i] = Channel{};
+            if (slave) channels_[4].mode = 0xc0; // cascade default
+            break;
+        case 6: {
+            const int first = slave ? 4 : 0;
+            for (int i = 0; i < 4; ++i) channels_[first + i].masked = false;
+            break;
+        }
         case 7: { // write all mask bits: four channels at once
             const int first = slave ? 4 : 0;
             for (int i = 0; i < 4; ++i)

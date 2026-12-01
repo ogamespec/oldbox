@@ -51,13 +51,17 @@ Machine::Machine(SystemConfig cfg)
       voodoo_(cfg_.video.voodoo_enabled ? std::make_unique<Voodoo>(bus_, cfg_.video.voodoo_memory_mb) : nullptr),
       ata_(bus_, [this](int irq, bool level) { piix4_.pic().set_line(irq, level); }),
       floppy_(bus_, piix4_.dma(), [this](int irq, bool level) { piix4_.pic().set_line(irq, level); }),
-      usb_(bus_) {
+      usb_(bus_, &piix4_) {
+    usb_.set_cpu_mhz(sched_mhz_);
     cpu_.set_tsc_mhz(cpu_mhz_);
     // Guest cycles -> emulated seconds for the performance counters.
     perf().set_guest_hz(u64(sched_mhz_) * 1'000'000ull);
     piix4_.pit().set_cycle_source([this]() { return cpu_.state().cycles; });
     cpu_.set_interrupt_ack([this]() { return piix4_.pic().acknowledge(); });
     piix4_.pic().set_pending_callback([this](bool line) { cpu_.set_irq_line(line); });
+    bus_.set_io_observer([this](u16 port, bool write, u8 value) {
+        piix4_.notify_io(port, write, value);
+    });
     // Firmware service shim: early Award POST calls INT 13h AH=00h before it
     // =====================================================================
     //  NO BIOS-SERVICE HOOKS.  OldBox is a low-level emulator: the guest
@@ -388,7 +392,7 @@ void Machine::reset() {
             std::memcpy(bus_.ram_data() + 0x100000 - shadow, flash_->data() + rom_size - shadow, shadow);
     }
     cpu_.reset();
-    bus_.set_a20(true);
+    // A20 is owned by the PIIX4 (port 92h combined with the 8042 gate).
     start_cycles_ = cpu_.state().cycles;
     log(LogLevel::info, "machine", "reset; CPU starts at F000:FFF0");
 }
@@ -444,6 +448,7 @@ void Machine::hard_reset() {
     piix4_.dma().reset();
     piix4_.keyboard().reset();
     piix4_.smbus().reset();
+    usb_.pci_reset();
     s3_.reset();
     s3_.set_text_mode();
     if (voodoo_) voodoo_->reset();
@@ -453,7 +458,6 @@ void Machine::hard_reset() {
     speaker_.reset();
     if (apic_) apic_->reset();
     cpu_.reset();
-    bus_.set_a20(true);
     start_cycles_ = cpu_.state().cycles;
     log(LogLevel::info, "machine", "hard reset; CPU starts at F000:FFF0 (DRAM and CMOS preserved)");
 }
@@ -508,6 +512,10 @@ void Machine::tick_devices(u64 cycles) {
     // (S3Trio64::render_frame, Voodoo::update_output, ...), so no node is
     // counted twice.
     piix4_.tick(cycles);
+    {
+        PerfScope scope(PerfNode::Chipset);
+        usb_.tick(cycles); // UHCI frame timer and schedule execution
+    }
     {
         // The LM78 has its own ~1 s monitoring loop, independent of SYSCLK;
         // its timers advance from the same emulated time base as the RTC.
