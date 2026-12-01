@@ -53,6 +53,10 @@ public:
     void map_rom(u32 base, u32 size, const u8* host, const char* name);
     void map_mmio(u32 base, u32 size, MemoryDevice* device, const char* name);
     void unmap(u32 base, u32 size);
+    // Removes only the region owned by `device`; RAM or another overlay that
+    // happens to share the range is left untouched.  Used by the chipset to
+    // add/remove the FDHC/TSEG PCI holes over the static RAM mapping.
+    void unmap_device(u32 base, u32 size, MemoryDevice* device);
     void map_io(u16 base, u16 size, IoDevice* device, const char* name);
     void unmap_io(u16 base, u16 size);
 
@@ -169,6 +173,11 @@ public:
     }
 
     [[nodiscard]] bool a20() const { return a20_; }
+    // Instruction-fetch attribute of the current bus cycle.  The 82443BX
+    // SMRAM decoder distinguishes code from data references (SMRAM.D_CLS), so
+    // the CPU flags its opcode reads.  Everything else is a data reference.
+    void set_code_fetch(bool v) { code_fetch_ = v; }
+    [[nodiscard]] bool code_fetch() const { return code_fetch_; }
     void set_watch_pc(u16 cs, u16 ip) { watch_cs_ = cs; watch_ip_ = ip; }
     // Optional write watch: the callback receives (physical address, value, size).
     void set_write_watch(u32 lo, u32 hi, std::function<void(u32, u32, int)> cb) {
@@ -224,6 +233,7 @@ private:
     std::vector<IoDevice*> io_;
     std::vector<const char*> io_names_;
     bool a20_ = true;
+    bool code_fetch_ = false;
 
     bool port80_logging_ = false;
     bool rom_write_enabled_ = false;

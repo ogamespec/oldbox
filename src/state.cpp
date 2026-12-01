@@ -119,6 +119,9 @@ public:
         if (m.flash_) load_flash(*m.flash_, r);
         load_pci_bus(m.pci_, r);
         load_i440bx(m.northbridge_, r);
+        // The window mappings (AGP aperture, HI-SMRAM/TSEG aliases) are not
+        // part of the snapshot; rebuild them from the restored registers.
+        m.northbridge_.refresh_mappings();
         load_piix4(m.piix4_, r);
         load_usb(m.usb_, r);
         load_ata(m.ata_, r);

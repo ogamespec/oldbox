@@ -17,10 +17,11 @@ PciDevice::PciDevice(u16 vendor, u16 device, u8 class_code, u8 subclass, u8 prog
     name_ = std::format("{:04x}:{:04x}", vendor, device);
 }
 
-void PciDevice::attach(PciBus& bus, int dev, int fn) {
+void PciDevice::attach(PciBus& bus, int dev, int fn, int bus_number) {
     (void)bus;
     device_number_ = dev;
     function_number_ = fn;
+    bus_number_ = bus_number;
     // Note: 0x0D/0x0E of the config space are MLT and Header Type — device/function
     // numbers are selected by the configuration address lines and do not live in
     // the device's own config space.
@@ -109,16 +110,33 @@ void PciDevice::set_expansion_rom(u32 size) { rom_size_ = size; }
 
 PciBus::PciBus() = default;
 
-void PciBus::add_device(PciDevice* dev, int dev_num, int fn) {
-    dev->attach(*this, dev_num, fn);
+void PciBus::add_device(PciDevice* dev, int dev_num, int fn, int bus_num) {
+    if (bus_num < 0 || bus_num >= 64 || dev_num < 0 || dev_num >= 32 || fn < 0 || fn >= 8) return;
+    dev->attach(*this, dev_num, fn, bus_num);
     // The header type (including the multifunction bit at 0x0E) belongs to the
     // device's own reset value; devices set it in their constructors.
-    devs_[0][dev_num][fn] = dev;
+    devs_[bus_num][dev_num][fn] = dev;
 }
 
 PciDevice* PciBus::find(int bus, int dev, int fn) const {
     if (bus < 0 || bus >= 64 || dev < 0 || dev >= 32 || fn < 0 || fn >= 8) return nullptr;
     return devs_[bus][dev][fn];
+}
+
+PciDevice* PciBus::find_config_target(int bus, int dev, int fn) const {
+    if (bus == 0) return find(0, dev, fn);
+    // Type 1 cycles are forwarded by the virtual Host-to-AGP bridge (Device 1
+    // of bus 0).  Its secondary bus number is SBUSN (offset 19h); cycles with
+    // a bus number between SBUSN+1 and SUBUSN stay Type 1 on AGP.  Both map to
+    // the same device table here because the AGP interface has no further
+    // bridge model.
+    PciDevice* bridge = find(0, 1, 0);
+    if (!bridge || !bridge->config_space_enabled()) return nullptr;
+    const u8 secondary = bridge->config_read8(0x19);
+    const u8 subordinate = bridge->config_read8(0x1a);
+    if (bus == secondary || (bus > secondary && bus <= subordinate))
+        return find(bus, dev, fn);
+    return nullptr;
 }
 PciDevice* PciBus::find_vendor(u16 vendor, u16 device) const {
     for (auto& b : devs_) for (auto& d : b) for (auto& f : d)
@@ -133,12 +151,19 @@ std::vector<PciDevice*> PciBus::devices() const {
 
 u32 PciBus::config_read(u32 reg) {
     const int bus = int((address_ >> 16) & 0xff), dev = int((address_ >> 11) & 0x1f), fn = int((address_ >> 8) & 7);
-    if (auto* d = find(bus, dev, fn)) return d->config_read32(u8(reg & 0xfc));
+    PciDevice* d = find_config_target(bus, dev, fn);
+    if (d && d->config_space_enabled()) return d->config_read32(u8(reg & 0xfc));
+    if (auto* host = find(0, 0, 0)) host->on_config_master_abort();
     return 0xffffffffu;
 }
 void PciBus::config_write(u32 reg, u32 value) {
     const int bus = int((address_ >> 16) & 0xff), dev = int((address_ >> 11) & 0x1f), fn = int((address_ >> 8) & 7);
-    if (auto* d = find(bus, dev, fn)) d->config_write32(u8(reg & 0xfc), value);
+    PciDevice* d = find_config_target(bus, dev, fn);
+    if (d && d->config_space_enabled()) {
+        d->config_write32(u8(reg & 0xfc), value);
+        return;
+    }
+    if (auto* host = find(0, 0, 0)) host->on_config_master_abort();
 }
 
 void PciBus::reset() {
@@ -167,8 +192,20 @@ void PciBus::io_write8(u16 port, u8 value) {
         address_ = (address_ & ~(0xffu << shift)) | (u32(value) << shift);
     } else if (port >= 0xcfc && port <= 0xcff) {
         if (!enabled()) return;
-        const unsigned shift = (port & 3) * 8;
-        config_write(address_ & 0xfc, (config_read(address_ & 0xfc) & ~(0xffu << shift)) | (u32(value) << shift));
+        const int bus = int((address_ >> 16) & 0xff), dev = int((address_ >> 11) & 0x1f), fn = int((address_ >> 8) & 7);
+        PciDevice* d = find_config_target(bus, dev, fn);
+        if (d && d->config_space_enabled()) {
+            if (d->config_partial_writes_are_native()) {
+                d->config_write8(u8((address_ & 0xfc) | (port & 3)), value);
+            } else {
+                const unsigned shift = (port & 3) * 8;
+                d->config_write32(u8(address_ & 0xfc),
+                                  (d->config_read32(u8(address_ & 0xfc)) & ~(0xffu << shift)) |
+                                      (u32(value) << shift));
+            }
+            return;
+        }
+        if (auto* host = find(0, 0, 0)) host->on_config_master_abort();
     } else if (port == 0xcfb) cse_ = value;
 }
 u16 PciBus::io_read16(u16 port) {
@@ -185,8 +222,20 @@ void PciBus::io_write16(u16 port, u16 value) {
         address_ = (address_ & ~(0xffffu << shift)) | (u32(value) << shift);
     } else if (port >= 0xcfc && port <= 0xcfe) {
         if (!enabled()) return;
-        const unsigned shift = (port & 2) * 8;
-        config_write(address_ & 0xfc, (config_read(address_ & 0xfc) & ~(0xffffu << shift)) | (u32(value) << shift));
+        const int bus = int((address_ >> 16) & 0xff), dev = int((address_ >> 11) & 0x1f), fn = int((address_ >> 8) & 7);
+        PciDevice* d = find_config_target(bus, dev, fn);
+        if (d && d->config_space_enabled()) {
+            if (d->config_partial_writes_are_native()) {
+                d->config_write16(u8((address_ & 0xfc) | (port & 2)), value);
+            } else {
+                const unsigned shift = (port & 2) * 8;
+                d->config_write32(u8(address_ & 0xfc),
+                                  (d->config_read32(u8(address_ & 0xfc)) & ~(0xffffu << shift)) |
+                                      (u32(value) << shift));
+            }
+            return;
+        }
+        if (auto* host = find(0, 0, 0)) host->on_config_master_abort();
     }
 }
 u32 PciBus::io_read32(u16 port) {

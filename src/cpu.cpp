@@ -386,7 +386,14 @@ u8 Cpu::fetch8() {
     const u32 off = state_.eip & mask;
     if (state_.mode == CpuMode::protected_mode && off > cs.limit) { exception_gp(0); }
     const u32 lin = cs.base + off;
-    const u8 v = read_linear8(lin);
+    // Opcode bytes are code references for the chipset's SMRAM decoder
+    // (SMRAM.D_CLS forwards data references to PCI while code still executes
+    // from DRAM).  translate() may walk page tables with data references, so
+    // only the final memory read is marked as a code fetch.
+    const u32 phys = translate(lin, false);
+    bus_.set_code_fetch(true);
+    const u8 v = bus_.read8(phys);
+    bus_.set_code_fetch(false);
     state_.eip = (state_.eip & ~mask) | ((off + 1) & mask);
     return v;
 }

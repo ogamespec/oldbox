@@ -123,6 +123,7 @@ private:
     S3Trio64 s3_;
     std::unique_ptr<Voodoo> voodoo_;
     std::unique_ptr<S3Trio64::Window> legacy_vga_;
+    std::unique_ptr<SmramWindow> smram_window_;
     std::unique_ptr<PamWindow> pam_window_;
     std::unique_ptr<LocalApic> apic_;
     std::unique_ptr<Awe64> audio_;

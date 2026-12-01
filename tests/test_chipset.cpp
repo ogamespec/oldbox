@@ -13,6 +13,21 @@
 
 using namespace oldbox;
 
+// CHECK_EQ prints values via std::format; give the north-bridge decode enums
+// a readable representation.
+template <> struct std::formatter<oldbox::I440BX::MemoryTarget> : std::formatter<std::string_view> {
+    static constexpr const char* names[] = {"dram", "pci", "agp", "smram", "tseg", "none"};
+    auto format(oldbox::I440BX::MemoryTarget t, std::format_context& ctx) const {
+        return std::formatter<std::string_view>::format(names[int(t)], ctx);
+    }
+};
+template <> struct std::formatter<oldbox::I440BX::IoDecode> : std::formatter<std::string_view> {
+    static constexpr const char* names[] = {"internal", "pci", "agp"};
+    auto format(oldbox::I440BX::IoDecode t, std::format_context& ctx) const {
+        return std::formatter<std::string_view>::format(names[int(t)], ctx);
+    }
+};
+
 // ===========================================================================
 // 82C37 DMA controllers (PIIX4 datasheet 3.1.2/4.2.1/8.4)
 // ===========================================================================
@@ -1563,6 +1578,561 @@ TEST(agp_bridge_reset_values_and_read_only) {
     // SSTS W1C.
     agp.config_write16(0x1e, 0xffffu);
     CHECK_EQ(agp.config_read16(0x1e), 0x02a0u);
+}
+
+// ===========================================================================
+// 82443BX extended register file (datasheet tables 3-1/3-4)
+// ===========================================================================
+
+TEST(i440bx_extended_reset_values) {
+    Bus bus(64 * megabyte);
+    I440BX nb(bus, 64);
+    // NBXCFG: 66 MHz strap in bits 13:12, IOQD strap in bit 2.
+    CHECK_EQ(nb.config_read32(0x50), 0x00041000u);
+    CHECK_EQ(nb.config_read32(0x2c), 0x00000000u); // SVID/SID
+    CHECK_EQ(nb.config_read32(0x69), 0x00000000u); // MBSC
+    CHECK_EQ(nb.config_read16(0x74), 0x0000u);     // RPS
+    CHECK_EQ(nb.config_read16(0x76), 0x0000u);     // SDRAMC
+    CHECK_EQ(nb.config_read16(0x78), 0x0000u);     // PGPOL
+    CHECK_EQ(nb.config_read8(0x7a), 0x00u);        // PMCR
+    CHECK_EQ(nb.config_read32(0x80), 0x00000000u); // EAP
+    CHECK_EQ(nb.config_read8(0x90), 0x80u);        // ERRCMD
+    CHECK_EQ(nb.config_read16(0x91), 0x0000u);     // ERRSTS
+    CHECK_EQ(nb.config_read32(0x94), 0x00006104u); // Intel reserved
+    CHECK_EQ(nb.config_read16(0x98), 0x0500u);     // Intel reserved
+    CHECK_EQ(nb.config_read32(0xa8), 0x00000000u); // AGPCMD
+    CHECK_EQ(nb.config_read32(0xb0), 0x00000000u); // AGPCTRL
+    nb.config_write32(0xb0, 0xffffffffu);
+    CHECK_EQ(nb.config_read32(0xb0), 0x0000a080u); // AGPDCD/AGPRSE/GTLB only
+    CHECK_EQ(nb.config_read8(0xb4), 0x00u);        // APSIZE
+    CHECK_EQ(nb.config_read32(0xb8), 0x00000000u); // ATTBASE
+    CHECK_EQ(nb.config_read32(0xca), 0x00000000u); // MBFS
+    CHECK_EQ(nb.config_read32(0xd0), 0x00000000u); // BSPAD
+    CHECK_EQ(nb.config_read32(0xe0), 0x00000000u); // DWTC
+    CHECK_EQ(nb.config_read32(0xe8), 0x00000000u); // DRTC
+    CHECK_EQ(nb.config_read16(0xf0), 0x0000u);     // BUFFC
+    CHECK_EQ(nb.config_read32(0xf4), 0x0000f800u); // Intel reserved
+    CHECK_EQ(nb.config_read32(0xf8), 0x00000f20u); // Intel reserved
+    CHECK_EQ(nb.config_read8(0xc8), 0x18u);
+    CHECK_EQ(nb.config_read8(0xc9), 0x0cu);
+}
+
+TEST(i440bx_agic_dis_strap_changes_identity_and_device1) {
+    Bus bus(64 * megabyte);
+    I440BX nb(bus, 64, true /* AGP_DIS strap */);
+    CHECK_EQ(nb.config_read32(0x00), 0x71928086u); // DID becomes 7192h
+    CHECK_EQ(nb.config_read8(0x34), 0x00u);    // CAPPTR = 0
+    CHECK_EQ(nb.config_read8(0x06), 0x00u);    // PCISTS.CLIST = 0
+    CHECK_EQ(nb.config_read32(0xa0), 0x00000000u);
+    CHECK_EQ(nb.config_read32(0xa4), 0x00000000u);
+    CHECK_EQ(nb.config_read8(0x7a) & 0x02, 0x02u); // PMCR.AGP_DIS strap
+
+    PciBus pci;
+    AgpBridge agp(bus, &nb);
+    pci.add_device(&nb, 0, 0);
+    pci.add_device(&agp, 1, 0);
+    // Configuration cycle to Device 1 is master-aborted while AGP is
+    // disabled and PCISTS.RMAS records the abort.
+    pci.set_config_address(0x80000000u | (1u << 11));
+    CHECK_EQ(pci.io_read32(0xcfc), 0xffffffffu);
+    CHECK_EQ(nb.config_read16(0x06) & 0x2000, 0x2000u);
+    CHECK_EQ(pci.io_read32(0xcfc), 0xffffffffu); // still disabled
+}
+
+TEST(i440bx_apbase_apsize_programmable_bits) {
+    Bus bus(64 * megabyte);
+    I440BX nb(bus, 64);
+    // APSIZE = 111111b: all APBASE[27:22] bits writable -> 4 MiB aperture.
+    nb.config_write8(0xb4, 0x3f);
+    nb.config_write32(0x10, 0xffffffffu);
+    CHECK_EQ(nb.config_read32(0x10), 0xffc00008u);
+    CHECK_EQ(nb.aperture_size(), 4u * megabyte);
+    // APSIZE = 111110b -> APBASE[22] hardwired 0, 8 MiB aperture.
+    nb.config_write8(0xb4, 0x3e);
+    CHECK_EQ(nb.config_read32(0x10), 0xff800008u);
+    CHECK_EQ(nb.aperture_size(), 8u * megabyte);
+    // APSIZE = 110000b -> 64 MiB, APBASE[27:26] programmable.
+    nb.config_write8(0xb4, 0x30);
+    CHECK_EQ(nb.aperture_size(), 64u * megabyte);
+    nb.config_write32(0x10, 0x12345678u);
+    CHECK_EQ(nb.config_read32(0x10), 0x10000008u);
+    CHECK_EQ(nb.aperture_base(), 0x10000000u);
+    // Default APSIZE = 0 requests the maximum 256 MiB aperture.
+    nb.config_write8(0xb4, 0x00);
+    CHECK_EQ(nb.aperture_size(), 256u * megabyte);
+    // APBASE[31:28] stays writable: the earlier 0x1 upper nibble survives.
+    CHECK_EQ(nb.config_read32(0x10), 0x10000008u);
+}
+
+TEST(i440bx_nbxcfg_masks_and_straps) {
+    Bus bus(64 * megabyte);
+    I440BX nb(bus, 64);
+    nb.config_write32(0x50, 0xffffffffu);
+    // Reserved bit 14, the frequency strap (13:12) and IOQD strap (2) do
+    // not take the written value.
+    CHECK_EQ(nb.config_read32(0x50), 0xff079fecu);
+    CHECK(nb.aperture_global_enabled());  // bit 9
+    CHECK(!nb.aperture_pci_enabled() || nb.config_read8(0x51) & 0x04);
+    nb.config_write8(0x51, 0x00); // clear AGP global enable + PCI disable
+    CHECK(!nb.aperture_global_enabled());
+    CHECK(nb.aperture_pci_enabled());
+    // 100 MHz strap is reflected read-only.
+    Bus bus2(64 * megabyte);
+    I440BX nb100(bus2, 64, false, true);
+    CHECK_EQ(nb100.config_read32(0x50) & 0x00003000u, 0x00000000u);
+}
+
+TEST(i440bx_svid_sid_write_once) {
+    Bus bus(64 * megabyte);
+    I440BX nb(bus, 64);
+    nb.config_write16(0x2c, 0x1234);
+    CHECK_EQ(nb.config_read16(0x2c), 0x1234u);
+    nb.config_write16(0x2c, 0x5678);
+    CHECK_EQ(nb.config_read16(0x2c), 0x1234u); // write-once
+    // A dword write that spans SVID and SID applies SID (still unwritten).
+    nb.config_write32(0x2c, 0xdeadbeefu);
+    CHECK_EQ(nb.config_read16(0x2c), 0x1234u);
+    CHECK_EQ(nb.config_read16(0x2e), 0xdeadu);
+    nb.config_write16(0x2e, 0x1111);
+    CHECK_EQ(nb.config_read16(0x2e), 0xdeadu);
+}
+
+TEST(i440bx_eap_logs_first_error_and_locks) {
+    Bus bus(64 * megabyte);
+    I440BX nb(bus, 64);
+    nb.log_dram_ecc_error(false, 3, 0x12345678);
+    CHECK_EQ(nb.config_read16(0x91) & 0x0001, 0x0001u); // SEF
+    CHECK_EQ((nb.config_read16(0x91) >> 1) & 0x07, 0x03u); // SBFRE = row 3
+    CHECK_EQ(nb.config_read32(0x80), 0x12345001u);         // block addr + SBE
+    // A second single-bit error does not move the locked address or row.
+    nb.log_dram_ecc_error(false, 5, 0x0fedcba0);
+    CHECK_EQ(nb.config_read32(0x80), 0x12345001u);
+    CHECK_EQ((nb.config_read16(0x91) >> 1) & 0x07, 0x03u);
+    // Clearing SEF unlocks the ERRSTS row field; the EAP address stays
+    // locked until software clears the EAP error flags too.
+    nb.config_write8(0x91, 0x01);
+    CHECK_EQ(nb.config_read16(0x91) & 0x0001, 0x0000u);
+    nb.config_write8(0x80, 0x01); // W1C EAP.SBE
+    CHECK_EQ(nb.config_read32(0x80), 0x12345000u);
+    nb.log_dram_ecc_error(true, 2, 0xabcde123);
+    CHECK_EQ(nb.config_read16(0x91) & 0x0010, 0x0010u);   // MEF
+    CHECK_EQ((nb.config_read16(0x91) >> 5) & 0x07, 0x02u); // MBFRE = row 2
+    CHECK_EQ(nb.config_read32(0x80), 0xabcde002u);         // block addr + MBE
+}
+
+TEST(i440bx_errsts_w1c_and_serr_pulse) {
+    Bus bus(64 * megabyte);
+    I440BX nb(bus, 64);
+    int rises = 0, falls = 0;
+    nb.set_serr_callback([&](bool asserted) { if (asserted) ++rises; else ++falls; });
+    nb.config_write8(0x05, 0x01); // PCICMD.SERRE
+    nb.config_write8(0x90, 0x01); // ERRCMD: SERR on single-bit ECC
+    nb.log_dram_ecc_error(false, 1, 0x2000);
+    CHECK_EQ(nb.config_read16(0x91) & 0x0001, 0x0001u);
+    CHECK_EQ(rises, 1); // one-clock SERR# pulse
+    CHECK_EQ(falls, 1);
+    nb.config_write8(0x91, 0x01); // W1C SEF
+    CHECK_EQ(nb.config_read16(0x91) & 0x0001, 0x0000u);
+    // With SERRE cleared no SERR# is driven, but the status still latches.
+    nb.config_write8(0x05, 0x00);
+    nb.log_dram_ecc_error(false, 1, 0x2000);
+    CHECK_EQ(nb.config_read16(0x91) & 0x0001, 0x0001u);
+    CHECK_EQ(rises, 1);
+    // PCISTS DPE is write-1-to-clear.
+    nb.report_parity_error(I440BX::AccessOrigin::host);
+    CHECK_EQ(nb.config_read16(0x06) & 0x8000, 0x8000u);
+    nb.config_write8(0x07, 0x80);
+    CHECK_EQ(nb.config_read16(0x06) & 0x8000, 0x0000u);
+}
+
+TEST(i440bx_thermal_registers_and_lock) {
+    Bus bus(64 * megabyte);
+    I440BX nb(bus, 64);
+    nb.config_write32(0xe0, 0x00000004u); // write throttle mode = 100b
+    nb.config_write32(0xe8, 0x00000004u); // read throttle mode
+    CHECK_EQ(nb.config_read32(0xe0), 0x00000004u);
+    CHECK_EQ(nb.config_read32(0xe8), 0x00000004u);
+    nb.config_write8(0xe7, 0x80); // TLOCK
+    CHECK_EQ(nb.config_read8(0xe7), 0x80u);
+    nb.config_write32(0xe0, 0xffffffffu);
+    nb.config_write32(0xe8, 0xffffffffu);
+    CHECK_EQ(nb.config_read32(0xe0), 0x00000004u);
+    CHECK_EQ(nb.config_read32(0xe8), 0x00000004u);
+    // BUFFC keeps bits 9:6 only.
+    nb.config_write32(0xf0, 0xffffffffu);
+    CHECK_EQ(nb.config_read16(0xf0), 0x03c0u);
+    // BSPAD is eight freely writable bytes.
+    nb.config_write32(0xd0, 0x11223344u);
+    nb.config_write32(0xd4, 0x55667788u);
+    CHECK_EQ(nb.config_read32(0xd0), 0x11223344u);
+    CHECK_EQ(nb.config_read32(0xd4), 0x55667788u);
+}
+
+TEST(i440bx_pam_and_fdhc_decode) {
+    Bus bus(64 * megabyte);
+    I440BX nb(bus, 64);
+    CHECK_EQ(nb.decode_memory(0x90000).target, I440BX::MemoryTarget::dram);
+    nb.config_write8(0x68, 0x40); // FDHC hole 512K-640K
+    CHECK_EQ(nb.decode_memory(0x80000).target, I440BX::MemoryTarget::pci);
+    CHECK_EQ(nb.decode_memory(0x9ffff).target, I440BX::MemoryTarget::pci);
+    CHECK_EQ(nb.decode_memory(0x7ffff).target, I440BX::MemoryTarget::dram);
+    nb.config_write8(0x68, 0x00);
+    CHECK_EQ(nb.decode_memory(0x90000).target, I440BX::MemoryTarget::dram);
+    nb.config_write8(0x68, 0x80); // FDHC hole 15M-16M
+    CHECK_EQ(nb.decode_memory(0xf00000).target, I440BX::MemoryTarget::pci);
+    CHECK_EQ(nb.decode_memory(0x1000000).target, I440BX::MemoryTarget::dram);
+    nb.config_write8(0x68, 0x00);
+    // PAM0 governs F0000-FFFFF: RE controls host reads, WE host writes.
+    CHECK_EQ(nb.decode_memory(0xf0000, I440BX::AccessOrigin::host,
+                              I440BX::AccessKind::data, false).target,
+             I440BX::MemoryTarget::pci);
+    nb.config_write8(0x59, 0x30); // RE+WE
+    CHECK_EQ(nb.decode_memory(0xf0000).target, I440BX::MemoryTarget::dram);
+    nb.config_write8(0x59, 0x20); // WE only
+    CHECK_EQ(nb.decode_memory(0xf0000, I440BX::AccessOrigin::host,
+                              I440BX::AccessKind::data, false).target,
+             I440BX::MemoryTarget::pci);
+    CHECK_EQ(nb.decode_memory(0xf0000, I440BX::AccessOrigin::host,
+                              I440BX::AccessKind::data, true).target,
+             I440BX::MemoryTarget::dram);
+    // PAM1 low nibble covers C0000-C3FFF.
+    nb.config_write8(0x5a, 0x01);
+    CHECK_EQ(nb.decode_memory(0xc0000).target, I440BX::MemoryTarget::dram);
+    CHECK_EQ(nb.decode_memory(0xc4000).target, I440BX::MemoryTarget::pci);
+    CHECK_EQ(nb.pam_attributes(0xc0000), 0x01u);
+    CHECK_EQ(nb.pam_attributes(0xc4000), 0x00u);
+}
+
+TEST(i440bx_dram_rows_and_top_of_memory) {
+    Bus bus(64 * megabyte);
+    I440BX nb(bus, 64);
+    CHECK_EQ(nb.top_of_memory(), 64u * megabyte);
+    CHECK_EQ(nb.dram_row(0x000000), 0);
+    CHECK_EQ(nb.dram_row(0x7fffff), 0);
+    CHECK_EQ(nb.dram_row(0x00ffffff), 0); // row 0 is 16 MiB (DRB0 = 2)
+    CHECK_EQ(nb.dram_row(0x01000000), 1);
+    CHECK_EQ(nb.dram_row(0x03ffffff), 3);
+    CHECK_EQ(nb.dram_row(0x4000000), -1); // above TOM
+    CHECK_EQ(nb.row_size_mb(0), 2u);
+    CHECK_EQ(nb.row_size_mb(7), 0u);
+    CHECK(nb.dram_selected(0x100000));
+    CHECK(!nb.dram_selected(0x4000000));
+    // Addresses with A[31:30] != 0 are never DRAM.
+    CHECK_EQ(nb.dram_row(0x80000000), -1);
+}
+
+TEST(i440bx_smram_and_tseg_decode) {
+    Bus bus(64 * megabyte);
+    I440BX nb(bus, 64);
+    bool smm = false;
+    nb.set_smm_source([&]() { return smm; });
+    // Compatible SMRAM is disabled until G_SMRAME is set.
+    CHECK_EQ(nb.decode_memory(0xa0000).target, I440BX::MemoryTarget::pci);
+    nb.config_write8(0x72, 0x08); // G_SMRAME
+    CHECK_EQ(nb.decode_memory(0xa0000).target, I440BX::MemoryTarget::pci);
+    smm = true;
+    CHECK_EQ(nb.decode_memory(0xa0000).target, I440BX::MemoryTarget::smram);
+    smm = false;
+    nb.config_write8(0x72, 0x48); // D_OPEN
+    CHECK_EQ(nb.decode_memory(0xbffff).target, I440BX::MemoryTarget::smram);
+    nb.config_write8(0x72, 0x68); // D_OPEN + D_CLS
+    CHECK_EQ(nb.decode_memory(0xa0000, I440BX::AccessOrigin::host,
+                              I440BX::AccessKind::data).target,
+             I440BX::MemoryTarget::smram);
+    // D_LCK clears D_OPEN and freezes the SMM controls.
+    nb.config_write8(0x72, 0x78); // D_OPEN + D_CLS + D_LCK + G_SMRAME
+    CHECK_EQ(nb.config_read8(0x72) & 0x40, 0x00u);
+    CHECK_EQ(nb.decode_memory(0xa0000).target, I440BX::MemoryTarget::pci);
+    // D_CLS: with SMM active, code comes from DRAM but data goes to PCI.
+    smm = true;
+    CHECK_EQ(nb.decode_memory(0xa0000, I440BX::AccessOrigin::host,
+                              I440BX::AccessKind::data).target,
+             I440BX::MemoryTarget::pci);
+    CHECK_EQ(nb.decode_memory(0xa0000, I440BX::AccessOrigin::host,
+                              I440BX::AccessKind::code).target,
+             I440BX::MemoryTarget::smram);
+    smm = false;
+
+    // Extended SMRAM: HI-SMRAM alias at 256M+A0000h.
+    Bus bus2(64 * megabyte);
+    I440BX nb2(bus2, 64);
+    bool smm2 = false;
+    nb2.set_smm_source([&]() { return smm2; });
+    nb2.config_write8(0x72, 0x08);
+    nb2.config_write8(0x73, 0x80); // H_SMRAM_EN
+    CHECK_EQ(nb2.decode_memory(0x100a0000).target, I440BX::MemoryTarget::pci);
+    smm2 = true;
+    auto d = nb2.decode_memory(0x100a1234);
+    CHECK_EQ(d.target, I440BX::MemoryTarget::smram);
+    CHECK_EQ(d.address, 0x000a1234u);
+
+    // TSEG: the top 1 MiB of DRAM is removed from the normal map and only
+    // reachable through the 256M+TOM-TSEG alias while in SMM.
+    Bus bus3(64 * megabyte);
+    I440BX nb3(bus3, 64);
+    bool smm3 = false;
+    nb3.set_smm_source([&]() { return smm3; });
+    nb3.config_write8(0x72, 0x08);
+    nb3.config_write8(0x73, 0x07); // TSEG_EN + 1 MiB
+    CHECK_EQ(nb3.tseg_size(), 1u * megabyte);
+    CHECK_EQ(nb3.decode_memory(0x3f00000).target, I440BX::MemoryTarget::pci);
+    CHECK_EQ(nb3.decode_memory(0x3efffff).target, I440BX::MemoryTarget::dram);
+    smm3 = true;
+    auto t = nb3.decode_memory(0x13f00000);
+    CHECK_EQ(t.target, I440BX::MemoryTarget::tseg);
+    CHECK_EQ(t.address, 0x03f00000u);
+}
+
+TEST(i440bx_agp_windows_and_io_decode) {
+    Bus bus(64 * megabyte);
+    I440BX nb(bus, 64);
+    AgpBridge agp(bus, &nb);
+    nb.set_agp_bridge(&agp);
+    // Default windows are empty (base > limit).
+    CHECK(!agp.in_memory_window(0xe0000000));
+    CHECK_EQ(nb.decode_memory(0xe0001000).target, I440BX::MemoryTarget::pci);
+    // Non-prefetchable AGP window 0xE0000000-0xE00FFFFF.
+    agp.config_write16(0x20, 0xe000);
+    agp.config_write16(0x22, 0xe00f);
+    CHECK_EQ(agp.config_read16(0x20), 0xe000u);
+    CHECK(agp.in_memory_window(0xe0001000));
+    CHECK_EQ(nb.decode_memory(0xe0001000).target, I440BX::MemoryTarget::agp);
+    // PCI masters only write into it; PCI reads are not claimed.
+    CHECK_EQ(nb.decode_memory(0xe0001000, I440BX::AccessOrigin::pci,
+                              I440BX::AccessKind::data, true).target,
+             I440BX::MemoryTarget::agp);
+    CHECK_EQ(nb.decode_memory(0xe0001000, I440BX::AccessOrigin::pci,
+                              I440BX::AccessKind::data, false).target,
+             I440BX::MemoryTarget::pci);
+    // Prefetchable window.
+    agp.config_write16(0x24, 0xe400);
+    agp.config_write16(0x26, 0xe40f);
+    CHECK(agp.in_prefetchable_window(0xe4000000));
+    // APIC and High BIOS are always PCI, never AGP.
+    CHECK_EQ(nb.decode_memory(0xfec00000).target, I440BX::MemoryTarget::pci);
+    CHECK_EQ(nb.decode_memory(0xffee0000).target, I440BX::MemoryTarget::pci);
+    CHECK_EQ(nb.decode_memory(0xfff00000).target, I440BX::MemoryTarget::pci);
+
+    // Legacy VGA I/O: VGA_EN forwards 3C0-3DF to AGP, MDAP keeps the MDA
+    // ports on PCI.
+    CHECK_EQ(nb.decode_io(0x3c0), I440BX::IoDecode::pci);
+    agp.config_write8(0x3e, 0x08); // VGA_EN
+    CHECK_EQ(nb.decode_io(0x3c0), I440BX::IoDecode::agp);
+    CHECK_EQ(nb.decode_io(0x3b4), I440BX::IoDecode::agp);
+    nb.config_write8(0x50, 0x20); // NBXCFG.MDAP
+    CHECK_EQ(nb.decode_io(0x3b4), I440BX::IoDecode::pci);
+    CHECK_EQ(nb.decode_io(0x3c0), I440BX::IoDecode::agp);
+    // AGP I/O window 0x2000-0x2FFF, ISA_EN excludes the top 768 bytes of
+    // each 1 KiB block.
+    agp.config_write8(0x1c, 0x20);
+    agp.config_write8(0x1d, 0x20);
+    CHECK(agp.in_io_window(0x2500));
+    CHECK_EQ(nb.decode_io(0x2500), I440BX::IoDecode::agp);
+    agp.config_write8(0x3e, 0x0c); // VGA_EN + ISA_EN
+    CHECK_EQ(nb.decode_io(0x2500), I440BX::IoDecode::pci);
+    CHECK_EQ(nb.decode_io(0x2000), I440BX::IoDecode::agp);
+}
+
+TEST(i440bx_pm2_ctl_is_gated_by_pmcr) {
+    Bus bus(64 * megabyte);
+    I440BX nb(bus, 64);
+    CHECK_EQ(nb.io_read8(0x22), 0xffu);
+    nb.io_write8(0x22, 0x01); // ignored while SCRE = 0
+    CHECK_EQ(nb.io_read8(0x22), 0xffu);
+    nb.config_write8(0x7a, 0x40); // PMCR.SCRE
+    CHECK_EQ(nb.decode_io(0x22), I440BX::IoDecode::internal);
+    nb.io_write8(0x22, 0x01);
+    CHECK_EQ(nb.io_read8(0x22), 0x01u);
+    nb.io_write8(0x22, 0xfe);
+    CHECK_EQ(nb.io_read8(0x22), 0x00u); // only bit 0 exists
+    nb.config_write8(0x7a, 0x00);
+    CHECK_EQ(nb.io_read8(0x22), 0xffu);
+    CHECK_EQ(nb.decode_io(0x22), I440BX::IoDecode::pci);
+}
+
+TEST(i440bx_aperture_gart_translation) {
+    Bus bus(64 * megabyte);
+    I440BX nb(bus, 64);
+    // 64 MiB aperture at 0xE4000000, GART at 1 MiB.
+    nb.config_write8(0xb4, 0x30);
+    nb.config_write32(0x10, 0xe4000000u);
+    nb.config_write32(0xb8, 0x00100000u);
+    bus.write32_raw(0x00100000, 0x00200001u); // entry 0: valid page 2 MiB
+    bus.write32_raw(0x00100004, 0x00000000u); // entry 1: invalid
+    bus.write32_raw(0x00100008, 0x00300000u); // entry 2: valid bit clear
+    CHECK(!nb.in_aperture(0xe4000000) || !nb.aperture_global_enabled());
+    nb.config_write32(0x50, 0x00000200u); // AGP global enable (bit 9)
+    CHECK(nb.aperture_global_enabled());
+    CHECK_EQ(nb.aperture_base(), 0xe4000000u);
+    uint32_t dram = 0;
+    bool invalid = true;
+    CHECK(nb.translate_aperture(0xe4000123u, dram, invalid));
+    CHECK(!invalid);
+    CHECK_EQ(dram, 0x00200123u);
+    CHECK(nb.translate_aperture(0xe4001123u, dram, invalid));
+    CHECK(invalid);
+    CHECK(nb.translate_aperture(0xe4002123u, dram, invalid));
+    CHECK(invalid);
+    auto d = nb.decode_memory(0xe4000123);
+    CHECK_EQ(d.target, I440BX::MemoryTarget::dram);
+    CHECK_EQ(d.address, 0x00200123u);
+    // The window is live: reads and writes land in the translated page.
+    bus.ram_data()[0x00200123] = 0x77;
+    CHECK_EQ(bus.read8(0xe4000123), 0x77u);
+    bus.write8(0xe4000124, 0x88);
+    CHECK_EQ(bus.ram_data()[0x00200124], 0x88u);
+    // Invalid entry terminates the cycle and sets ERRSTS.AIGATT.
+    CHECK_EQ(bus.read8(0xe4001123), 0xffu);
+    CHECK_EQ(nb.config_read16(0x91) & 0x0100, 0x0100u);
+    // Clearing AGP global enable removes the window: the range is PCI.
+    nb.config_write32(0x50, 0x00000000u);
+    CHECK_EQ(nb.decode_memory(0xe4000123).target, I440BX::MemoryTarget::pci);
+    CHECK_EQ(bus.read8(0xe4000123), 0xffu); // unclaimed PCI memory
+}
+
+TEST(i440bx_fdhc_holes_and_tseg_hide_dram) {
+    Bus bus(64 * megabyte);
+    I440BX nb(bus, 64);
+    bus.ram_data()[0x90000] = 0x11;
+    CHECK_EQ(bus.read8(0x90000), 0x11u);
+    nb.config_write8(0x68, 0x40); // 512K-640K hole
+    CHECK_EQ(bus.read8(0x90000), 0xffu);
+    bus.write8(0x90000, 0x22);
+    CHECK_EQ(bus.ram_data()[0x90000], 0x11u); // write dropped
+    nb.config_write8(0x68, 0x00);
+    CHECK_EQ(bus.read8(0x90000), 0x11u);
+    // 15M-16M hole.
+    bus.ram_data()[0xf00000] = 0x33;
+    nb.config_write8(0x68, 0x80);
+    CHECK_EQ(bus.read8(0xf00000), 0xffu);
+    nb.config_write8(0x68, 0x00);
+    CHECK_EQ(bus.read8(0xf00000), 0x33u);
+    // TSEG removes the top 1 MiB from normal DRAM.
+    bool smm = false;
+    nb.set_smm_source([&]() { return smm; });
+    bus.ram_data()[0x3f00000] = 0x44;
+    nb.config_write8(0x72, 0x08);
+    nb.config_write8(0x73, 0x07); // TSEG_EN, 1 MiB
+    CHECK_EQ(bus.read8(0x3f00000), 0xffu);
+    CHECK_EQ(bus.read8(0x3efffff), 0x00u);
+    // The SMM alias maps back to the hidden DRAM block.
+    CHECK_EQ(bus.read8(0x13f00000), 0xffu);
+    CHECK_EQ(nb.config_read8(0x73) & 0x40, 0x40u); // E_SMERR
+    smm = true;
+    CHECK_EQ(bus.read8(0x13f00000), 0x44u);
+    bus.write8(0x13f00000, 0x55);
+    CHECK_EQ(bus.ram_data()[0x3f00000], 0x55u);
+    smm = false;
+    nb.config_write8(0x73, 0x00); // disable TSEG
+    CHECK_EQ(bus.read8(0x3f00000), 0x55u);
+}
+
+TEST(i440bx_compatible_smram_window_wraps_vga) {
+    Bus bus(1 * megabyte);
+    I440BX nb(bus, 1);
+    bool smm = false;
+    nb.set_smm_source([&]() { return smm; });
+    struct FakeVga : MemoryDevice {
+        u8 mem[0x20000]{};
+        u8 read8(u32 off) override { return mem[off]; }
+        void write8(u32 off, u8 v) override { mem[off] = v; }
+    } vga;
+    vga.mem[0] = 0x5a;
+    SmramWindow win(nb, bus, &vga, [&]() { return smm; });
+    bus.map_mmio(0xa0000, 0x20000, &win, "test SMRAM/VGA");
+    CHECK_EQ(bus.read8(0xa0000), 0x5au);
+    bus.write8(0xa0000, 0x11);
+    CHECK_EQ(vga.mem[0], 0x11u);
+    nb.config_write8(0x72, 0x08);
+    bus.ram_data()[0xa0000] = 0x77;
+    smm = true;
+    CHECK_EQ(bus.read8(0xa0000), 0x77u);
+    bus.write8(0xa0000, 0x88);
+    CHECK_EQ(bus.ram_data()[0xa0000], 0x88u);
+    CHECK_EQ(vga.mem[0], 0x11u);
+    // D_CLS forwards data references to VGA, code still reads DRAM.
+    nb.config_write8(0x72, 0x28); // D_CLS + G_SMRAME
+    bus.set_code_fetch(false);
+    CHECK_EQ(bus.read8(0xa0000), 0x11u);
+    bus.set_code_fetch(true);
+    CHECK_EQ(bus.read8(0xa0000), 0x88u);
+    bus.set_code_fetch(false);
+}
+
+TEST(i440bx_agp_bridge_register_masks) {
+    Bus bus(64 * megabyte);
+    I440BX nb(bus, 64);
+    AgpBridge agp(bus, &nb);
+    nb.set_agp_bridge(&agp);
+    agp.config_write16(0x04, 0xffff);
+    CHECK_EQ(agp.config_read16(0x04), 0x011fu); // bits 8,4:0 R/W
+    agp.config_write8(0x0d, 0xff);
+    CHECK_EQ(agp.config_read8(0x0d), 0xf8u);
+    agp.config_write16(0x1b, 0xffff);
+    CHECK_EQ(agp.config_read8(0x1b), 0xf8u);
+    agp.config_write8(0x1c, 0xff);
+    agp.config_write8(0x1d, 0xff);
+    CHECK_EQ(agp.config_read8(0x1c), 0xf0u);
+    CHECK_EQ(agp.config_read8(0x1d), 0xf0u);
+    agp.config_write16(0x20, 0xffff);
+    CHECK_EQ(agp.config_read16(0x20), 0xfff0u);
+    agp.config_write8(0x3e, 0xff);
+    CHECK_EQ(agp.config_read8(0x3e), 0x8du); // hardwired bits 7=1/6=0/5=0/1=0
+    CHECK(agp.vga_enabled());
+    CHECK(agp.isa_enabled());
+    // SSTS status bits are W1C; DPE1 can be raised by an AGP parity error.
+    nb.report_parity_error(I440BX::AccessOrigin::agp);
+    CHECK_EQ(agp.config_read16(0x1e) & 0x8000, 0x8000u);
+    agp.config_write16(0x1e, 0x8000);
+    CHECK_EQ(agp.config_read16(0x1e), 0x02a0u);
+    // PCISTS1 DEVT1 is hardwired 01b and 66 MHz capable is set.
+    CHECK_EQ(agp.config_read16(0x06), 0x0220u);
+    agp.config_write16(0x06, 0xffff);
+    CHECK_EQ(agp.config_read16(0x06), 0x0220u);
+}
+
+TEST(i440bx_config_cycles_route_through_the_agp_bridge) {
+    Bus bus(64 * megabyte);
+    I440BX nb(bus, 64);
+    AgpBridge agp(bus, &nb);
+    struct DummyDevice : PciDevice {
+        DummyDevice() : PciDevice(0x1234, 0x5678, 0x00, 0x00) {}
+    } dummy;
+    PciBus pci;
+    pci.add_device(&nb, 0, 0);
+    pci.add_device(&agp, 1, 0);
+    pci.add_device(&dummy, 3, 0, 2); // Device 3 on AGP bus 2
+    agp.config_write8(0x19, 0x02);   // SBUSN = 2
+    agp.config_write8(0x1a, 0x02);   // SUBUSN = 2
+    pci.set_config_address(0x80000000u | (2u << 16) | (3u << 11));
+    CHECK_EQ(pci.io_read32(0xcfc), 0x56781234u);
+    // A bus number that is not behind the bridge master-aborts and sets
+    // PCISTS.RMAS on the host bridge.
+    pci.set_config_address(0x80000000u | (1u << 16) | (3u << 11));
+    CHECK_EQ(pci.io_read32(0xcfc), 0xffffffffu);
+    CHECK_EQ(nb.config_read16(0x06) & 0x2000, 0x2000u);
+    // Byte/word accesses must not read-modify-write unrelated W1C bits.
+    nb.config_write8(0x92, 0x01); // no pending status; harmless
+    CHECK_EQ(nb.config_read16(0x91), 0x0000u);
+}
+
+TEST(i440bx_pci_config_byte_w1c_is_isolated) {
+    Bus bus(64 * megabyte);
+    I440BX nb(bus, 64);
+    PciBus pci;
+    pci.add_device(&nb, 0, 0);
+    bus.map_io(0xcf8, 8, &pci, "PCI config");
+    // Latch SEF and AIGATT, then clear SEF with a byte access through the
+    // configuration mechanism.  A read-modify-write implementation would
+    // write the read value back and clear AIGATT at the same time.
+    nb.log_dram_ecc_error(false, 0, 0x1000);
+    nb.log_aperture_error();
+    CHECK_EQ(nb.config_read16(0x91) & 0x0101, 0x0101u);
+    bus.io_write32(0xcf8, 0x80000000u | 0x90u); // Device 0, register 90h
+    bus.io_write8(0xcfd, 0x01);                 // offset 91h: W1C SEF
+    CHECK_EQ(nb.config_read16(0x91) & 0x0101, 0x0100u);
+    bus.io_write8(0xcfe, 0x01); // offset 92h: W1C AIGATT
+    CHECK_EQ(nb.config_read16(0x91) & 0x0101, 0x0000u);
 }
 
 // ===========================================================================

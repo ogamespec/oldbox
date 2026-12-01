@@ -222,7 +222,15 @@ ATAPI-устройством и отвечает `NOT READY / 3Ah`, пока л�
   SYSENTER/SYSEXIT, call/task gates, 16/32-битные TSS, debug-регистры,
   machine check, performance counters, APIC, FPU (x87), MMX, строковые
   операции, REP/REPZ/REPNE.
-- i440BX/PIIX4: PCI config mechanism #1, BAR-ы, PIC, PIT, RTC/CMOS, DMA,
+- i440BX/PIIX4: полный регистровый файл 82443BX Device 0/1 (PCICMD/PCISTS,
+  APBASE+APSIZE, NBXCFG/DRAMC/DRAMT/PAM/DRB/FDHC/MBSC/SMRAM/ESMRAMC/RPS/
+  SDRAMC/PGPOL/PMCR/SCRR, EAP/ERRCMD/ERRSTS, AGPCMD/AGPCTRL/ATTBASE, MBFS,
+  BSPAD, DWTC/DRTC с TLOCK, BUFFC), декодирование системной карты (DRB/TOM,
+  дыры FDHC, PAM, совместимый и расширенный SMRAM/TSEG, окна AGP, APIC/High
+  BIOS), GART-трансляция графической апертуры с GTLB и SERR# в PIIX4,
+  PM2_CTL (0022h) под управлением PMCR.SCRE, PCI config mechanism #1 с
+  маршрутизацией Type 1 через виртуальный PCI-to-PCI мост Device 1.
+  PIIX4: BAR-ы, PIC, PIT, RTC/CMOS, DMA,
   8042, SMBus host/slave + SPD EEPROM, LM78 (ISA 290h и SMBus 2Dh: мониторинг
   температуры/напряжений/вентиляторов, WATCHDOG, POST RAM, прерывания),
   полный PM/ACPI-блок (PMSTS/PMEN/PMCNTRL/PMTMR, GPSTS/GPEN, GLBSTS/GLBEN/
@@ -287,7 +295,7 @@ ATAPI-устройством и отвечает `NOT READY / 3Ah`, пока л�
 ./build/oldbox_tests
 ```
 
-Покрытие: 495 тестов — ALU/флаги всех размеров с эталонной моделью,
+Покрытие: 566 тестов — ALU/флаги всех размеров с эталонной моделью,
 ADC/SBB с граничным переносом, MUL/IMUL/DIV/IDIV, BCD (DAA/DAS полным
 перебором, AAA/AAS/AAM/AAD), сдвиги/вращения и их флаги, bit scan и
 BT/BTS/BTR/BTC со знаковыми смещениями, SETcc/CMOVcc, строковые операции
@@ -298,7 +306,9 @@ PGE/PVI/AC, machine check, MTRR/perf MSR, APIC priority/timer, SMM
 (LDT/auto-HALT/NMI), x87 FPREM/FSINCOS/FPTAN/FXTRACT, 16/32-битные
 real/protected форматы FPU environment, paging 4K/PSE/PAE,
 page-fault error code, MSR/CPUID/SYSENTER, I/O-привилегии и bitmap,
-A20/port 0x92/8042, PCI/BAR, Voodoo-растеризация, S3/VGA (CRTC
+A20/port 0x92/8042, PCI/BAR, полный регистровый файл и адресный декодер
+82443BX (Device 0/1, PAM/FDHC/SMRAM/TSEG/AGP-окна/апертура с GART,
+PM2_CTL, W1C/lock-семантика), Voodoo-растеризация, S3/VGA (CRTC
 start/cursor high/low, byte mode, CR9 DBL SCN), клавиатура (SDL scancode ->
 PC set 1, E0-расширенные стрелки/модификаторы), PIT/PC Speaker
 (униполярный динамик, 70 Гц огибающая, таймлайн порта 61h), S3 atomic palette

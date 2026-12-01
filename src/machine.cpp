@@ -41,7 +41,7 @@ Machine::Machine(SystemConfig cfg)
       pci_(),
       cpu_(bus_, sched_mhz_, cfg_.cpu == CpuModel::pentium2_333),
       northbridge_(bus_, cfg_.memory.size_mb),
-      agp_(bus_),
+      agp_(bus_, &northbridge_),
       piix4_(bus_, sched_mhz_, cfg_.memory.size_mb, [this](bool hard) {
           pending_reset_ = true;
           pending_reset_hard_ = hard;
@@ -54,6 +54,12 @@ Machine::Machine(SystemConfig cfg)
       usb_(bus_, &piix4_) {
     usb_.set_cpu_mhz(sched_mhz_);
     cpu_.set_tsc_mhz(cpu_mhz_);
+    // The north bridge owns the SMRAM/SMM decode (it needs to know whether
+    // the CPU is in SMM), drives SERR# into the PIIX4 NMI logic, and uses the
+    // Device 1 BCTRL/MBASE/PMBASE registers for AGP address decoding.
+    northbridge_.set_smm_source([this]() { return cpu_.in_smm(); });
+    northbridge_.set_serr_callback([this](bool asserted) { piix4_.set_serr(asserted); });
+    northbridge_.set_agp_bridge(&agp_);
     // Guest cycles -> emulated seconds for the performance counters.
     perf().set_guest_hz(u64(sched_mhz_) * 1'000'000ull);
     piix4_.pit().set_cycle_source([this]() { return cpu_.state().cycles; });
@@ -275,6 +281,9 @@ void Machine::map_devices() {
     // data register.  The same chip is also reachable through the PIIX4
     // SMBus at its serial address (2Dh at power on).
     bus_.map_io(Lm78::kIsaBase, 8, &lm78_, "LM78 hardware monitor");
+    // PM2_CTL is decoded by the north bridge only while PMCR.SCRE = 1;
+    // otherwise the port is an unclaimed PCI I/O location (reads 0xFF).
+    bus_.map_io(0x22, 1, &northbridge_, "82443BX PM2_CTL");
     bus_.map_io(0x3b0, 0x10, &s3_, "S3 MDA/VGA");
     bus_.map_io(0x3c0, 0x20, &s3_, "S3 VGA");
     bus_.map_io(0x1f0, 8, &ata_, "ATA primary");
@@ -321,7 +330,12 @@ void Machine::map_bios() {
     bus_.unmap(0, ram_mb_ * megabyte);
     bus_.map_ram(0x000000, 0x0a0000, bus_.ram_data());
     legacy_vga_ = std::make_unique<S3Trio64::Window>(s3_, S3Trio64::Window::legacy);
-    bus_.map_mmio(0x0a0000, 0x20000, legacy_vga_.get(), "S3 legacy VGA aperture");
+    // A0000h-BFFFFh is the compatible SMRAM window: while SMRAM decode is
+    // active for the access it comes from DRAM, otherwise it is the legacy
+    // VGA aperture (S3 on the reference board).
+    smram_window_ = std::make_unique<SmramWindow>(
+        northbridge_, bus_, legacy_vga_.get(), [this]() { return cpu_.in_smm(); });
+    bus_.map_mmio(0x0a0000, 0x20000, smram_window_.get(), "S3 legacy VGA / compatible SMRAM");
     apic_ = std::make_unique<LocalApic>([this](int v) { cpu_.request_apic(v); });
     bus_.map_mmio(0xfee00000, 0x1000, apic_.get(), "Local APIC");
     const u32 rom_size = flash_ ? flash_->size() : u32(bios_.size());
