@@ -346,6 +346,8 @@ SB16/EMU8000/OPL3, CMOS/NVRAM (оба банка PIIX4, RTCCFG/lock, сохра�
   CMake presets, статический SDL3).
 - [docs/debugging.md](docs/debugging.md) — отладочные опции: `--exc-trace`,
   `--break CS[:IP]`, `--trace-cs`, `--watch-phys`, `--dump-phys`.
+- [specs/piix.md](specs/piix.md) — даташит Intel 82371AB (PIIX4), переведённый
+  в Markdown: регистровые таблицы и все рисунки (`specs/img/piix-*`).
 
 ## Ограничения
 
