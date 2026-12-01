@@ -357,6 +357,9 @@ SB16/EMU8000/OPL3, CMOS/NVRAM (оба банка PIIX4, RTCCFG/lock, сохра�
   SMBus host/slave, UHCI, alternate access и известные ограничения.
 - [specs/piix.md](specs/piix.md) — даташит Intel 82371AB (PIIX4), переведённый
   в Markdown: регистровые таблицы и все рисунки (`specs/img/piix-*`).
+- [specs/i440bx.md](specs/i440bx.md) — даташит Intel 82443BX (440BX AGPset),
+  переведённый в Markdown: карта регистров Device 0/1, таблицы сигналов с
+  bit-field-матрицами и все рисунки (`specs/img/i440bx-*`).
 
 ## Ограничения
 
