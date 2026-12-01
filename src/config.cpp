@@ -98,6 +98,13 @@ CommandLine parse_command_line(int argc, char** argv) {
             if (!c.type_text.empty()) c.type_text += '\n';
             c.type_text += need(a);
         }
+        else if (a == "--key-at") c.key_at = std::stod(need(a));
+        else if (a == "--key") {
+            // The combo is pressed at the most recent --key-at time; without
+            // one it rides along with the --type text.
+            c.scripted_keys.push_back(
+                {c.key_at >= 0.0 ? c.key_at : c.type_delay, need(a)});
+        }
         else if (a == "--type-delay") c.type_delay = std::stod(need(a));
         else if (a == "--enter-every") c.enter_every = std::stod(need(a));
         else if (a == "--enter-start") c.enter_start = std::stod(need(a));
@@ -194,6 +201,9 @@ void print_usage(const char* argv0) {
         "  --enter-count N        inject Enter N times (default 1)\n"
         "  --enter-every N        press Enter every N emulated seconds (scripted setup)\n"
         "  --enter-start N        first --enter-every press (default type-delay + 8)\n"
+        "  --key COMBO            press a key combo (console `key` syntax, e.g. alt+l)\n"
+        "                         at the most recent --key-at time (default type-delay)\n"
+        "  --key-at SECONDS       time for the following --key combos\n"
         "  --dump-text            print the VGA text buffer on exit\n"
         "  --dump-ram FILE        save the first 1 MiB of guest RAM\n"
         "  --load-state FILE      restore a core save state before running\n"

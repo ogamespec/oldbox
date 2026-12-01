@@ -283,6 +283,43 @@ TEST(ata_missing_drive) {
     CHECK_EQ(int(bus.io_read8(0x1F7)), 0xFF);
 }
 
+TEST(ata_reset_leaves_diagnostic_code_in_error_register) {
+    // ATA spec (X3.221, diagnostics): after a power-on or SRST reset the
+    // Error register holds the diagnostic code 01h ("no error detected")
+    // while the Status ERR bit stays clear (50h = RDY|DSC on a ready
+    // drive).  The Award BIOS asserts SRST through the Device Control
+    // register (3F6h bit 2) and polls the Error register for exactly 01h;
+    // without it INT 13h AH=00h fails with AH=05h ("reset failed") and
+    // INT 19h skips the hard disk with "DISK BOOT FAILURE".
+    const std::string path = make_image("ata_reset", 1024u * 1024);
+    Bus bus(4u * 1024 * 1024);
+    IrqLog irq;
+    AtaController ata(bus, irq.ata());
+    CHECK(ata.attach_primary_master(path));
+
+    // The constructor reset already latched the diagnostic code.
+    CHECK_EQ(int(bus.io_read8(0x1F1)), 0x01);
+    CHECK_EQ(int(bus.io_read8(0x1F7)), 0x50);
+
+    // A second reset through the Device Control register repeats it.
+    bus.io_write8(0x3F6, 0x04); // SRST asserted
+    CHECK_EQ(int(bus.io_read8(0x1F1)), 0x01);
+    CHECK_EQ(int(bus.io_read8(0x1F7)), 0x50);
+    bus.io_write8(0x3F6, 0x00); // SRST released
+    CHECK_EQ(int(bus.io_read8(0x1F1)), 0x01);
+    CHECK_EQ(int(bus.io_read8(0x1F7)), 0x50);
+
+    // A real command failure still latches its code and raises ERR.
+    bus.io_write8(0x1F2, 1);
+    bus.io_write8(0x1F3, 0xFF); // LBA beyond the image
+    bus.io_write8(0x1F4, 0xFF);
+    bus.io_write8(0x1F5, 0xFF);
+    bus.io_write8(0x1F7, 0x20); // READ SECTORS
+    CHECK_EQ(int(bus.io_read8(0x1F1)), 0x10); // IDNF
+    CHECK((bus.io_read8(0x1F7) & 0x01) != 0); // ERR set
+    drop(path);
+}
+
 TEST(floppy_read_known_sector) {
     const std::string path = make_image("fdc_read", 1474560);
     {

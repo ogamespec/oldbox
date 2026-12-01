@@ -1,4 +1,5 @@
 #include "tests/test.hpp"
+#include "console.hpp"
 #include "machine.hpp"
 #include <filesystem>
 #include <string>
@@ -283,4 +284,61 @@ TEST(machine_scheduler_clock_option_parses) {
     char b2[] = "32";
     char* slow[] = {a0, b1, b2};
     CHECK_EQ(parse_command_line(3, slow).config.sched_mhz, 32u);
+}
+
+TEST(press_key_combo_sends_modifiers_down_then_up) {
+    const std::string bios = find_asset("assets/bios/EP-ZXA.bin");
+    if (bios.empty()) {
+        std::printf("[ SKIP ] press_key_combo: assets/bios/EP-ZXA.bin missing\n");
+        return;
+    }
+    SystemConfig cfg;
+    cfg.firmware.bios_path = bios;
+    cfg.headless = true;
+    cfg.no_sdl_audio = true;
+    cfg.audio.enabled = false;
+    cfg.video.voodoo_enabled = false;
+    Machine machine(cfg);
+    machine.reset();
+    Keyboard& kbd = machine.piix4().keyboard();
+    // Drain the controller self-test response queued by reset.
+    for (int i = 0; i < 64 && (kbd.io_read8(0x64) & 0x01); ++i) (void)kbd.io_read8(0x60);
+
+    // alt+l: make codes 38 (Alt) and 26 (L), break codes A6 and B8.
+    press_key_combo(machine, "alt+l");
+    CHECK_EQ(int(kbd.io_read8(0x60)), 0x38);
+    CHECK_EQ(int(kbd.io_read8(0x60)), 0x26);
+    CHECK_EQ(int(kbd.io_read8(0x60)), 0xa6);
+    CHECK_EQ(int(kbd.io_read8(0x60)), 0xb8);
+    CHECK_EQ(int(kbd.io_read8(0x64) & 0x01), 0); // queue drained
+}
+
+TEST(scripted_key_options_parse_with_key_at) {
+    char a0[] = "oldbox";
+    char a1[] = "--key-at";
+    char a2[] = "12.5";
+    char a3[] = "--key";
+    char a4[] = "alt+l";
+    char a5[] = "--key";
+    char a6[] = "tab";
+    char* argv[] = {a0, a1, a2, a3, a4, a5, a6};
+    const CommandLine cli = parse_command_line(7, argv);
+    CHECK_EQ(cli.config.scripted_keys.size(), 2u);
+    CHECK_EQ(cli.config.scripted_keys[0].first, 12.5);
+    CHECK_EQ(cli.config.scripted_keys[0].second, "alt+l");
+    CHECK_EQ(cli.config.scripted_keys[1].first, 12.5);
+    CHECK_EQ(cli.config.scripted_keys[1].second, "tab");
+}
+
+TEST(scripted_key_option_defaults_to_type_delay) {
+    char a0[] = "oldbox";
+    char a1[] = "--type-delay";
+    char a2[] = "42";
+    char a3[] = "--key";
+    char a4[] = "enter";
+    char* argv[] = {a0, a1, a2, a3, a4};
+    const CommandLine cli = parse_command_line(5, argv);
+    CHECK_EQ(cli.config.scripted_keys.size(), 1u);
+    CHECK_EQ(cli.config.scripted_keys[0].first, 42.0);
+    CHECK_EQ(cli.config.scripted_keys[0].second, "enter");
 }

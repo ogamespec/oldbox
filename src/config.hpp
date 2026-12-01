@@ -91,6 +91,10 @@ struct SystemConfig {
     double type_delay = 3.0;
     double enter_every = 0.0; // scripted Enter cadence after enter_start
     double enter_start = 0.0; // first Enter time (default: type_delay + 8)
+    // Scripted key combos (console `key` syntax, e.g. "alt+l"): --key COMBO
+    // queues a press at the most recent --key-at time (default type_delay).
+    std::vector<std::pair<double, std::string>> scripted_keys;
+    double key_at = -1.0;
     bool dump_pcs = false;
     bool dump_control = false;
     bool stop_mkdir = false;

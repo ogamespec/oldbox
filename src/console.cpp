@@ -625,7 +625,7 @@ void CommandConsole::key_command(const std::vector<std::string>& args) {
     for (std::size_t i = 1; i < args.size(); ++i) press_combo(args[i]);
 }
 
-void CommandConsole::press_combo(std::string_view combo) {
+void press_key_combo(Machine& machine, std::string_view combo) {
     std::vector<KeyPress> keys;
     std::size_t start = 0;
     for (;;) {
@@ -641,9 +641,13 @@ void CommandConsole::press_combo(std::string_view combo) {
         start = plus + 1;
     }
     if (keys.empty()) throw Error("key expects at least one key name");
-    for (const KeyPress& k : keys) machine_.set1_key_event(k.code, true, k.extended);
+    for (const KeyPress& k : keys) machine.set1_key_event(k.code, true, k.extended);
     for (auto it = keys.rbegin(); it != keys.rend(); ++it)
-        machine_.set1_key_event(it->code, false, it->extended);
+        machine.set1_key_event(it->code, false, it->extended);
+}
+
+void CommandConsole::press_combo(std::string_view combo) {
+    press_key_combo(machine_, combo);
     emit(std::format("pressed {}", combo));
 }
 

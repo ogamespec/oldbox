@@ -464,7 +464,14 @@ void AtaController::on_bar_written(u8 index, u32 /*value*/, u32 /*size*/) {
 // ---------------------------------------------------------------------------
 
 void AtaController::reset_drive(IdeDrive& d) {
-    d.error = 0;
+    // ATA spec (X3.221 "AT Attachment", diagnostics): after a power-on or
+    // software (SRST) reset the Error register contains the diagnostic
+    // code, 01h = "no error detected".  The Award BIOS asserts SRST via the
+    // Device Control register and then polls the Error register for exactly
+    // 01h; anything else makes INT 13h AH=00h report "reset failed"
+    // (AH=05h), after which INT 19h skips the drive and prints
+    // "DISK BOOT FAILURE".  See specs/ata-ide.md.
+    d.error = 0x01;
     d.feature = 0;
     d.sector_count = 0;
     d.lba_low = 0;
@@ -600,7 +607,10 @@ u8 AtaController::drive_status(const IdeDrive& d) const {
     if (!d.present) return 0xFF;
     u8 s = ST_DRDY | ST_DSC;
     if (d.drq) s |= ST_DRQ;
-    if (d.error) s |= ST_ERR;
+    // The post-reset diagnostic code 01h lives in the Error register while
+    // the Status ERR bit stays clear: ERR only reflects a failed command,
+    // and every command failure in the model latches 04h/10h/1xh codes.
+    if (d.error != 0x00 && d.error != 0x01) s |= ST_ERR;
     return s;
 }
 
@@ -1410,9 +1420,10 @@ void AtaController::write_command(Channel& ch, int drv, u8 command) {
         break;
     }
     case 0x90: { // EXECUTE DEVICE DIAGNOSTIC
+        // The diagnostic ends with code 01h ("no error") in the Error
+        // registers of both devices, exactly like a hardware reset.
         reset_drive(ch.drives[0]);
         reset_drive(ch.drives[1]);
-        d.error = 0;
         raise_irq(ch);
         break;
     }
@@ -1450,7 +1461,8 @@ void AtaController::write_command(Channel& ch, int drv, u8 command) {
     case 0xE7: // FLUSH CACHE
     case 0xEA: // FLUSH CACHE EXT
         flush_drive(d);
-        if (d.error) abort_command(ch, d);
+        // The post-reset diagnostic code 01h is not a command failure.
+        if (d.error != 0x00 && d.error != 0x01) abort_command(ch, d);
         else raise_irq(ch);
         break;
     case 0xE0: // STANDBY IMMEDIATE
