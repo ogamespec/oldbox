@@ -38,6 +38,7 @@ Machine::Machine(SystemConfig cfg)
                                 : (cfg_.cpu == CpuModel::pentium2_333 ? 64u : 48u)),
       ram_mb_(cfg_.memory.size_mb),
       bus_(cfg_.memory.size_mb * megabyte),
+      access_trace_(cfg_.access_trace),
       pci_(),
       cpu_(bus_, sched_mhz_, cfg_.cpu == CpuModel::pentium2_333),
       northbridge_(bus_, cfg_.memory.size_mb),
@@ -142,30 +143,8 @@ if (cfg_.watch_phys) {
             if (shown == 512) std::fprintf(stderr, "EXC trace limit reached (512)\n");
         });
     }
-    if (cfg_.trace || cfg_.trace_cs || !cfg_.breakpoints.empty() || !cfg_.instr_log_path.empty() ||
-        std::getenv("OLDBOX_WATCH")) {
-        cpu_.set_trace([this](const CpuState& s, u16 op) {
-            if (std::getenv("OLDBOX_WATCH")) bus_.set_watch_pc(s.seg[1].selector, u16(s.eip));
-            const u32 cs_sel = s.seg[1].selector;
-            if ((cfg_.trace || cfg_.trace_cs) && (!cfg_.trace_cs || cs_sel == *cfg_.trace_cs)) {
-                trace_history_.push_back(std::format(
-                    "{:04x}:{:08x} op={:04x} ax={:04x} bx={:04x} cx={:04x} dx={:04x} "
-                    "sp={:04x} bp={:04x} si={:04x} di={:04x} fl={:04x} ds={:04x} es={:04x}",
-                    cs_sel, s.eip, op,
-                    s.gpr[0] & 0xffff, s.gpr[3] & 0xffff, s.gpr[1] & 0xffff, s.gpr[2] & 0xffff,
-                    s.gpr[4] & 0xffff, s.gpr[5] & 0xffff, s.gpr[6] & 0xffff, s.gpr[7] & 0xffff,
-                    s.eflags & 0xffff, s.seg[3].selector, s.seg[0].selector));
-                while (trace_history_.size() > 8192) trace_history_.pop_front();
-            }
-            for (const auto& bp : cfg_.breakpoints) {
-                if (bp.cs == cs_sel && (!bp.has_ip || bp.ip == (s.eip & 0xffffu))) {
-                    debug_report(bp.has_ip ? "breakpoint CS:IP" : "first entry into CS", s);
-                    running_ = false;
-                    return;
-                }
-            }
-        });
-    }
+    refresh_cpu_trace_hook();
+    apply_access_trace_config();
     load_firmware();
     setup_pci();
     map_devices();
@@ -182,6 +161,88 @@ if (cfg_.watch_phys) {
 
 
 Machine::~Machine() = default;
+
+void Machine::set_access_trace_config(AccessTraceConfig config) {
+    access_trace_.set_config(std::move(config));
+    apply_access_trace_config();
+}
+
+void Machine::apply_access_trace_config() {
+    if (access_trace_.tracing_bus()) {
+        bus_.set_access_trace([this](const BusAccess& access) {
+            BusAccess record = access;
+            // Bus fills the debug-watch PC (the previous instruction).  For
+            // the register trace use the instruction that is executing now.
+            record.cs = cpu_.current_instruction_cs();
+            record.eip = cpu_.current_instruction_ip();
+            access_trace_.on_access(record, emulated_seconds());
+        });
+    } else {
+        bus_.set_access_trace({});
+    }
+
+    // DMA and IRQ events come from their models rather than the Bus.  Attach
+    // their observers only while the corresponding target exists, so an
+    // I/O-only trace does not pay for every floppy/audio DMA byte.
+    if (access_trace_.tracing_dma()) {
+        piix4_.dma().set_trace_callback(
+            [this](int channel, bool write, u32 address, u32 value, u8 size, bool terminal) {
+                access_trace_.on_dma(channel, write, address, value, size, terminal,
+                                     emulated_seconds());
+            });
+    } else {
+        piix4_.dma().set_trace_callback({});
+    }
+    if (access_trace_.tracing_irq()) {
+        piix4_.pic().set_line_trace([this](int irq, bool level) {
+            access_trace_.on_irq_line(irq, level, emulated_seconds());
+        });
+        piix4_.pic().set_ack_trace([this](int irq, int vector, bool spurious) {
+            access_trace_.on_irq_ack(irq, vector, spurious, emulated_seconds());
+        });
+    } else {
+        piix4_.pic().set_line_trace({});
+        piix4_.pic().set_ack_trace({});
+    }
+    refresh_cpu_trace_hook();
+}
+
+void Machine::refresh_cpu_trace_hook() {
+    const bool needed = cfg_.trace || cfg_.trace_cs || !cfg_.breakpoints.empty() ||
+                        !cfg_.instr_log_path.empty() || std::getenv("OLDBOX_WATCH");
+    if (needed && !cpu_trace_hook_installed_) install_cpu_trace_hook();
+    else if (!needed && cpu_trace_hook_installed_) {
+        cpu_.set_trace({});
+        cpu_trace_hook_installed_ = false;
+    }
+}
+
+void Machine::install_cpu_trace_hook() {
+    cpu_trace_hook_installed_ = true;
+    cpu_.set_trace([this](const CpuState& s, u16 op) {
+        // Bus uses this for its own debug watch.  It is one store pair per
+        // instruction and only runs while one of the debug features is active.
+        bus_.set_watch_pc(s.seg[1].selector, u16(s.eip));
+        const u32 cs_sel = s.seg[1].selector;
+        if ((cfg_.trace || cfg_.trace_cs) && (!cfg_.trace_cs || cs_sel == *cfg_.trace_cs)) {
+            trace_history_.push_back(std::format(
+                "{:04x}:{:08x} op={:04x} ax={:04x} bx={:04x} cx={:04x} dx={:04x} "
+                "sp={:04x} bp={:04x} si={:04x} di={:04x} fl={:04x} ds={:04x} es={:04x}",
+                cs_sel, s.eip, op,
+                s.gpr[0] & 0xffff, s.gpr[3] & 0xffff, s.gpr[1] & 0xffff, s.gpr[2] & 0xffff,
+                s.gpr[4] & 0xffff, s.gpr[5] & 0xffff, s.gpr[6] & 0xffff, s.gpr[7] & 0xffff,
+                s.eflags & 0xffff, s.seg[3].selector, s.seg[0].selector));
+            while (trace_history_.size() > 8192) trace_history_.pop_front();
+        }
+        for (const auto& bp : cfg_.breakpoints) {
+            if (bp.cs == cs_sel && (!bp.has_ip || bp.ip == (s.eip & 0xffffu))) {
+                debug_report(bp.has_ip ? "breakpoint CS:IP" : "first entry into CS", s);
+                running_ = false;
+                return;
+            }
+        }
+    });
+}
 
 void Machine::save_state(const std::string& path) const { save_machine_state(*this, path); }
 void Machine::load_state(const std::string& path) { load_machine_state(*this, path); }

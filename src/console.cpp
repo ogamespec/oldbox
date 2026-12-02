@@ -170,6 +170,7 @@ constexpr CommandDoc kDocs[] = {
     {"quicksave", "quicksave", "save to oldbox-quicksave.state"},
     {"quickload", "quickload", "restore oldbox-quicksave.state"},
     {"perf", "perf [report|reset|on|off]", "performance counters (F3 opens the panel)"},
+    {"trace", "trace [status|io SPEC|mmio SPEC|dma SPEC|irq SPEC|on|off|reset|file PATH|limit N|start N|reads on|off|writes on|off|tail [N]]", "I/O, MMIO, DMA and IRQ event tracing"},
     {"pause", "pause", "stop advancing emulated time"},
     {"resume", "resume", "resume emulation"},
     {"step", "step [SECONDS]", "advance emulation while paused"},
@@ -346,6 +347,7 @@ bool CommandConsole::execute(const std::string& line) {
         else if (cmd == "text" || cmd == "screen") text_dump(args);
         else if (cmd == "cmos") cmos_command(args);
         else if (cmd == "perf" || cmd == "profile") perf_command(args);
+        else if (cmd == "trace") trace_command(args);
         else if (cmd == "pause") {
             paused_ = true;
             emit("emulation paused ('resume' continues, 'step' advances one slice)");
@@ -841,6 +843,234 @@ void CommandConsole::perf_command(const std::vector<std::string>& args) {
     } else {
         throw Error(std::format("unknown perf action '{}' (report, reset, on, off)", args[1]));
     }
+}
+
+void CommandConsole::trace_command(const std::vector<std::string>& args) {
+    AccessTraceConfig cfg = machine_.access_trace().config();
+    auto apply = [&] { machine_.set_access_trace_config(cfg); };
+    auto number = [](u32 value, int base) {
+        return base == 10 ? std::format("{}", value) : std::format("{:x}", value);
+    };
+    auto range_list = [&](const std::vector<TraceRange>& ranges, bool all, bool all_read,
+                          bool all_write, int base, bool directions) {
+        if (all) {
+            std::string text = "all";
+            if (directions && (!all_read || !all_write)) text += all_read ? "/r" : "/w";
+            return text;
+        }
+        if (ranges.empty()) return std::string("none");
+        std::string text;
+        for (const TraceRange& r : ranges) {
+            if (!text.empty()) text += ",";
+            text += number(r.lo, base);
+            if (r.lo != r.hi) text += "-" + number(r.hi, base);
+            if (directions) {
+                if (r.read && r.write) text += "/rw";
+                else text += r.read ? "/r" : "/w";
+            }
+        }
+        return text;
+    };
+    auto space_list = [&](TraceSpace space) {
+        switch (space) {
+        case TraceSpace::io:
+            return range_list(cfg.io, cfg.io_all, cfg.io_all_read, cfg.io_all_write, 16, true);
+        case TraceSpace::mmio:
+            return range_list(cfg.mmio, cfg.mmio_all, cfg.mmio_all_read, cfg.mmio_all_write, 16,
+                              true);
+        case TraceSpace::dma:
+            return range_list(cfg.dma, cfg.dma_all, cfg.dma_all_read, cfg.dma_all_write, 10, true);
+        case TraceSpace::irq:
+            return range_list(cfg.irq, cfg.irq_all, true, true, 10, false);
+        }
+        return std::string("?");
+    };
+    auto clear_space = [&](TraceSpace space) {
+        switch (space) {
+        case TraceSpace::io:
+            cfg.io.clear();
+            cfg.io_all = false;
+            cfg.io_all_read = cfg.io_all_write = true;
+            break;
+        case TraceSpace::mmio:
+            cfg.mmio.clear();
+            cfg.mmio_all = false;
+            cfg.mmio_all_read = cfg.mmio_all_write = true;
+            break;
+        case TraceSpace::dma:
+            cfg.dma.clear();
+            cfg.dma_all = false;
+            cfg.dma_all_read = cfg.dma_all_write = true;
+            break;
+        case TraceSpace::irq:
+            cfg.irq.clear();
+            cfg.irq_all = false;
+            break;
+        }
+    };
+    auto set_all = [&](TraceSpace space) {
+        switch (space) {
+        case TraceSpace::io: cfg.io_all = true; break;
+        case TraceSpace::mmio: cfg.mmio_all = true; break;
+        case TraceSpace::dma: cfg.dma_all = true; break;
+        case TraceSpace::irq: cfg.irq_all = true; break;
+        }
+    };
+    auto on_off = [](const std::string& value) {
+        const std::string v = lower_ascii(value);
+        if (v == "on" || v == "enable" || v == "1" || v == "yes") return true;
+        if (v == "off" || v == "disable" || v == "0" || v == "no") return false;
+        throw Error(std::format("expected on|off, got '{}'", value));
+    };
+
+    const std::string op = args.size() > 1 ? lower_ascii(args[1]) : "status";
+    if (op == "status" || op == "show") {
+        const AccessTracer& tracer = machine_.access_trace();
+        emit(std::format("access trace: {} ({} records, {} dropped)", cfg.enabled ? "enabled" : "disabled",
+                         tracer.records(), tracer.dropped()));
+        emit(std::format("  io:   {}", space_list(TraceSpace::io)));
+        emit(std::format("  mmio: {}", space_list(TraceSpace::mmio)));
+        emit(std::format("  dma:  {}", space_list(TraceSpace::dma)));
+        emit(std::format("  irq:  {}", space_list(TraceSpace::irq)));
+        const std::string direction = std::format("{}{}{}", cfg.reads ? "reads" : "",
+                                                  cfg.reads && cfg.writes ? "+" : "",
+                                                  cfg.writes ? "writes" : "");
+        const std::string limit = cfg.limit ? std::format("{} records", cfg.limit)
+                                            : std::string("unlimited");
+        emit(std::format("  direction: {}; start {:.3f} s; limit {}", direction, cfg.start, limit));
+        emit(std::format("  output: {}", cfg.path.empty() ? "stderr" : cfg.path));
+        if (tracer.limit_reached())
+            emit("  (the line limit was reached; further events are suppressed)");
+        return;
+    }
+    if (op == "on" || op == "enable") {
+        if (!cfg.io_all && !cfg.mmio_all && !cfg.dma_all && !cfg.irq_all && cfg.io.empty() &&
+            cfg.mmio.empty() && cfg.dma.empty() && cfg.irq.empty())
+            throw Error("no trace targets; use 'trace io|mmio|dma|irq SPEC' first");
+        cfg.enabled = true;
+        apply();
+        emit("access trace enabled");
+        return;
+    }
+    if (op == "off" || op == "disable") {
+        cfg.enabled = false;
+        apply();
+        emit("access trace disabled");
+        return;
+    }
+    if (op == "reset" || op == "clear") {
+        cfg.enabled = false;
+        clear_space(TraceSpace::io);
+        clear_space(TraceSpace::mmio);
+        clear_space(TraceSpace::dma);
+        clear_space(TraceSpace::irq);
+        cfg.start = 0.0;
+        apply();
+        machine_.reset_access_trace_counters();
+        emit("access trace reset (targets and counters cleared)");
+        return;
+    }
+    if (op == "io" || op == "mmio" || op == "dma" || op == "irq") {
+        const TraceSpace space = op == "io" ? TraceSpace::io
+                                : op == "mmio" ? TraceSpace::mmio
+                                : op == "dma" ? TraceSpace::dma : TraceSpace::irq;
+        // A console command replaces the target list for that space; CLI
+        // options are additive, so repeated --trace-io builds a list.
+        clear_space(space);
+        if (args.size() == 2) {
+            set_all(space);
+        } else {
+            for (std::size_t i = 2; i < args.size(); ++i) {
+                std::string_view list = args[i];
+                for (;;) {
+                    const std::size_t comma = list.find(',');
+                    const std::string_view part = list.substr(
+                        0, comma == std::string_view::npos ? std::string_view::npos : comma);
+                    if (part.empty()) throw Error("empty trace range");
+                    add_trace_spec(cfg, space, part);
+                    if (comma == std::string_view::npos) break;
+                    list.remove_prefix(comma + 1);
+                }
+            }
+        }
+        cfg.enabled = true;
+        apply();
+        emit(std::format("tracing {}: {}", op, space_list(space)));
+        return;
+    }
+    if (op == "file" || op == "output") {
+        if (args.size() < 3) {
+            emit(std::format("access trace output: {}", cfg.path.empty() ? "stderr" : cfg.path));
+            return;
+        }
+        const std::string value = args[2];
+        if (lower_ascii(value) == "stderr" || lower_ascii(value) == "off" || value == "-")
+            cfg.path.clear();
+        else
+            cfg.path = value;
+        apply();
+        emit(std::format("access trace output: {}", cfg.path.empty() ? "stderr" : cfg.path));
+        return;
+    }
+    if (op == "limit") {
+        if (args.size() < 3)
+            emit(std::format("access trace limit: {}",
+                             cfg.limit ? std::format("{} records", cfg.limit) : std::string("unlimited")));
+        else {
+            cfg.limit = parse_number(args[2], "trace limit");
+            apply();
+            emit(std::format("access trace limit: {}",
+                             cfg.limit ? std::format("{} records", cfg.limit) : std::string("unlimited")));
+        }
+        return;
+    }
+    if (op == "start") {
+        if (args.size() < 3) {
+            emit(std::format("access trace start: {:.3f} s", cfg.start));
+        } else {
+            try {
+                cfg.start = std::stod(args[2]);
+            } catch (const std::exception&) {
+                throw Error("trace start expects a number of seconds");
+            }
+            if (cfg.start < 0.0) throw Error("trace start expects a non-negative time");
+            apply();
+            emit(std::format("access trace start: {:.3f} s", cfg.start));
+        }
+        return;
+    }
+    if (op == "reads" || op == "writes") {
+        if (args.size() < 3) {
+            emit(std::format("access trace {}: {}", op, (op == "reads" ? cfg.reads : cfg.writes) ? "on" : "off"));
+            return;
+        }
+        const bool value = on_off(args[2]);
+        if (op == "reads") cfg.reads = value;
+        else cfg.writes = value;
+        if (!cfg.reads && !cfg.writes) throw Error("at least one direction must stay enabled");
+        apply();
+        emit(std::format("access trace {}: {}", op, value ? "on" : "off"));
+        return;
+    }
+    if (op == "tail") {
+        u32 count = 20;
+        if (args.size() > 2) count = parse_number(args[2], "trace tail count");
+        const auto& recent = machine_.access_trace().recent();
+        if (recent.empty()) {
+            emit("access trace: no records yet");
+            return;
+        }
+        const std::size_t n = std::min<std::size_t>(recent.size(), count ? count : recent.size());
+        for (std::size_t i = recent.size() - n; i < recent.size(); ++i) emit(recent[i]);
+        return;
+    }
+    if (op == "stats" || op == "count") {
+        emit(std::format("access trace: {} records, {} dropped, {} cached lines",
+                         machine_.access_trace().records(), machine_.access_trace().dropped(),
+                         machine_.access_trace().recent().size()));
+        return;
+    }
+    throw Error(std::format("unknown trace action '{}'", args[1]));
 }
 
 } // namespace oldbox

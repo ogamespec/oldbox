@@ -19,6 +19,7 @@ void Pic::reset() {
 
 void Pic::set_line(int irq, bool level) {
     if (irq < 0 || irq > 15) return;
+    const bool old_level = line_[irq];
     Controller& c = irq < 8 ? master_ : slave_;
     const u8 bit = u8(1u << (irq & 7));
     // Level-sensitive lines (ELCR): the request follows the line.  IRQ0, 1, 2,
@@ -42,6 +43,7 @@ void Pic::set_line(int irq, bool level) {
         }
     }
     update_irq();
+    if (line_[irq] != old_level && line_trace_) line_trace_(irq, line_[irq]);
 }
 
 int Pic::highest_priority(const Controller& c) const {
@@ -86,6 +88,10 @@ void Pic::update_irq() {
 
 int Pic::acknowledge() {
     update_irq();
+    auto deliver = [this](int irq, int vector, bool spurious) {
+        if (ack_trace_) ack_trace_(irq, vector, spurious);
+        return vector;
+    };
     const int m = highest_priority(master_);
     if (m < 0) return -1;
     if (m == 2) {
@@ -96,7 +102,7 @@ int Pic::acknowledge() {
             master_.isr |= 0x04;
             master_.irr &= u8(~0x04);
             notify_pending();
-            return slave_.vector_base + 7;
+            return deliver(2, slave_.vector_base + 7, true);
         }
         master_.irr &= u8(~0x04);
         slave_.irr &= u8(~(1u << s));
@@ -107,7 +113,7 @@ int Pic::acknowledge() {
             slave_.isr |= u8(1u << s);
         }
         notify_pending();
-        return slave_.vector_base + s;
+        return deliver(8 + s, slave_.vector_base + s, false);
     }
     master_.irr &= u8(~(1u << m));
     if (master_.auto_eoi) {
@@ -116,7 +122,7 @@ int Pic::acknowledge() {
         master_.isr |= u8(1u << m);
     }
     notify_pending();
-    return master_.vector_base + m;
+    return deliver(m, master_.vector_base + m, false);
 }
 
 void Pic::write_command(Controller& c, u8 value) {
@@ -223,6 +229,10 @@ u8 Pic::read_data(Controller& c) {
         if (bit < 0) return 0x00;
         c.isr |= u8(1u << bit);
         c.irr &= u8(~(1u << bit));
+        if (ack_trace_) {
+            const int first = &c == &master_ ? 0 : 8;
+            ack_trace_(first + bit, c.vector_base + bit, false);
+        }
         return u8(0x80 | bit);
     }
     if (c.read_isr) return c.isr;

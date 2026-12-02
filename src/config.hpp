@@ -1,5 +1,6 @@
 #pragma once
 #include "common.hpp"
+#include "trace.hpp"
 
 namespace oldbox {
 
@@ -126,6 +127,9 @@ struct SystemConfig {
     std::optional<u32> watch_cs;                  // only log writes made by this CS selector
     std::string dump_phys_path;
     std::string trace_file;                        // write filtered trace here at exit
+    // Configurable I/O-port and MMIO device-register access tracing
+    // (--trace-io/--trace-mmio, see docs/debugging.md).
+    AccessTraceConfig access_trace;
 };
 
 struct CommandLine {

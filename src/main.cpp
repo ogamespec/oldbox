@@ -299,6 +299,15 @@ int main(int argc, char** argv) {
                          cli.config.dump_opl_regs.c_str(), t.size(),
                          (unsigned long long)machine.audio()->opl3().sample_position());
         }
+        machine.access_trace().flush();
+        if (machine.access_trace().records() || machine.access_trace().dropped()) {
+            std::fprintf(stderr, "oldbox: access trace: %llu records, %llu dropped\n",
+                         (unsigned long long)machine.access_trace().records(),
+                         (unsigned long long)machine.access_trace().dropped());
+            if (!machine.access_trace().config().path.empty())
+                std::fprintf(stderr, "oldbox: access trace written to %s\n",
+                             machine.access_trace().config().path.c_str());
+        }
         std::printf("%s\n", machine.status_text().c_str());
         if (cli.config.perf) std::printf("\n%s", perf().report().c_str());
         return 0;

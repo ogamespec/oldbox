@@ -286,3 +286,90 @@ TEST(console_swaps_floppy_and_cdrom) {
     CHECK(console.quit_requested());
     drop(iso);
 }
+
+TEST(console_configures_access_trace_at_runtime) {
+    const std::string bios = find_asset("assets/bios/EP-ZXA.bin");
+    if (bios.empty()) {
+        std::printf("[ SKIP ] console access trace: assets/bios/EP-ZXA.bin missing\n");
+        return;
+    }
+    SystemConfig cfg;
+    cfg.firmware.bios_path = bios;
+    cfg.headless = true;
+    cfg.no_sdl_audio = true;
+    cfg.audio.enabled = false;
+    cfg.video.voodoo_enabled = false;
+    Machine machine(cfg);
+    CommandConsole console(machine, false);
+
+    CHECK(console.execute("trace status"));
+    CHECK(recent_contains(console, "access trace: disabled"));
+
+    // Configure writes to one unmapped port and exercise the Bus observer.
+    CHECK(console.execute("trace io 100/w"));
+    CHECK(machine.access_trace().enabled());
+    CHECK(recent_contains(console, "100/w"));
+    machine.bus().io_write8(0x100, 0x5a);
+    CHECK_EQ(machine.access_trace().records(), 1u);
+    CHECK(console.execute("trace tail 1"));
+    CHECK(recent_contains(console, "io write size=1 addr=00000100 value=0000005a"));
+
+    // A read-only target ignores writes and records reads.
+    CHECK(console.execute("trace io 200/r"));
+    machine.bus().io_write8(0x200, 0x11);
+    CHECK_EQ(machine.access_trace().records(), 1u);
+    CHECK_EQ(machine.bus().io_read8(0x200), 0xffu);
+    CHECK_EQ(machine.access_trace().records(), 2u);
+    CHECK(console.execute("trace tail 2"));
+    CHECK(recent_contains(console, "io read size=1 addr=00000200 value=000000ff"));
+
+    // Disabling removes the observer: further cycles are not recorded.
+    CHECK(console.execute("trace off"));
+    machine.bus().io_write8(0x100, 0x77);
+    CHECK_EQ(machine.access_trace().records(), 2u);
+
+    // Runtime reconfiguration, limiting and a clean reset all work without a
+    // reboot, because the trace is an observer and not part of the machine.
+    CHECK(console.execute("trace reset"));
+    CHECK(!machine.access_trace().enabled());
+    CHECK_EQ(machine.access_trace().records(), 0u);
+    CHECK(console.execute("trace io all/w"));
+    CHECK(machine.access_trace().enabled());
+    CHECK(console.execute("trace limit 1"));
+    machine.bus().io_write8(0x100, 0x13);
+    machine.bus().io_write8(0x101, 0x14);
+    CHECK_EQ(machine.access_trace().records(), 1u);
+    CHECK_EQ(machine.access_trace().dropped(), 1u);
+    CHECK(machine.access_trace().limit_reached());
+    CHECK(console.execute("trace reset"));
+    CHECK(!machine.access_trace().enabled());
+    CHECK_EQ(machine.access_trace().records(), 0u);
+    CHECK(console.execute("trace limit 0"));
+
+    // DMA and IRQ events are pushed by their models rather than the Bus.
+    CHECK(console.execute("trace dma 2/w"));
+    CHECK(machine.access_trace().tracing_dma());
+    CHECK_EQ(machine.access_trace().config().dma.size(), 1u);
+    Dma& dma = machine.piix4().dma();
+    dma.io_write8(0x0c, 0x00);       // clear flip-flop
+    dma.io_write8(0x0b, 0x46);       // channel 2, single, read, increment
+    dma.io_write8(0x04, 0x00);       // address 0x2000
+    dma.io_write8(0x04, 0x20);
+    dma.io_write8(0x81, 0x00);       // page 0
+    dma.io_write8(0x05, 0x00);       // count 0: one transfer until TC
+    dma.io_write8(0x05, 0x00);
+    dma.io_write8(0x0a, 0x02);       // unmask channel 2
+    CHECK(dma.write_byte(2, 0x5a));
+    CHECK_EQ(machine.access_trace().records(), 1u);
+
+    CHECK(console.execute("trace irq 6"));
+    CHECK(machine.access_trace().tracing_irq());
+    machine.piix4().pic().set_line(6, true);
+    machine.piix4().pic().set_line(6, false);
+    CHECK_EQ(machine.access_trace().records(), 3u);
+    CHECK(console.execute("trace tail 3"));
+    CHECK(recent_contains(console, "DMA t="));
+    CHECK(recent_contains(console, "ch=2 write size=1 addr=00002000 value=0000005a tc=1"));
+    CHECK(recent_contains(console, "IRQ t="));
+    CHECK(recent_contains(console, "line irq=6 level=1"));
+}

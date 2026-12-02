@@ -204,7 +204,7 @@ pressed ctrl+alt+del
 
 Команды: `help`, `status`, `devices`, `floppy [a|b] status|insert|eject`,
 `cdrom status|insert|eject`, `insert`, `eject`, `images`, `key`, `type`,
-`screenshot`, `text`, `cmos`, `perf`, `save`, `load`, `quicksave`, `quickload`,
+`screenshot`, `text`, `cmos`, `perf`, `trace`, `save`, `load`, `quicksave`, `quickload`,
 `pause`, `resume`, `step`, `reset`, `flush`, `version`, `quit`. В панели работают `Tab` (дополнение команд и путей),
 `Up`/`Down` (история), `PgUp`/`PgDn` (прокрутка), `Ctrl+L` (очистка),
 `Esc` (закрыть).
@@ -233,6 +233,13 @@ ATAPI-устройством и отвечает `NOT READY / 3Ah`, пока л�
   отдельным счётчиком реальных кадров гостя (`guest fps`) и графиком кадров
   с линией бюджета 60 Гц. Позволяет увидеть, какая модель съедает кадр
   хоста; см. [docs/perf.md](docs/perf.md).
+- **Трассировка I/O, MMIO, DMA и IRQ**: `--trace-io`/`--trace-mmio` (без
+  аргумента — все адреса), `--trace-dma` и `--trace-irq` логируют циклы
+  шины, переносы DMA и изменения/выдачу линий IRQ. Для записей видны
+  адрес/порт, направление, размер, значение, регион/канал и `CS:EIP`;
+  диапазоны, направления, задержка и лимит настраиваются, вывод — в stderr
+  или файл. На ходу управляется командой `trace`; см.
+  [docs/debugging.md](docs/debugging.md#трассировка-io-mmio-dma-и-irq).
 - Интерпретатор IA-32: real mode, protected mode, полноценный V86-monitor
   (IDT/TSS, стек ring 0, IOPL-проверки, возврат через IRET), VME
   (CR4.VME, interrupt redirection bitmap, VIF/VIP), сегментация, GDT/LDT,
@@ -313,7 +320,7 @@ ATAPI-устройством и отвечает `NOT READY / 3Ah`, пока л�
 ./build/oldbox_tests
 ```
 
-Покрытие: 566 тестов — ALU/флаги всех размеров с эталонной моделью,
+Покрытие: 583 теста — ALU/флаги всех размеров с эталонной моделью,
 ADC/SBB с граничным переносом, MUL/IMUL/DIV/IDIV, BCD (DAA/DAS полным
 перебором, AAA/AAS/AAM/AAD), сдвиги/вращения и их флаги, bit scan и
 BT/BTS/BTR/BTC со знаковыми смещениями, SETcc/CMOVcc, строковые операции
@@ -379,7 +386,8 @@ SB16/EMU8000/OPL3, CMOS/NVRAM (оба банка PIIX4, RTCCFG/lock, сохра�
 - [docs/windows.md](docs/windows.md) — сборка под Windows (Visual Studio 2026,
   CMake presets, статический SDL3).
 - [docs/debugging.md](docs/debugging.md) — отладочные опции: `--exc-trace`,
-  `--break CS[:IP]`, `--trace-cs`, `--watch-phys`, `--dump-phys`.
+  `--break CS[:IP]`, `--trace-cs`, `--watch-phys`, `--dump-phys`,
+  `--trace-io`/`--trace-mmio`/`--trace-dma`/`--trace-irq` и `trace`.
 - [docs/piix4.md](docs/piix4.md) — что из даташита PIIX4 реализовано:
   регистры всех четырёх PCI-функций, PM/ACPI, SMI/SCI, device monitors,
   SMBus host/slave, UHCI, alternate access и известные ограничения.

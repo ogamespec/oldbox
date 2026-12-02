@@ -55,70 +55,86 @@ void Dma::set_dreq(int channel, bool level) {
 void Dma::set_tc(int channel, bool v) { channels_[channel & 7].tc = v; }
 
 std::optional<u8> Dma::read_byte(int channel) {
-    Channel& c = channels_[channel & 7];
-    if (masked(channel) || dma_disabled_) return std::nullopt;
-    const u32 addr = physical(channel);
+    const int ch = channel & 7;
+    Channel& c = channels_[ch];
+    if (masked(ch) || dma_disabled_) return std::nullopt;
+    const u32 addr = physical(ch);
     const u8 v = bus_.read8_raw(addr);
     c.active = true;
     ++c.base_cur;
+    bool terminal = false;
     if (--c.count_cur == 0xffffu) {
+        terminal = true;
         c.tc = true;
         c.request = 0;
-        status_ |= u8(1u << (channel & 7));
+        status_ |= u8(1u << ch);
         if (c.auto_init) { c.base_cur = c.base; c.count_cur = c.count; }
         else { c.active = false; c.masked = true; }
     }
+    if (trace_cb_) trace_cb_(ch, false, addr, v, 1, terminal);
     return v;
 }
 
 bool Dma::write_byte(int channel, u8 value) {
-    Channel& c = channels_[channel & 7];
-    if (masked(channel) || dma_disabled_) return false;
-    const u32 addr = physical(channel);
+    const int ch = channel & 7;
+    Channel& c = channels_[ch];
+    if (masked(ch) || dma_disabled_) return false;
+    const u32 addr = physical(ch);
     bus_.write8_raw(addr, value);
     c.active = true;
     ++c.base_cur;
+    bool terminal = false;
     if (--c.count_cur == 0xffffu) {
+        terminal = true;
         c.tc = true;
         c.request = 0;
-        status_ |= u8(1u << (channel & 7));
+        status_ |= u8(1u << ch);
         if (c.auto_init) { c.base_cur = c.base; c.count_cur = c.count; }
         else { c.active = false; c.masked = true; }
     }
+    if (trace_cb_) trace_cb_(ch, true, addr, value, 1, terminal);
     return true;
 }
 
 std::optional<u16> Dma::read_word16(int channel) {
-    Channel& c = channels_[channel & 7];
-    if (masked(channel) || dma_disabled_) return std::nullopt;
-    const u32 addr = physical(channel);
+    const int ch = channel & 7;
+    Channel& c = channels_[ch];
+    if (masked(ch) || dma_disabled_) return std::nullopt;
+    const u32 addr = physical(ch);
     const u16 v = bus_.read16_raw(addr);
     c.active = true;
     c.base_cur = u16(c.base_cur + 2);
+    bool terminal = false;
     if (--c.count_cur == 0xffffu) {
+        terminal = true;
         c.tc = true;
         c.request = 0;
-        status_ |= u8(1u << (channel & 7));
+        status_ |= u8(1u << ch);
         if (c.auto_init) { c.base_cur = c.base; c.count_cur = c.count; }
         else { c.active = false; c.masked = true; }
     }
+    if (trace_cb_) trace_cb_(ch, false, addr, v, 2, terminal);
     return v;
 }
 
 bool Dma::write_word16(int channel, u16 value) {
-    Channel& c = channels_[channel & 7];
-    if (masked(channel) || dma_disabled_) return false;
-    const u32 addr = physical(channel);
+    const int ch = channel & 7;
+    Channel& c = channels_[ch];
+    if (masked(ch) || dma_disabled_) return false;
+    const u32 addr = physical(ch);
     bus_.write16_raw(addr, value);
     c.active = true;
     c.base_cur = u16(c.base_cur + 2);
+    bool terminal = false;
     if (--c.count_cur == 0xffffu) {
+        terminal = true;
         c.tc = true;
         c.request = 0;
-        status_ |= u8(1u << (channel & 7));
+        status_ |= u8(1u << ch);
         if (c.auto_init) { c.base_cur = c.base; c.count_cur = c.count; }
         else { c.active = false; c.masked = true; }
     }
+    if (trace_cb_) trace_cb_(ch, true, addr, value, 2, terminal);
     return true;
 }
 

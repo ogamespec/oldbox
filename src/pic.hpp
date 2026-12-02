@@ -15,6 +15,14 @@ public:
         pending_cb_ = std::move(cb);
         notify_pending();
     }
+    // Optional trace hooks for the IRQ trace.  The line callback fires only
+    // when the sampled line actually changes; the acknowledge callback fires
+    // when the PIC delivers a vector (including a spurious cascade vector).
+    // Neither callback may perform bus I/O.
+    using LineTraceCallback = std::function<void(int irq, bool level)>;
+    using AckTraceCallback = std::function<void(int irq, int vector, bool spurious)>;
+    void set_line_trace(LineTraceCallback cb) { line_trace_ = std::move(cb); }
+    void set_ack_trace(AckTraceCallback cb) { ack_trace_ = std::move(cb); }
     void set_line(int irq, bool level);
     void raise(int irq) { set_line(irq, true); }
     void lower(int irq) { set_line(irq, false); }
@@ -63,6 +71,8 @@ private:
     Controller master_, slave_;
     std::array<bool, 16> line_{};
     std::function<void(bool)> pending_cb_;
+    LineTraceCallback line_trace_;
+    AckTraceCallback ack_trace_;
     u8 spurious_vector_ = 0x07;
     bool cascade_ = false;
     bool alt_access_ = false;

@@ -24,6 +24,31 @@ std::string next_arg(int& i, int argc, char** argv, std::string_view opt) {
     if (++i >= argc) throw Error("missing value for " + std::string(opt));
     return argv[i];
 }
+std::string lower_ascii(std::string_view text) {
+    std::string out(text);
+    for (char& c : out)
+        if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+    return out;
+}
+std::string_view trim_view(std::string_view text) {
+    while (!text.empty() && (text.front() == ' ' || text.front() == '\t')) text.remove_prefix(1);
+    while (!text.empty() && (text.back() == ' ' || text.back() == '\t')) text.remove_suffix(1);
+    return text;
+}
+void add_trace_specs(AccessTraceConfig& config, TraceSpace space, std::string_view list) {
+    // A single option may carry several comma-separated ranges, which keeps
+    // --trace-io 1f0-1f7,3f6 readable.
+    std::size_t start = 0;
+    for (;;) {
+        const std::size_t comma = list.find(',', start);
+        const std::string_view part = trim_view(list.substr(
+            start, comma == std::string_view::npos ? std::string_view::npos : comma - start));
+        if (part.empty()) throw Error("empty trace range in list");
+        add_trace_spec(config, space, part);
+        if (comma == std::string_view::npos) break;
+        start = comma + 1;
+    }
+}
 }
 
 std::string cpu_name(CpuModel model) {
@@ -158,6 +183,55 @@ CommandLine parse_command_line(int argc, char** argv) {
         }
         else if (a == "--watch-start") c.watch_start = std::stod(need(a));
         else if (a == "--watch-cs") c.watch_cs = parse_hex(need(a), "watch CS selector");
+        else if (a == "--trace-io") {
+            // The SPEC argument is optional: a bare --trace-io selects every
+            // port, which is handy while composing command lines.
+            const bool has_value = i + 1 < argc && argv[i + 1][0] != '-';
+            if (has_value) add_trace_specs(c.access_trace, TraceSpace::io, need(a));
+            else c.access_trace.io_all = true;
+            c.access_trace.enabled = true;
+        }
+        else if (a == "--trace-mmio") {
+            const bool has_value = i + 1 < argc && argv[i + 1][0] != '-';
+            if (has_value) add_trace_specs(c.access_trace, TraceSpace::mmio, need(a));
+            else c.access_trace.mmio_all = true;
+            c.access_trace.enabled = true;
+        }
+        else if (a == "--trace-dma") {
+            const bool has_value = i + 1 < argc && argv[i + 1][0] != '-';
+            if (has_value) add_trace_specs(c.access_trace, TraceSpace::dma, need(a));
+            else c.access_trace.dma_all = true;
+            c.access_trace.enabled = true;
+        }
+        else if (a == "--trace-irq") {
+            const bool has_value = i + 1 < argc && argv[i + 1][0] != '-';
+            if (has_value) add_trace_specs(c.access_trace, TraceSpace::irq, need(a));
+            else c.access_trace.irq_all = true;
+            c.access_trace.enabled = true;
+        }
+        else if (a == "--trace-access" || a == "--trace-access-file") {
+            c.access_trace.path = need(a);
+        }
+        else if (a == "--trace-limit") c.access_trace.limit = parse_u32(need(a), "trace line limit");
+        else if (a == "--trace-start") {
+            c.access_trace.start = std::stod(need(a));
+            if (c.access_trace.start < 0.0) throw Error("--trace-start expects a non-negative time");
+        }
+        else if (a == "--trace-direction") {
+            const std::string v = lower_ascii(need(a));
+            if (v == "r" || v == "read" || v == "reads") {
+                c.access_trace.reads = true;
+                c.access_trace.writes = false;
+            } else if (v == "w" || v == "write" || v == "writes") {
+                c.access_trace.reads = false;
+                c.access_trace.writes = true;
+            } else if (v == "rw" || v == "wr" || v == "both" || v == "all") {
+                c.access_trace.reads = true;
+                c.access_trace.writes = true;
+            } else {
+                throw Error("--trace-direction expects reads, writes or both");
+            }
+        }
         else if (a == "--list-devices") out.list_devices = true;
         else if (a == "--selftest") out.selftest = true;
         else throw Error("unknown option: " + a);
@@ -213,6 +287,15 @@ void print_usage(const char* argv0) {
         "  --dump-opl-regs FILE    log OPL register writes (sample, reg, value)\n"
         "  --trace-cs HEX         keep an instruction trace of one CS selector\n"
         "  --trace-file FILE      write the --trace-cs trace to FILE on exit\n"
+        "  --trace-io [SPEC]      trace I/O-port accesses (no SPEC = all;\n"
+        "                         SPEC = LO|LO-HI|LO:HI|LO+SIZE[/r|/w|/rw])\n"
+        "  --trace-mmio [SPEC]    trace MMIO device-register accesses (same SPEC syntax)\n"
+        "  --trace-dma [SPEC]     trace DMA transfers (channels 0-7; no SPEC = all)\n"
+        "  --trace-irq [SPEC]     trace PIC IRQ line changes and vector acks (0-15)\n"
+        "  --trace-access FILE    write the trace to FILE (default stderr)\n"
+        "  --trace-direction DIR  reads|writes|both (default both)\n"
+        "  --trace-limit N        stop after N access-trace records (0 = unlimited)\n"
+        "  --trace-start N        start access tracing after N emulated seconds\n"
         "  --exc-trace            log exceptions with CS:IP, opcode and segments\n"
         "  --break CS[:IP]        stop and dump state at CS:IP (or first entry into CS)\n"
         "  --watch-phys LO:HI      log writes to a physical range with CS:IP\n"
