@@ -33,7 +33,7 @@ public:
 
     void set_bar(u8 index, u32 size, bool io = false);
     void set_expansion_rom(u32 size);
-    void set_interrupt_pin(u8 pin) { interrupt_pin_ = pin; }
+    void set_interrupt_pin(u8 pin) { interrupt_pin_ = pin; cfg_[0x3d] = u8(pin & 0x0f); }
     [[nodiscard]] u8 interrupt_pin() const { return interrupt_pin_; }
     [[nodiscard]] u8 interrupt_line() const { return interrupt_line_; }
     void set_interrupt_line(u8 line) { interrupt_line_ = line; }

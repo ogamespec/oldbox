@@ -1742,3 +1742,11 @@ TEST(s3_display_start_address_up_to_4mb) {
     f.s3.write_vram8(0, 5);
     CHECK_EQ(f.s3.pixel(0, 0), 0x00FF0000u);
 }
+
+TEST(s3_pci_interrupt_pin_reports_inta) {
+    Fix f;
+    // The S3 Trio64 drives INTA#; PCI configuration space must expose that
+    // through the read-only Interrupt Pin register (3Dh), not just keep it in
+    // a host-side field.  Windows PnP uses it to route the display IRQ.
+    CHECK_EQ(f.s3.config_read8(0x3d), 0x01u);
+}
