@@ -25,6 +25,9 @@ CMOV, PAT, PSE36, MMX; SSE/SSE2/FXSR не выставляются.
   переключением стека, task gates, переключение задач через FAR JMP/CALL
   и IRET с NT, busy/link-поля TSS, 16/32-битные TSS, IDT interrupt/trap/task
   gates, переключение стека при смене кольца, IRET с возвратом в ring 3.
+  Вход в обработчик прерывания/исключения сохраняет EFLAGS в кадре и
+  очищает в EFLAGS обработчика TF, NT, RF и VM (Intel SDM Vol. 3,
+  6.12.1.2); это же правило действует для real mode и V86.
 - **Virtual-8086**: 8086-сегментация (base=selector<<4, лимит 64 KiB),
   16-битные умолчания, CPL=3, user-доступ к страницам. Прерывания и
   исключения идут через protected-mode IDT с переключением на ring-0 стек
@@ -34,9 +37,11 @@ CMOV, PAT, PSE36, MMX; SSE/SSE2/FXSR не выставляются.
   redirection bitmap, VIF/VIP, перенаправление software INT в IVT (method 5)
   и method-4 кадр для аппаратных прерываний. Образ флагов, помещаемый в стек
   INTn/PUSHF в V86, всегда несёт IOPL=3 независимо от хранимого IOPL
-  (Intel SDM Vol. 1, 21.1: «the IOPL field is always 3»); NT помещается как
-  есть (в V86 он всегда 0). V86-задача может быть запущена через IRET или
-  task gate.
+  (Intel SDM Vol. 1, 21.1: «the IOPL field is always 3»); NT помещается в
+  кадр как есть.  При входе в ring-0 обработчик EFLAGS обработчика
+  очищается от NT, тогда как сохранённый образ флагов по-прежнему содержит
+  NT.  Это важно для VMM Windows 9x, который помечает NT=1 кадры V86.
+  V86-задача может быть запущена через IRET или task gate.
 - **Paging**: 4 KiB, PSE 4 MiB, PAE (3 уровня, 2 MiB/4 KiB), CR0.WP, U/S,
   page-fault error code (P/W/U), CR2, A/D-биты, TLB с учётом CR3/CR4/PGE.
 - **SMM**: вход по SMI, state-save в SMRAM (`SMBASE`, по умолчанию

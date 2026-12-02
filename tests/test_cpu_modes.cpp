@@ -1500,3 +1500,89 @@ TEST(mode_real_segment_load_preserves_hidden_state) {
     CHECK_EQ(t.seg[0].base, 0x20000u);
     CHECK(!t.seg[0].valid); // PRM 8.8: unusable in real-address mode
 }
+
+TEST(mode_iret_to_v86_high_eip_fault_keeps_frame) {
+    CpuHarness h;
+    h.enter_flat_protected();
+    h.state().idtr_base = 0x600; h.state().idtr_limit = 0x7ff;
+    gate(h, 13, 0x08, 0x3000);
+    h.bus.write8(0x3000, 0xf4); // hlt (the #GP handler)
+    const u32 frame = 0x7f00;
+    h.bus.write32(frame + 0, 0xc0230014); // ring-0 address as a V86 return EIP
+    h.bus.write32(frame + 4, 0x0000001b); // ring-3 code
+    h.bus.write32(frame + 8, 0x00020002); // VM | IF
+    h.bus.write32(frame + 12, 0x1000);    // V86 ESP
+    h.bus.write16(frame + 16, 0x0023);    // V86 SS
+    h.bus.write16(frame + 20, 0x0023);    // ES
+    h.bus.write16(frame + 24, 0x0023);    // DS
+    h.bus.write16(frame + 28, 0x0023);    // FS
+    h.bus.write16(frame + 32, 0x0023);    // GS
+    h.state().gpr[4] = frame;
+    h.emit(0xcf); // iret
+    h.cpu.step();
+    CHECK_EQ(h.cpu.last_exception_vector(), 13);
+    CHECK_EQ(h.cpu.last_exception_error(), 0u);
+    CHECK_EQ(h.eip(), 0x3000u);
+    // A fault is precise: the handler frame starts at the IRET's original
+    // stack pointer, not after a partial pop of the 8086 return image.
+    CHECK_EQ(h.r(4), frame - 16);
+    CHECK_EQ(h.bus.read32(frame - 16), 0u);         // error code
+    CHECK_EQ(h.bus.read32(frame - 12), 0x1000u);    // IRET CS:EIP
+    CHECK_EQ(h.bus.read32(frame - 8), 0x08u);
+    CHECK_EQ(h.bus.read32(frame + 0), 0xc0230014u); // frame untouched
+}
+
+TEST(mode_v86_interrupt_handler_clears_nt) {
+    CpuHarness h;
+    h.make_flat_gdt();
+    install_tss(h);
+    h.state().idtr_base = 0x600; h.state().idtr_limit = 0x7ff;
+    gate(h, 0x20, 0x08, 0x3000, 0xee); // ring-0 interrupt gate
+    h.bus.write8(0x3000, 0xf4);        // hlt: the handler body
+    // V86 code may run with EFLAGS.NT set (Windows 9x's VMM uses it as a
+    // marker).  On the transition to the ring-0 handler the processor saves
+    // that image on the stack and clears NT in the handler's own EFLAGS
+    // (Intel SDM Vol. 3, 6.12.1.2).
+    enter_v86(h, 0x1000, 0, 0x2000, 0x0800, 3, IF | NT);
+    h.emit(0xcd); h.emit(0x20); // int 20h
+    h.cpu.step();
+    auto& s = h.cpu.state();
+    CHECK_EQ(int(s.mode), int(CpuMode::protected_mode));
+    CHECK_EQ(s.eip, 0x3000u);
+    CHECK_EQ(s.eflags & NT, 0u);
+    const u32 frame = h.r(4);
+    CHECK(h.bus.read32(frame + 8) & NT); // the interrupted image keeps NT
+    CHECK(h.bus.read32(frame + 8) & VM);
+}
+
+TEST(mode_protected_interrupt_handler_clears_nt) {
+    CpuHarness h;
+    h.enter_flat_protected();
+    h.state().idtr_base = 0x600; h.state().idtr_limit = 0x7ff;
+    gate(h, 0x20, 0x08, 0x3000, 0x8e);
+    h.bus.write8(0x3000, 0xf4);
+    h.state().eflags |= NT;
+    h.emit(0xcd); h.emit(0x20);
+    h.cpu.step();
+    CHECK_EQ(h.cpu.state().eip, 0x3000u);
+    CHECK_EQ(h.cpu.state().eflags & NT, 0u);
+    CHECK(h.bus.read32(h.r(4) + 8) & NT);
+}
+
+TEST(mode_real_interrupt_handler_clears_nt) {
+    CpuHarness h;
+    h.reset_real();
+    h.bus.write16(0x20 * 4, 0x3000);
+    h.bus.write16(0x20 * 4 + 2, 0x0000);
+    h.bus.write8(0x3000, 0xf4); // hlt: the handler body
+    h.state().eflags |= NT;
+    h.set_eip(0x1000);
+    h.code = 0x1000;
+    h.emit(0xcd); h.emit(0x20);
+    h.cpu.step();
+    CHECK_EQ(h.eip(), 0x3000u);
+    CHECK_EQ(h.state().eflags & NT, 0u);
+    // The interrupted image on the real-mode stack keeps NT (pushed first,
+    // so it sits at the highest address: IP, CS, FLAGS).
+    CHECK(h.bus.read16(0x7ffe) & NT);
+}
