@@ -96,9 +96,15 @@ INT 13h и передаёт управление ему. Дискету соби
 Пункт 11 в `run.bat` — вариант установки: MS-DOS 7.
 Загрузочная дискета `assets\floppy\msdos7-win95.img` собирается
 `python3 tools/make_msdos7_floppy.py` (IO.SYS/MSDOS.SYS/COMMAND.COM из ISO,
-boot sector MSWIN4.1 из FORMAT.COM, HIMEM.SYS, QCDROM, MSCDEX). MS-DOS 7
-загружается до `A:\>`, CD виден как D:, Setup проходит лицензию и анализ
-конфигурации. При запросе «Вставка диска» выбирайте «Отмена».
+boot sector MSWIN4.1 из FORMAT.COM, HIMEM.SYS, QCDROM, MSCDEX). На диске
+OSR2.5 файлы лежат не в корне: `WIN95\FORMAT.COM` — отдельный файл, а
+`command.com`/`winboot.sys` (это IO.SYS) и `himem.sys` — внутри
+`WIN95\PRECOPY1.CAB` и `WIN95\WIN95_02.CAB`. Скрипт сам обходит дерево ISO и
+распаковывает кабинеты (`expand.exe` в Windows, `cabextract` в Linux/WSL);
+пути по умолчанию — `C:\Isos\Windows95OSR2.iso` и
+`download\DOS Drivers.zip`. MS-DOS 7 загружается до `A:\>`, CD виден как D:,
+Setup проходит лицензию и анализ конфигурации. При запросе «Вставка диска»
+выбирайте «Отмена».
 Отдельный `run-world9.bat` запускает игровую FreeDOS-дискету
 `assets\floppy\freedos-games-cd.img` (HIMEMX + `MOUSE.COM`/`MOUSE.INI` + QCDROM + MSCDEX)
 и диск `C:\Isos\WORLD9`: CD виден как D:, жёсткий диск — как C:.
