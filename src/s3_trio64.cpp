@@ -448,6 +448,13 @@ u16 S3Trio64::Window::read16(u32 off) {
         return u16(owner_.engine_read_port(u16(off & 0xFFFF), 2));
     case legacy:
     default:
+        // MMIO overlay: a word read of an enhanced register must reach the
+        // engine as one cycle so multi-bit status (GP_STAT bit 9) survives.
+        if (owner_.mmio_window_active() && off >= 0x8000) {
+            const u16 port = u16(off & 0xFFFFu);
+            if (is_packed_mmio(off & ~3u)) return u16(owner_.engine_read_packed(off, 2));
+            if (is_engine_port(port)) return u16(owner_.engine_read_port(port, 2));
+        }
         return u16(owner_.legacy_read(off)) | (u16(owner_.legacy_read(off + 1)) << 8);
     }
 }
@@ -480,6 +487,13 @@ void S3Trio64::Window::write16(u32 off, u16 v) {
         return;
     case legacy:
     default:
+        // MMIO overlay: one word write runs one engine cycle (two byte
+        // writes would run a command twice with half-loaded values).
+        if (owner_.mmio_window_active() && off >= 0x8000) {
+            const u16 port = u16(off & 0xFFFFu);
+            if (is_packed_mmio(off & ~3u)) { owner_.engine_write_packed(off, v, 2); return; }
+            if (is_engine_port(port)) { owner_.engine_write_port(port, v, 2); return; }
+        }
         owner_.legacy_write(off, u8(v));
         owner_.legacy_write(off + 1, u8(v >> 8));
         return;
@@ -506,6 +520,11 @@ u32 S3Trio64::Window::read32(u32 off) {
         return owner_.engine_read_port(u16(off & 0xFFFF), 4);
     case legacy:
     default: {
+        if (owner_.mmio_window_active() && off >= 0x8000) {
+            const u16 port = u16(off & 0xFFFFu);
+            if (is_packed_mmio(off & ~3u)) return owner_.engine_read_packed(off, 4);
+            if (is_engine_port(port)) return owner_.engine_read_port(port, 4);
+        }
         u32 v = 0;
         for (int i = 0; i < 4; ++i) v |= u32(owner_.legacy_read(off + u32(i))) << (i * 8);
         return v;
@@ -540,6 +559,11 @@ void S3Trio64::Window::write32(u32 off, u32 v) {
         return;
     case legacy:
     default:
+        if (owner_.mmio_window_active() && off >= 0x8000) {
+            const u16 port = u16(off & 0xFFFFu);
+            if (is_packed_mmio(off & ~3u)) { owner_.engine_write_packed(off, v, 4); return; }
+            if (is_engine_port(port)) { owner_.engine_write_port(port, v, 4); return; }
+        }
         for (int i = 0; i < 4; ++i) owner_.legacy_write(off + u32(i), u8(v >> (i * 8)));
         return;
     }
@@ -1325,12 +1349,14 @@ void S3Trio64::update_timing() const {
                                ((seq_[0x15] & 0x50) != 0);
     if (std::getenv("OLDBOX_S3_TRACE")) {
         static bool traced = false;
-        if (!traced) { traced = true; }
-        std::fprintf(stderr, "S3 mode: text=%d %dx%d hde=%d vde=%d bpp=%d planar=%d packed4=%d chain4=%d pitch_reg=%02x attr10=%02x seq04=%02x crtc3a=%02x crtc67=%02x crtc17=%02x crtc18=%02x gr5=%02x gr6=%02x crtc31=%02x crtc35=%02x crtc51=%02x crtc6a=%02x\n",
-                     int(m.text), m.hde, m.vde, m.hde, m.vde, m.bpp, int(m.planar), int(m.packed4), int(m.chain4),
-                     pitch_reg, attr_[0x10], seq_[0x04], crtc_[0x3A], crtc_[0x67],
-                     crtc_[0x17], crtc_[0x18], gfx_[0x05], gfx_[0x06],
-                     crtc_[0x31], crtc_[0x35], crtc_[0x51], crtc_[0x6A]);
+        if (!traced) {
+            traced = true;
+            std::fprintf(stderr, "S3 mode: text=%d %dx%d hde=%d vde=%d bpp=%d planar=%d packed4=%d chain4=%d pitch_reg=%02x attr10=%02x seq04=%02x crtc3a=%02x crtc67=%02x crtc17=%02x crtc18=%02x gr5=%02x gr6=%02x crtc31=%02x crtc35=%02x crtc51=%02x crtc6a=%02x\n",
+                         int(m.text), m.hde, m.vde, m.hde, m.vde, m.bpp, int(m.planar), int(m.packed4), int(m.chain4),
+                         pitch_reg, attr_[0x10], seq_[0x04], crtc_[0x3A], crtc_[0x67],
+                         crtc_[0x17], crtc_[0x18], gfx_[0x05], gfx_[0x06],
+                         crtc_[0x31], crtc_[0x35], crtc_[0x51], crtc_[0x6A]);
+        }
     }
 
     const u32 sw = display_start_word();
@@ -1413,6 +1439,24 @@ void S3Trio64::update_timing() const {
 void S3Trio64::legacy_write(u32 off, u8 data) {
     if (!(misc_output_ & 0x02)) return;
     if (vram_.empty()) return;
+    // Standard MMIO overlay (Section 13.3.1, Table 13-1): with MMIO enabled
+    // (CR53 bit 4 or 4AE8 bit 5) each enhanced command register is also
+    // visible in the A0000h window at A0000 + its I/O offset, e.g. the
+    // drawing command register 9AE8h at A9AE8h.  Windows 9x drives the
+    // graphics engine exclusively through this overlay; without the dispatch
+    // its writes would land in display memory and the commands would never
+    // run.
+    if (mmio_window_active() && off >= 0x8000) {
+        const u16 port = u16(off & 0xFFFFu);
+        if (is_engine_port(port)) {
+            engine_write_port(port, data, 1);
+            return;
+        }
+        if (is_packed_mmio(off & ~3u)) {
+            engine_write_packed(off, data, 1);
+            return;
+        }
+    }
     // S3 CR31.3 overrides GR6 with a fixed 64 KiB window at A0000h.
     const u32 eff = aperture_offset(off, (crtc_[0x31] & 0x08) ? 0x04 : gfx_[0x06]);
     if (eff == 0xffffffffu) return;
@@ -1514,6 +1558,14 @@ void S3Trio64::legacy_write(u32 off, u8 data) {
 
 u8 S3Trio64::legacy_read(u32 off) const {
     if (!(misc_output_ & 0x02) || vram_.empty()) return 0xFF;
+    // Standard MMIO overlay (Section 13.3.1, Table 13-1), see legacy_write().
+    // The engine-idle poll reads GP_STAT as a word; the low byte alone must
+    // still report the FIFO/busy bits so byte-granular access stays honest.
+    if (mmio_window_active() && off >= 0x8000) {
+        const u16 port = u16(off & 0xFFFFu);
+        if (is_engine_port(port)) return u8(engine_read_port(port, 1));
+        if (is_packed_mmio(off & ~3u)) return u8(engine_read_packed(off, 1));
+    }
     const u32 eff = aperture_offset(off, (crtc_[0x31] & 0x08) ? 0x04 : gfx_[0x06]);
     if (eff == 0xffffffffu) return 0xff;
     const u32 mask = pow2_mask(u32(vram_.size()));
@@ -1821,14 +1873,15 @@ void S3Trio64::render_frame() {
     // modes.  It is also reached from frame() when the frontend asks for a
     // dirty frame, so the scope covers both paths.
     PerfScope scope(PerfNode::S3);
+    update_timing();
     if (std::getenv("OLDBOX_S3_TRACE")) {
         static u64 n = 0;
         if ((++n % 60) == 1)
-            std::fprintf(stderr, "S3 render: text=%d %dx%d bpp=%d planar=%d start=%05x pitch=%d cols=%d rows=%d\n",
-                         int(mode_.text), mode_.hde, mode_.vde, mode_.bpp, int(mode_.planar),
+            std::fprintf(stderr, "S3 render: text=%d %dx%d bpp=%d planar=%d packed4=%d chain4=%d start=%05x pitch=%d cols=%d rows=%d\n",
+                         int(mode_.text), mode_.width, mode_.height, mode_.bpp, int(mode_.planar),
+                         int(mode_.packed4), int(mode_.chain4),
                          mode_.start, mode_.pitch, mode_.cols, mode_.rows);
     }
-    update_timing();
     const int w = width_, h = height_;
     perf().add_event(PerfNode::S3, u64(u32(w)) * u64(u32(h)));
     frame_.resize(std::size_t(w) * std::size_t(h));

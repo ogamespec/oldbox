@@ -1716,6 +1716,49 @@ TEST(s3_engine_read_register_select_and_gp_stat) {
     CHECK_EQ(f.bus.read16(0xF000BEE8) & 0x0FFF, 0x0000u);
 }
 
+TEST(s3_mmio_overlay_engine_gp_stat_in_a0000_window) {
+    Fix f;
+    f.set_bar_windows();
+    f.linear_mode(8);                 // CR53 = 0x10: MMIO enabled
+    (void)f.s3.frame();
+    // Splash-like garbage in display memory right under the GP_STAT offset.
+    f.s3.write_vram8(0x9AE8, 0x04);
+    f.s3.write_vram8(0x9AE9, 0x06);
+    // Table 13-1: with MMIO enabled each enhanced register is visible in the
+    // A0000h window at A0000 + its I/O offset, so GP_STAT (9AE8h) answers at
+    // A9AE8h.  A Windows 9x driver polls it here and must not see VRAM.
+    CHECK_EQ(f.bus.read16(0xA9AE8), 0x0400u);   // idle, FIFO empty
+    CHECK_EQ(f.bus.read8(0xA9AE8), 0x00u);
+    CHECK_EQ(f.bus.read8(0xA9AE9), 0x04u);
+    // Both MMIO enables cleared (CR53 bit 4 and 4AE8 bit 5): the overlay
+    // disappears and the window shows display memory again.
+    f.unlock();
+    f.crtc(0x53, 0x00);
+    f.w(0x4AE8, 0x11);
+    CHECK_EQ(f.bus.read16(0xA9AE8), 0x0604u);
+}
+
+TEST(s3_mmio_overlay_engine_command_via_a0000_window_draws) {
+    Fix f;
+    f.set_bar_windows();
+    f.linear_mode(8);
+    (void)f.s3.frame();
+    // Same register sequence as s3_engine_solid_fill_and_blit, but every
+    // cycle goes through the A0000h MMIO overlay (A0000 + I/O offset); the
+    // colour register therefore sits at AA6E8h.
+    f.bus.write32(0xAA6E8, 0x00000011);         // foreground colour
+    f.bus.write32(0xA8134, 0x00270007);         // ALT_MIX: fg NEW, bg NEW
+    f.bus.write32(0xA8140, 0x0000A000);         // ALT_PIX_CNTL: fg mix always
+    f.bus.write32(0xA8148, (4u << 16) | 3u);    // ALT_PCNT: width-1, height-1
+    f.bus.write32(0xA8100, (10u << 16) | 20u);  // ALT_CURXY
+    f.bus.write16(0xA8118, 0x40B1);             // ALT_CMD: rectangle fill, +x +y
+    for (int y = 0; y < 4; ++y)
+        for (int x = 0; x < 5; ++x)
+            CHECK_EQ(f.s3.read_vram8(u32((20 + y) * 640 + 10 + x)), 0x11);
+    CHECK_EQ(f.s3.read_vram8(20 * 640 + 15), 0x00);
+    CHECK_EQ(f.bus.read16(0xA9AE8) & 0x0400, 0x0400); // engine idle afterwards
+}
+
 TEST(s3_cr53_nibble_swap_on_linear_access) {
     Fix f;
     f.set_bar_windows();
