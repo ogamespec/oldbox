@@ -487,6 +487,14 @@ void S3Trio64::Window::write16(u32 off, u16 v) {
         return;
     case legacy:
     default:
+        // PIX_TRANS overlay (Section 13.3.1): word/doubleword MOVSW/MOVSD
+        // stores into A0000h-A7FFFh feed the engine while it waits for CPU
+        // data; see legacy_write().
+        if (owner_.mmio_window_active() && off < 0x8000 && owner_.eng_.pending) {
+            const u8 bytes[2] = { u8(v), u8(v >> 8) };
+            owner_.engine_feed_pixels(std::span<const u8>(bytes, 2));
+            return;
+        }
         // MMIO overlay: one word write runs one engine cycle (two byte
         // writes would run a command twice with half-loaded values).
         if (owner_.mmio_window_active() && off >= 0x8000) {
@@ -559,6 +567,11 @@ void S3Trio64::Window::write32(u32 off, u32 v) {
         return;
     case legacy:
     default:
+        if (owner_.mmio_window_active() && off < 0x8000 && owner_.eng_.pending) {
+            const u8 bytes[4] = { u8(v), u8(v >> 8), u8(v >> 16), u8(v >> 24) };
+            owner_.engine_feed_pixels(std::span<const u8>(bytes, 4));
+            return;
+        }
         if (owner_.mmio_window_active() && off >= 0x8000) {
             const u16 port = u16(off & 0xFFFFu);
             if (is_packed_mmio(off & ~3u)) { owner_.engine_write_packed(off, v, 4); return; }
@@ -1439,6 +1452,15 @@ void S3Trio64::update_timing() const {
 void S3Trio64::legacy_write(u32 off, u8 data) {
     if (!(misc_output_ & 0x02)) return;
     if (vram_.empty()) return;
+    // PIX_TRANS overlay (Section 13.3.1): while an image transfer waits for
+    // CPU data, byte writes to A0000h-A7FFFh feed the engine's pixel stream
+    // instead of display memory.  Windows 9x pushes font and icon scanlines
+    // through this window; swallowing them into VRAM leaves the engine
+    // waiting forever and the desktop half-drawn.
+    if (mmio_window_active() && off < 0x8000 && eng_.pending) {
+        engine_feed_pixels(std::span<const u8>(&data, 1));
+        return;
+    }
     // Standard MMIO overlay (Section 13.3.1, Table 13-1): with MMIO enabled
     // (CR53 bit 4 or 4AE8 bit 5) each enhanced command register is also
     // visible in the A0000h window at A0000 + its I/O offset, e.g. the

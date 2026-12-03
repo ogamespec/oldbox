@@ -1759,6 +1759,38 @@ TEST(s3_mmio_overlay_engine_command_via_a0000_window_draws) {
     CHECK_EQ(f.bus.read16(0xA9AE8) & 0x0400, 0x0400); // engine idle afterwards
 }
 
+TEST(s3_mmio_overlay_pix_trans_via_a0000_window_feeds_engine) {
+    Fix f;
+    f.set_bar_windows();
+    f.linear_mode(8);
+    (void)f.s3.frame();
+    f.bus.write16(0xF000BAE8, 0x0047);            // CPU colour source, NEW
+    f.bus.write32(0xF0008140, 0x0000A000);
+    f.bus.write32(0xF0008100, (50u << 16) | 40u);
+    f.bus.write32(0xF0008148, (2u << 16) | 1u);   // 3x2 image
+    // Rectangle + wait, 16-bit transfers, byte swap (Intel order), +X/+Y.
+    f.bus.write16(0xF0008118, 0x53B1);
+    CHECK_EQ(f.bus.read16(0xA9AE8) & 0x0200u, 0x0200u); // engine waits for data
+    // Section 13.3.1: while the transfer waits for CPU data, A0000h-A7FFFh
+    // feeds the pixel stream instead of display memory.
+    f.bus.write16(0xA0000, 0x2211);
+    f.bus.write16(0xA0002, 0x0033);
+    f.bus.write16(0xA0004, 0x5544);
+    f.bus.write16(0xA0006, 0x0066);
+    const u8 row0[3] = { 0x11, 0x22, 0x33 };
+    const u8 row1[3] = { 0x44, 0x55, 0x66 };
+    for (int x = 0; x < 3; ++x) {
+        CHECK_EQ(f.s3.read_vram8(u32(40 * 640 + 50 + x)), row0[x]);
+        CHECK_EQ(f.s3.read_vram8(u32(41 * 640 + 50 + x)), row1[x]);
+    }
+    // Display memory at offset 0 must not have been touched.
+    CHECK_EQ(f.s3.read_vram8(0), 0x00);
+    CHECK_EQ(f.bus.read16(0xA9AE8) & 0x0400u, 0x0400u); // transfer completed
+    // With no transfer pending, A0000h is plain display memory again.
+    f.bus.write8(0xA0000, 0x77);
+    CHECK_EQ(f.s3.read_vram8(0), 0x77);
+}
+
 TEST(s3_cr53_nibble_swap_on_linear_access) {
     Fix f;
     f.set_bar_windows();

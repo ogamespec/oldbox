@@ -64,8 +64,10 @@ stroke). Ниже — закрытые пробелы.
   адресу `A0000 + смещение I/O` (GP_STAT `9AE8h` -> `A9AE8h`, FRGD_COLOR
   `A6E8h` -> `AA6E8h`, packed `ALT_*` -> `A8100h-A816Ah`); 16/32-битные
   циклы идут в движок одним циклом.  Нижняя половина окна
-  (`A0000h-A7FFFh`) остаётся видеопамятью.  Windows 9x возит движок
-  исключительно через этот оверлей.
+  (`A0000h-A7FFFh`) остаётся видеопамятью, пока движок не ждёт данных:
+  при активной передаче (`eng_.pending`) записи в `A0000h-A7FFFh` — это
+  PIX_TRANS (Section 13.3.1) и подпитывают пиксельный поток движка.
+  Windows 9x возит движок исключительно через этот оверлей.
 - **CR53.6** (nibble swap) применяется к линейному окну.
 - **CR58[1:0]** задаёт размер линейного окна (64 КиБ/1/2/4 МБ);
   **CR31.0 + CR6A[5:0]** — 64-КиБ страница внутри окна.
@@ -230,10 +232,12 @@ stroke). Ниже — закрытые пробелы.
   A0000h включён/выключен (CR53.4 + 4AE8.5), GP_STAT не подменяется VRAM.
 - `s3_mmio_overlay_engine_command_via_a0000_window_draws` — заливка
   прямоугольника командами через A8118h/AA6E8h.
+- `s3_mmio_overlay_pix_trans_via_a0000_window_feeds_engine` — PIX_TRANS
+  в A0000h во время image transfer питает движок, вне передачи — VRAM.
 - `s3_cr53_nibble_swap_on_linear_access` — CR53.6.
 - `s3_display_start_address_up_to_4mb` — 20-битный счётчик display start.
 
-Полный прогон: `build/vs2026/Release/oldbox_tests.exe` — 585 тестов, включая
+Полный прогон: `build/vs2026/Release/oldbox_tests.exe` — 586 тестов, включая
 сквозную загрузку FreeDOS и Dangerous Dave 2.
 
 ## 5. Как запускать
