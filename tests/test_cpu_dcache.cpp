@@ -287,6 +287,54 @@ TEST(dcache_loop_reuses_cached_decode) {
     CHECK_EQ(h.cpu.dcache_hits(), 18u);
 }
 
+TEST(dcache_incdec_preserves_cf_through_lazy_materialization) {
+    CpuHarness h;
+    // 0x1000: stc         F9          CF = 1
+    // 0x1001: dec eax     48          lean hit: CF must survive the pending slot
+    // 0x1002: pushf       9C          materializes the lazy DEC, pushes EFLAGS
+    // 0x1003: pop edx     5A          flags image -> EDX
+    // 0x1004: jmp 0x1000  EB FA
+    h.emit(0xf9);
+    h.emit(0x48);
+    h.emit(0x9c);
+    h.emit(0x5a);
+    h.emit(0xeb); h.emit(0xfa);
+    for (int i = 0; i < 10; ++i) h.cpu.step();
+    // The first pass decodes (eager flags); the second runs the DEC from the
+    // lean tier, leaving LfDec pending until PUSHF materializes it.  INC/DEC
+    // do not affect CF (Intel SDM Vol. 1), so the pushed image must hold
+    // CF=1 from the STC of the same iteration.
+    CHECK_EQ(h.r(2) & 1u, 1u);
+    CHECK_EQ(h.cpu.state().eip, 0x1000u);
+    CHECK_EQ(h.cpu.state().eflags & 1u, 1u);
+}
+
+TEST(dcache_logic_flags_materialize_after_pending_cmp) {
+    CpuHarness h;
+    // 0x1000: cmp ebx, eax    39 C3        LfSub pending
+    // 0x1002: and [eax], al   20 00        LfLogic overwrites: r = 0 -> ZF|PF
+    // 0x1004: mov ebx, 0x20   BB 20 00 00 00
+    // 0x1009: mov eax, 0x3e   B8 3E 00 00 00
+    // 0x100E: jmp 0x1000      EB F0
+    h.emit(0x39); h.emit(0xc3);
+    h.emit(0x20); h.emit(0x00);
+    h.emit(0xbb); h.emit32(0x20);
+    h.emit(0xb8); h.emit32(0x3e);
+    h.emit(0xeb); h.emit(0xf0);
+    for (int i = 0; i < 2 * 5; ++i) h.cpu.step();
+    h.cpu.finalize_flags();
+    // The lean-tier AND [eax], al computes r = mem[eax] & al = 0 with the
+    // LfLogic slots; the materialized image must hold ZF and PF and no
+    // CF/SF/AF (the flat-32 harness leaves IF clear).
+    CHECK_EQ(h.cpu.state().eflags & 0xfd5u, 0x44u);
+    CHECK_EQ(h.cpu.state().eip, 0x1000u);
+    CHECK_EQ(h.r(3), 0x20u);
+    CHECK_EQ(h.r(0), 0x3eu);
+}
+
+
+
+
 TEST(dcache_self_modifying_code_invalidates) {
     CpuHarness h;
     // 0x1000: mov eax, 1 (B8 01 00 00 00)

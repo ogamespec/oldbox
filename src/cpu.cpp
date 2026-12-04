@@ -2294,7 +2294,10 @@ void Cpu::sync_flags() {
         break;
     case LfInc:
     case LfDec:
-        // INC/DEC leave CF alone (it stays whatever EFLAGS holds).
+        // INC/DEC leave CF alone: the mask above stripped it, so restore the
+        // stored bit before the SZP/AF/OF recompute (Intel SDM Vol. 1,
+        // INC/DEC: "the CF flag is not affected").
+        if (state_.eflags & CF) flags |= CF;
         if (lf_op_ == LfInc) {
             if (((a & sign) == 0) && ((r & sign) != 0)) flags |= OF; else flags &= ~OF;
         } else {
