@@ -525,6 +525,7 @@ void Cpu::run_block() {
         }
         if (next == kNoDcacheLink) { end_stats(); return; }
         idx = next;
+        if (state_.instructions >= ins_stop_) { end_stats(); return; }
     } else {
         key2 = dcache_[idx].key2;
         // Native-code unit: entry validation (generations, EIP anchor, gates),
@@ -536,7 +537,11 @@ void Cpu::run_block() {
         // dispatcher (the interpreter executes at least one instruction).
         if (jit_enabled_ && jit_) {
             bool ran_any = false;
-            for (int dispatch = 0; dispatch < 1 /* TEMP: single unit */; ++dispatch) {
+            const u64 ins_at_dispatch = state_.instructions;
+            for (;;) {
+                // budget: same 1024-instruction limit as the interpretive loop
+                if (state_.instructions - ins_at_dispatch >= 1024u) break;
+                if (state_.instructions >= ins_stop_) break; // test hook: unit-boundary stop
                 JitUnit* u = jit_->unit(idx);
                 if (!u || block_stop_ != 0 || irq_line_ || ss_inhibit_ || sti_inhibit_ ||
                     !u->valid(*this)) {
@@ -553,6 +558,7 @@ void Cpu::run_block() {
                 if (std::getenv("OLDBOX_JIT_TRACE"))
                     std::fprintf(stderr, "jit run slot=%u eip=%08x end=%08x\n",
                                  u->first_slot, u->eip_start, u->eip_end);
+                if (tick_check()) break; // tick boundary: interpreter handles
                 if (!jit_->call_trapped(this, u)) {
                     // The generated code faulted: drop the unit, rewind to
                     // the anchor and let the interpreter re-execute it.
@@ -584,8 +590,10 @@ void Cpu::run_block() {
                 idx = next_idx;
             }
             if (ran_any) {
-                // Units executed at least one instruction each; returning at
-                // this point keeps instruction boundaries exact.
+                // Units executed at least one instruction each; materialize
+                // any pending lazy flags so the caller always sees current
+                // EFLAGS, then return with instruction boundaries exact.
+                sync_flags();
                 end_stats();
                 return;
             }
@@ -594,6 +602,7 @@ void Cpu::run_block() {
         }
     }
     for (;;) {
+        if (state_.instructions >= ins_stop_) { end_stats(); return; }
         DecodeCacheEntry& e = dcache_[idx];
         // Per-page work, once per page per pass: generation validation and
         // registering the page with the self-modification watch.
@@ -867,6 +876,9 @@ void Cpu::dcache_lean_execute(const DecodeCacheEntry& e) {
     const u8 op = e.opcode;
     last_opcode_ = op;
     cycles_ += 2;
+    if (op == 0x02 && std::getenv("OLDBOX_LEAN_TRACE"))
+        std::fprintf(stderr, "lean02 cpu=%p replay=%d eip=%08x eax_before=%08x\n",
+                     (void*)this, int(dcache_replay_), opcode_ip_, state_.gpr[0]);
     if (lock_) {
         const bool alu_memory = op <= 0x31 && (op & 7) <= 1;
         if (!alu_memory && op != 0x0f && op != 0x80 && op != 0x81 && op != 0x82 && op != 0x83 &&
@@ -2256,6 +2268,9 @@ void Cpu::sync_flags() {
     const u32 a = lf_a_ & m, b = lf_b_ & m, r = lf_r_ & m;
     const u32 sign = sign_bit(lf_size_);
     u32 flags = state_.eflags & ~(CF | PF | AF | ZF | SF | OF);
+    if ((state_.eip >= 0x1000 && state_.eip < 0x1040) && std::getenv("OLDBOX_CF_TRACE"))
+        std::fprintf(stderr, "sync cpu=%p eip=%08x op=%d a=%08x b=%08x r=%08x eflags_in=%08x\n",
+                     (void*)this, state_.eip, lf_op_, a, b, r, state_.eflags);
     switch (lf_op_) {
     case LfLogic:
         break; // CF, OF and AF cleared
@@ -3521,6 +3536,10 @@ void Cpu::step() {
 // single-entry fallback.  The unit emits its own cycle/instruction counters,
 // so this must not add any.
 void Cpu::jit_exec_one_cached(u32 slot) {
+    // The unit may have pending lazy flags (native ALU items keep CF/OF/...
+    // unmaterialized); the interpreter instruction about to run must read
+    // current EFLAGS, so materialize first.
+    sync_flags();
     const DecodeCacheEntry& e = dcache_[slot];
     dcache_hit_ = &e;
     dcache_replay_ = true;
@@ -3553,11 +3572,12 @@ void Cpu::fatal_shutdown() {
 // The single device-tick cadence gate (512 cycles per batch, as the classic
 // per-instruction scheduler did).  Used by the block loop and by Machine's
 // run_to loop; the reference lives here so both paths stay in lockstep.
-void Cpu::tick_check() {
+bool Cpu::tick_check() {
     const u64 now = state_.cycles;
-    if (now - tick_last_ < 512) return;
+    if (now - tick_last_ < 512) return false;
     tick_last_ = now;
     if (tick_cb_enabled_ && tick_cb_) tick_cb_(now);
+    return true;
 }
 
 // The per-instruction accounting tail shared by the legacy step() path and

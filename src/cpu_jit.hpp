@@ -42,6 +42,9 @@ public:
     void reset();
     [[nodiscard]] u64 compiled() const { return n_units_; }
     [[nodiscard]] bool full() const { return n_units_ >= 4096u; }
+    // Crash diagnosis: the code arena range (code lives at code_..code_+used_).
+    [[nodiscard]] const u8* code_base() const { return code_; }
+    [[nodiscard]] std::size_t code_used() const { return used_; }
 
     struct Ctx;
     friend struct Ctx;

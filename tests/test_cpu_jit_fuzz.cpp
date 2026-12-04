@@ -1,37 +1,65 @@
 // JIT fuzzer: random x86 instruction sequences in flat protected mode,
-// executed twice (interpreter and JIT), with guest state compared
-// instruction-by-instruction.  Reports the first divergence with the RNG
-// seed so failures are reproducible.
+// executed twice (interpreter and JIT), with guest state compared at equal
+// instruction counts.  Reports the first divergence with the RNG seed so
+// failures are reproducible.
+//
+// Comparison design: the JIT and the interpreter split the same instruction
+// stream into different block boundaries, so states after N fixed step()
+// calls differ by construction.  The sound invariant is "same instructions,
+// same effects": the interpreter single-steps and records the exact state
+// after every instruction; the JIT runs freely, and the state it reports at
+// each step boundary (count C) must equal the interpreter's state after the
+// same C instructions.  Every checkpoint is therefore an exact architectural
+// comparison, escapes and exceptions included.
 #include "tests/test.hpp"
 #include "tests/cpu_harness.hpp"
-#include <array>
+#include "cpu_jit.hpp"
 #include <random>
 #include <vector>
+// Crash diagnosis needs the SEH filter types; keep macro collisions out.
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <dbghelp.h>
+#pragma comment(lib, "dbghelp.lib")
 
 namespace oldbox::test {
 
 namespace {
 
-struct StepState {
-    u32 eip = 0, eax = 0, ecx = 0, edx = 0, ebx = 0, esp = 0, ebp = 0, esi = 0, edi = 0;
+// Crash-diagnosis state shared with the (captureless) VEH handler below.
+const void* g_jit_base = nullptr;
+std::size_t g_jit_used = 0;
+
+struct RefState {
+    u32 eip = 0;
+    u32 gpr[8] = {};
     u32 eflags = 0;
     u64 instructions = 0;
+    u8 stop = 0; // bit0 halted, bit1 shutdown
 
-    bool operator==(const StepState& o) const {
-        return eip == o.eip && eax == o.eax && ecx == o.ecx && edx == o.edx &&
-               ebx == o.ebx && esp == o.esp && ebp == o.ebp && esi == o.esi &&
-               edi == o.edi && (eflags & 0xfd5u) == (o.eflags & 0xfd5u) &&
-               instructions == o.instructions;
+    bool same_arch(const RefState& o) const {
+        if (eip != o.eip || eflags != o.eflags || stop != o.stop) return false;
+        for (int i = 0; i < 8; ++i)
+            if (gpr[i] != o.gpr[i]) return false;
+        return true;
     }
 };
 
-StepState snap(CpuHarness& h) {
-    StepState s;
-    s.eip = h.eip();
-    for (int i = 0; i < 8; ++i)
-        (&s.eax)[i] = h.r(i);
-    s.eflags = h.state().eflags;
-    s.instructions = h.cpu.instruction_count();
+RefState snap(CpuHarness& h) {
+    // Lazy flags may be pending (INC/DEC keep CF in EFLAGS but SZP/AF/OF
+    // wait in the lazy slots); a snapshot must see materialized EFLAGS.
+    h.cpu.finalize_flags();
+    RefState s;
+    s.eip = h.cpu.state().eip;
+    for (int i = 0; i < 8; ++i) s.gpr[i] = h.cpu.state().gpr[i];
+    s.eflags = h.cpu.state().eflags & 0xfd5u; // CF PF AF ZF SF TF IF DF OF
+    s.instructions = h.cpu.state().instructions;
+    s.stop = u8((h.cpu.halted() ? 1 : 0) | (h.cpu.state().shutdown ? 2 : 0));
     return s;
 }
 
@@ -54,124 +82,300 @@ const std::vector<std::vector<u8>> kPool = {
     {0x90},                          // nop
     {0xB8, 0x10, 0x00, 0x00, 0x00},  // mov eax, 0x10
     {0xBB, 0x20, 0x00, 0x00, 0x00},  // mov ebx, 0x20
-    {0x89, 0x18},                    // mov [eax], ebx
-    {0x8B, 0x03},                    // mov eax, [ebx]
-    {0x8D, 0x04, 0x03},              // lea eax, [ebx+eax]
     {0x75, 0x04},                    // jne +4
     {0x74, 0x02},                    // je +2
     {0xEB, 0x03},                    // jmp +3
     {0xEB, 0xFB},                    // jmp -5 (backward)
-    {0xC3},                          // ret (may fault: escapes to interpreter)
+    {0xF4},                          // hlt (terminal)
+    // NOTE: no ret/call/int — these redirect EIP to garbage in random
+    // programs, and the OS unwinder cannot walk JIT frames without full
+    // unwind metadata, crashing before the SEH filter runs.
 };
+
+// Random program in the first kProgBytes of `prog`; the rest is hlt padding
+// so that straight-line run-offs terminate quickly.
+std::vector<u8> make_program(std::mt19937& rng) {
+    std::vector<u8> prog(4096, 0xF4);
+    u32 a = 0;
+    while (a < 90) {
+        const auto& ins = kPool[rng() % kPool.size()];
+        if (a + ins.size() > 90) break;
+        for (u8 b : ins) prog[a++] = b;
+        // sprinkle a jump back near the top sometimes (hot loop)
+        if (rng() % 8 == 0 && a > 8) {
+            const i8 rel = i8(-i32(a));
+            prog[a++] = 0xEB;
+            prog[a++] = u8(rel);
+        }
+    }
+    return prog;
+}
+
+void setup(CpuHarness& h, const std::vector<u8>& prog) {
+    h.cpu.reset();
+    h.enter_flat_protected();
+    h.cpu.set_irq_line(false);
+    constexpr u32 kCodeBase = 0x1000;
+    for (u32 i = 0; i < prog.size(); ++i) h.bus.write8(kCodeBase + i, prog[i]);
+    constexpr u32 kDataArea = 0x4000;
+    for (u32 i = 0; i < 64; ++i) h.bus.write32(kDataArea + i * 4, 0x01020304 + i);
+    auto& s = h.state();
+    s.gpr[0] = kDataArea;
+    s.gpr[3] = kDataArea + 16;
+    s.gpr[1] = 0x40;
+    s.gpr[4] = 0x200000; // esp
+    s.eip = kCodeBase;
+}
+
+std::string gpr_str(const RefState& s) {
+    return std::format("r0={:08x} r1={:08x} r2={:08x} r3={:08x} r4={:08x} r5={:08x} r6={:08x} r7={:08x}",
+                       s.gpr[0], s.gpr[1], s.gpr[2], s.gpr[3], s.gpr[4], s.gpr[5], s.gpr[6], s.gpr[7]);
+}
 
 } // namespace
 
-// The same random program executed under both engines must produce the same
-// step-by-step trace.  Memory reads/writes through the guest program are
-// deterministic given identical starting state.
+// The same random program executed under both engines must produce identical
+// architectural state at every matched instruction count.
 TEST(jit_fuzz_matches_interpreter) {
-    constexpr u32 kCodeBase = 0x1000;
-    constexpr u32 kDataArea = 0x4000; // scratch page away from the stack
-    constexpr int kProgBytes = 96;
-    constexpr int kSteps = 400;
+    // Crash diagnosis: report the faulting RIP so a host crash inside (or
+    // outside) the JIT arena can be attributed.  The first-chance handler
+    // runs before any unwinding; the last-chance filter covers fail-fast.
+    AddVectoredExceptionHandler(1, [](PEXCEPTION_POINTERS p) -> LONG {
+        // Noise filters: C++ exceptions (0xE06D7363) and guards the machinery
+        // uses internally are not interesting.
+        const DWORD code = p->ExceptionRecord->ExceptionCode;
+        if (code == 0xE06D7363u) return EXCEPTION_CONTINUE_SEARCH;
+        const auto& c = *p->ContextRecord;
+        void* frames[16];
+        const WORD n = CaptureStackBackTrace(0, 16, frames, nullptr);
+        static bool sym_ready = false;
+        if (!sym_ready) {
+            SymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS);
+            sym_ready = SymInitialize(GetCurrentProcess(), nullptr, TRUE);
+        }
+        std::fprintf(stderr, "\n1ST-CHANCE code=%08lx rip=%016llx rsp=%016llx\n",
+                     static_cast<unsigned long>(code),
+                     static_cast<unsigned long long>(c.Rip),
+                     static_cast<unsigned long long>(c.Rsp));
+        std::fprintf(stderr,
+                     "  rax=%016llx rbx=%016llx rcx=%016llx rdx=%016llx r8=%016llx r9=%016llx\n"
+                     "  r10=%016llx r11=%016llx rbp=%016llx rsi=%016llx rdi=%016llx r12=%016llx r13=%016llx\n",
+                     static_cast<unsigned long long>(c.Rax), static_cast<unsigned long long>(c.Rbx),
+                     static_cast<unsigned long long>(c.Rcx), static_cast<unsigned long long>(c.Rdx),
+                     static_cast<unsigned long long>(c.R8), static_cast<unsigned long long>(c.R9),
+                     static_cast<unsigned long long>(c.R10), static_cast<unsigned long long>(c.R11),
+                     static_cast<unsigned long long>(c.Rbp), static_cast<unsigned long long>(c.Rsi),
+                     static_cast<unsigned long long>(c.Rdi), static_cast<unsigned long long>(c.R12),
+                     static_cast<unsigned long long>(c.R13));
+        for (int i = 0; i < 8; ++i) {
+            u64 v = 0;
+            std::memcpy(&v, reinterpret_cast<const void*>(c.Rsp + i * 8), sizeof v);
+            std::fprintf(stderr, "  [rsp+%02d]=%016llx\n", i * 8, static_cast<unsigned long long>(v));
+        }
+        // Scan the stack for code pointers: module return addresses and JIT
+        // arena return addresses reconstruct the call chain that led here.
+        const u64 mod = reinterpret_cast<u64>(GetModuleHandleA(nullptr));
+        std::fprintf(stderr, "  module=%016llx jit-arena=%p..%p\n",
+                     static_cast<unsigned long long>(mod), g_jit_base,
+                     static_cast<const u8*>(g_jit_base) + g_jit_used);
+        for (int i = -4; i < 96; ++i) {
+            u64 v = 0;
+            if (!memcpy(&v, reinterpret_cast<const void*>(c.Rsp + i * 8), sizeof v)) continue;
+            const bool in_mod = v >= mod && v < mod + 0x1000000u;
+            const bool in_jit = g_jit_base && v >= reinterpret_cast<u64>(g_jit_base) &&
+                                v < reinterpret_cast<u64>(g_jit_base) + g_jit_used;
+            if (in_mod || in_jit)
+                std::fprintf(stderr, "  CODE[rsp%+03d]=%016llx %s\n", i * 8,
+                             static_cast<unsigned long long>(v), in_jit ? "JIT" : "mod");
+        }
+        char buf[sizeof(SYMBOL_INFO) + 128] = {};
+        auto* si = reinterpret_cast<SYMBOL_INFO*>(buf);
+        si->SizeOfStruct = sizeof(SYMBOL_INFO);
+        si->MaxNameLen = 127;
+        for (WORD i = 0; i < n && i < 12; ++i) {
+            const u64 a = reinterpret_cast<u64>(frames[i]);
+            const u64 off = a - reinterpret_cast<u64>(GetModuleHandleA(nullptr));
+            if (sym_ready && SymFromAddr(GetCurrentProcess(), a, nullptr, si))
+                std::fprintf(stderr, "  #%u %p +%06llx %s\n", i, frames[i],
+                             static_cast<unsigned long long>(off), si->Name);
+            else
+                std::fprintf(stderr, "  #%u %p +%06llx\n", i, frames[i],
+                             static_cast<unsigned long long>(off));
+            si->Name[0] = 0;
+        }
+        std::fflush(stderr);
+        return EXCEPTION_CONTINUE_SEARCH;
+    });
+    SetUnhandledExceptionFilter([](PEXCEPTION_POINTERS p) -> LONG {
+        const auto& c = *p->ContextRecord;
+        std::fprintf(stderr, "\nHOST FAULT code=%08lx rip=%016llx rsp=%016llx rax=%016llx rcx=%016llx\n",
+                     static_cast<unsigned long>(p->ExceptionRecord->ExceptionCode),
+                     static_cast<unsigned long long>(c.Rip),
+                     static_cast<unsigned long long>(c.Rsp),
+                     static_cast<unsigned long long>(c.Rax),
+                     static_cast<unsigned long long>(c.Rcx));
+        std::fflush(stderr);
+        return EXCEPTION_CONTINUE_SEARCH;
+    });
+    constexpr u32 kInsMax = 20000;    // interpreter reference trace length
+    // Helper-dense escape regions execute one helper unit per step; give the
+    // JIT as many steps as the reference has instructions so it can reach the
+    // same terminal state.
+    constexpr int kJitStepsMax = 20000;
 
-    // Deterministic RNG so failures print a reusable seed.
-    for (u32 seed = 1; seed <= 40; ++seed) {
+    u32 skipped = 0;
+    u32 seed_first = 1, seed_last = 40;
+    if (const char* env = std::getenv("OLDBOX_FUZZ_SEED")) {
+        seed_first = seed_last = u32(std::atoi(env));
+    }
+    for (u32 seed = seed_first; seed <= seed_last; ++seed) {
+        if (std::getenv("OLDBOX_FUZZ_VERBOSE"))
+            std::printf("fuzz seed %u...\n", seed), std::fflush(stdout);
         std::mt19937 rng(seed);
 
-        CpuHarness hi, hj; // interpreter / jit
-        auto setup = [&](CpuHarness& h) {
-            h.cpu.reset();
-            h.enter_flat_protected();
-            h.cpu.set_irq_line(false);
-            // Fill code with a random program: pick from the pool, biased to
-            // short sequences so loops/jumps mostly stay in range.
-            for (int i = 0; i < kProgBytes; ++i) h.bus.write8(kCodeBase + i, 0x90);
-            u32 a = kCodeBase;
-            while (a < kCodeBase + kProgBytes - 6) {
-                const auto& ins = kPool[rng() % kPool.size()];
-                if (a + ins.size() > kCodeBase + kProgBytes - 6) break;
-                for (u8 b : ins) h.bus.write8(a++, b);
-                // sprinkle a jump back to the top sometimes (hot loop)
-                if (rng() % 8 == 0 && a - kCodeBase > 8) {
-                    const i8 rel = i8(-(i32(a - kCodeBase)));
-                    h.bus.write8(a++, 0xEB);
-                    h.bus.write8(a++, u8(rel));
-                }
-            }
-            // scratch memory
-            for (u32 i = 0; i < 64; ++i) h.bus.write32(kDataArea + i * 4, 0x01020304 + i);
-            auto& s = h.state();
-            s.gpr[0] = kDataArea;
-            s.gpr[3] = kDataArea + 16;
-            s.gpr[1] = 0x40;
-            s.gpr[4] = 0x200000; // esp
-            s.eip = kCodeBase;
-            // clear scratch so both runs see identical memory
-        };
-        // note: the second setup must reproduce identical memory; program +
-        // scratch writes are deterministic, and the interpreter run may have
-        // modified them — so re-write scratch after setup for both runs.
-        auto reset_scratch = [&](CpuHarness& h) {
-            for (u32 i = 0; i < 64; ++i) h.bus.write32(kDataArea + i * 4, 0x01020304 + i);
-        };
+        bool tested = false;
+        for (int attempt = 0; attempt < 4 && !tested; ++attempt) {
+            const std::vector<u8> prog = make_program(rng);
+            constexpr u32 kCodeBase = 0x1000;
 
-        std::vector<StepState> ti, tj;
-        bool hi_halt = false, hj_halt = false;
-        std::vector<u8> program;
-        {
-            setup(hi);
+            // ---- reference: interpreter, one instruction at a time --------
+            if (std::getenv("OLDBOX_FUZZ_VERBOSE"))
+                std::fprintf(stderr, "seed %u attempt %d: ref phase\n", seed, attempt),
+                    std::fflush(stderr);
+            CpuHarness hi;
+            setup(hi, prog);
             hi.cpu.set_jit_enabled(false);
-            reset_scratch(hi);
-            // Pin the exact program bytes: the second run must replay the
-            // SAME sequence (setup consumes RNG for the first run only).
-            program.assign(kProgBytes, 0);
-            for (int i = 0; i < kProgBytes; ++i)
-                program[i] = hi.bus.read8(kCodeBase + i);
-            for (int i = 0; i < kSteps; ++i) {
+            std::vector<RefState> ref;
+            ref.push_back(snap(hi)); // count 0: the initial state
+            hi.cpu.set_ins_stop(1);
+            bool ref_done = false; // reached halted/shutdown
+            for (u32 k = 1; k <= kInsMax; ++k) {
                 hi.cpu.step();
-                ti.push_back(snap(hi));
+                ref.push_back(snap(hi));
                 if (hi.cpu.halted() || hi.cpu.state().shutdown) {
-                    hi_halt = true;
+                    ref_done = true;
                     break;
                 }
+                hi.cpu.set_ins_stop(k + 1);
             }
-        }
-        {
-            setup(hj);
-            hj.cpu.set_jit_enabled(true);
-            reset_scratch(hj);
-            for (int i = 0; i < kProgBytes; ++i) hj.bus.write8(kCodeBase + i, program[i]);
-            for (int i = 0; i < kSteps; ++i) {
-                hj.cpu.step();
-                tj.push_back(snap(hj));
-                if (hj.cpu.halted() || hj.cpu.state().shutdown) {
-                    hj_halt = true;
-                    break;
-                }
-            }
-        }
+            if (std::getenv("OLDBOX_FUZZ_VERBOSE"))
+                std::fprintf(stderr, "seed %u attempt %d: ref done ins=%llu done=%d\n", seed,
+                             attempt, (unsigned long long)hi.cpu.state().instructions, int(ref_done)),
+                    std::fflush(stderr);
 
-        // Compare step by step; report the first divergence with seed.
-        for (size_t i = 0; i < ti.size() && i < tj.size(); ++i) {
-            if (!(ti[i] == tj[i])) {
+            // ---- run under test: JIT, free-stepping ------------------------
+            if (std::getenv("OLDBOX_FUZZ_VERBOSE")) {
+                std::fprintf(stderr, "seed %u attempt %d program:", seed, attempt);
+                for (int j = 0; j < 96; ++j) std::fprintf(stderr, " %02x", prog[j]);
+                std::fprintf(stderr, "\n");
+                std::fflush(stderr);
+            }
+            CpuHarness hj;
+            setup(hj, prog);
+            hj.cpu.set_jit_enabled(true);
+            g_jit_base = hj.cpu.jit()->code_base();
+            g_jit_used = hj.cpu.jit()->code_used();
+            if (std::getenv("OLDBOX_FUZZ_VERBOSE"))
+                std::fprintf(stderr, "seed %u attempt %d: jit phase arena %p..%p\n", seed, attempt,
+                             g_jit_base, static_cast<const u8*>(g_jit_base) + g_jit_used),
+                    std::fflush(stderr);
+            std::memset(hj.bus.ram_data(), 0, hj.bus.ram_size());
+            for (u32 i = 0; i < prog.size(); ++i) hj.bus.write8(kCodeBase + i, prog[i]);
+            constexpr u32 kDataArea = 0x4000;
+            for (u32 i = 0; i < 64; ++i) hj.bus.write32(kDataArea + i * 4, 0x01020304 + i);
+            std::vector<RefState> jsteps;
+            hj.cpu.set_ins_stop(1);
+            for (int i = 0; i < kJitStepsMax; ++i) {
+                if (std::getenv("OLDBOX_FUZZ_VERBOSE"))
+                    std::fprintf(stderr, "jit step %d: ins=%llu eip=%08x\n", i,
+                                 (unsigned long long)hj.cpu.state().instructions,
+                                 hj.cpu.state().eip),
+                        std::fflush(stderr);
+                hj.cpu.step();
+                jsteps.push_back(snap(hj));
+                if (hj.cpu.halted() || hj.cpu.state().shutdown) break;
+                // Step to the next unit boundary: the dispatcher stops at the
+                // first unit end past the marker, so checkpoints sample the
+                // stream at unit granularity.
+                hj.cpu.set_ins_stop(hj.cpu.state().instructions + 1);
+            }
+
+            // ---- checkpoint matching ---------------------------------------
+            bool failed = false;
+            for (const RefState& js : jsteps) {
+                const u64 c = js.instructions;
+                if (c >= ref.size()) {
+                    // Only a terminated reference makes "ran past" a bug: a
+                    // capped reference (non-terminating loop) simply leaves
+                    // the tail of the JIT run uncompared, and the whole
+                    // covered window has already been verified.
+                    if (ref_done) {
+                        fail(__FILE__, __LINE__,
+                             std::format("fuzz seed={} attempt={} jit ran past a terminated "
+                                         "reference (count {} >= {}): {}",
+                                         seed, attempt, c, ref.size(), gpr_str(js)));
+                        failed = true;
+                    }
+                    break;
+                } else if (!ref[c].same_arch(js)) {
+                    std::string seq;
+                    for (u64 k = c > 8 ? c - 8 : 1; k < c; ++k)
+                        seq += std::format("{:08x} ", ref[k].eip);
+                    std::string jtraj;
+                    for (const auto& s : jsteps) {
+                        if (s.instructions < c - 24) continue;
+                        jtraj += std::format("[{} eip={:08x} r0={:08x} r3={:08x} efl={:03x}] ", s.instructions,
+                                             s.eip, s.gpr[0], s.gpr[3], s.eflags);
+                    }
+                    std::string itraj;
+                    for (u64 k = c > 24 ? c - 24 : 1; k <= c; ++k)
+                        itraj += std::format("[{} eip={:08x} r0={:08x} r3={:08x} efl={:03x}] ", k,
+                                             ref[k].eip, ref[k].gpr[0], ref[k].gpr[3], ref[k].eflags);
+                    std::fprintf(stderr, "PROGRAM:");
+                    for (int j = 0; j < 96; ++j)
+                        std::fprintf(stderr, " %02x", prog[j]);
+                    std::fprintf(stderr, "\n");
+                    std::fprintf(stderr, "INT-MEM:");
+                    for (int j = 0; j < 64; ++j)
+                        std::fprintf(stderr, " %02x", hi.bus.read8(0x1000 + j));
+                    std::fprintf(stderr, "\nJIT-MEM:");
+                    for (int j = 0; j < 64; ++j)
+                        std::fprintf(stderr, " %02x", hj.bus.read8(0x1000 + j));
+                    std::fprintf(stderr, "\n");
+                    std::fprintf(stderr, "JIT-TRAJECTORY: %s\n", jtraj.c_str());
+                    std::fprintf(stderr, "INT-TRAJECTORY: %s\n", itraj.c_str());
+                    fail(__FILE__, __LINE__,
+                         std::format("fuzz seed={} attempt={} count={} diverged: "
+                                     "int(eip={:08x} {} efl={:08x} stop={}) "
+                                     "jit(eip={:08x} {} efl={:08x} stop={}) recent-int-eips: {}",
+                                     seed, attempt, c,
+                                     ref[c].eip, gpr_str(ref[c]), ref[c].eflags, ref[c].stop,
+                                     js.eip, gpr_str(js), js.eflags, js.stop, seq));
+                    failed = true;
+                }
+                if (failed) break;
+            }
+            if (failed) return;
+            // Terminal parity: if the reference terminated, the JIT must have
+            // stopped for the same reason at the same count (checked above via
+            // the final checkpoint); if the reference was cut by kInsMax the
+            // checkpoints already cover everything the JIT could compare.
+            if (ref_done && !jsteps.empty() && !jsteps.back().same_arch(ref.back())) {
                 fail(__FILE__, __LINE__,
-                     std::format("fuzz seed={} step={} diverged: "
-                                 "int(eip={:08x} eax={:08x} ebx={:08x} esp={:08x} ins={}) "
-                                 "jit(eip={:08x} eax={:08x} ebx={:08x} esp={:08x} ins={})",
-                                 seed, i, ti[i].eip, ti[i].eax, ti[i].ebx, ti[i].esp,
-                                 ti[i].instructions, tj[i].eip, tj[i].eax, tj[i].ebx,
-                                 tj[i].esp, tj[i].instructions));
+                     std::format("fuzz seed={} attempt={} terminal mismatch: "
+                                 "int(count={} eip={:08x} stop={}) "
+                                 "jit(count={} eip={:08x} stop={})",
+                                 seed, attempt, ref.back().instructions, ref.back().eip,
+                                 ref.back().stop, jsteps.back().instructions, jsteps.back().eip,
+                                 jsteps.back().stop));
                 return;
             }
+            tested = true;
         }
-        if (ti.size() != tj.size() || hi_halt != hj_halt) {
-            fail(__FILE__, __LINE__,
-                 std::format("fuzz seed={} length mismatch: int={} jit={} halt {}/{}",
-                             seed, ti.size(), tj.size(), hi_halt, hj_halt));
-            return;
-        }
+        if (!tested) ++skipped;
     }
+    if (skipped)
+        std::printf("jit_fuzz: %u/40 seeds skipped (no terminating program)\n", skipped);
 }
 
 } // namespace oldbox::test

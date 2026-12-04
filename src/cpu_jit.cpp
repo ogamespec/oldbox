@@ -130,7 +130,9 @@ public:
     void modrm(unsigned mod, unsigned reg, unsigned rm) { b(u8((mod << 6) | ((reg & 7) << 3) | (rm & 7))); }
 
     void mov_r32_imm(unsigned r, u32 v) {
-        rex(false, r, 0);
+        // B8+rd embeds the register in the opcode: it extends via REX.B,
+        // not REX.R (a stale R bit turned "mov r12d, imm" into "mov esp, imm").
+        rex(false, 0, r);
         b(0xB8u | (r & 7));
         w32(v);
     }
@@ -208,6 +210,14 @@ public:
         b(0x49u);
         b(0x81u);
         modrm(2, add ? 0 : 5, R_CPU);
+        w32(disp);
+        w32(v);
+    }
+    // cmp dword [r15 + disp32], imm32
+    void cmp_cpu_imm32(u32 disp, u32 v) {
+        b(0x41u);
+        b(0x81u);
+        modrm(2, 7, R_CPU);
         w32(disp);
         w32(v);
     }
@@ -343,7 +353,11 @@ public:
     }
     // mov r32, [base + index*1]  (fast-RAM load)
     void mov_r32_m_idx(unsigned dst, unsigned base, unsigned index) {
-        b(0x42u | ((dst & 8) ? 4 : 0) | ((index & 8) ? 1 : 0));
+        // SIB addressing: modrm reg extends via REX.R, SIB index via REX.X,
+        // SIB base via REX.B.  Setting B for the index (as before) turned
+        // "[ram + phys]" into "[phys + phys]" and read wild host memory.
+        const u8 rex = u8(0x40u | ((dst & 8) ? 4 : 0) | ((index & 8) ? 2 : 0) | ((base & 8) ? 1 : 0));
+        if (rex != 0x40u) b(rex);
         b(0x8Bu);
         modrm(0, dst, 4);
         b(u8(((index & 7) << 3) | (base & 7)));
@@ -410,6 +424,9 @@ const auto& off() {
 }
 
 void emit_call(Emitter& e, void* fn) {
+    // Every helper takes Cpu* as its first argument; set it here so no call
+    // site can forget it (a stale RCX crashed as this=4 in sync_flags).
+    e.mov_rr64(R_CX, R_CPU);
     e.mov_r64_imm(R_AX, reinterpret_cast<u64>(fn));
     e.call_r64(R_AX);
 }
@@ -438,7 +455,7 @@ bool shape_of(const DecodeCacheEntry& en, u32& kind, u32& alu, bool& ends_unit) 
             case 0x20: case 0x21: case 0x23: case 0x28: case 0x29: case 0x2B:
             case 0x30: case 0x31: case 0x33: case 0x38: case 0x39: case 0x3B: {
                 const u32 k = op >> 3;
-                if (k == 2 || k == 3) return true; // adc/sbb: helper
+                if (k == 2 || k == 3) { ends_unit = true; return true; } // adc/sbb: helper
                 alu = k;
                 kind = SAlu;
                 return true;
@@ -456,7 +473,7 @@ bool shape_of(const DecodeCacheEntry& en, u32& kind, u32& alu, bool& ends_unit) 
             case 0x76: case 0x77: case 0x78: case 0x79: case 0x7A: case 0x7B:
             case 0x7C: case 0x7D: case 0x7E: case 0x7F: kind = SJcc; return true;
             case 0xEB: case 0xE9: kind = SJmp; return true;
-            default: return true; // helper
+            default: ends_unit = true; return true; // helper
             }
         }
         switch (op) {
@@ -464,25 +481,44 @@ bool shape_of(const DecodeCacheEntry& en, u32& kind, u32& alu, bool& ends_unit) 
         case 0x20: case 0x21: case 0x23: case 0x28: case 0x29: case 0x2B:
         case 0x30: case 0x31: case 0x33: case 0x38: case 0x39: case 0x3B: {
             const u32 k = op >> 3;
-            if (k == 2 || k == 3) return true;
+            if (k == 2 || k == 3) { ends_unit = true; return true; }
             alu = k;
             kind = SAlu;
             return true;
         }
         case 0x85: kind = STest; return true;
         case 0x89: case 0x8B: kind = (op & 2) ? SMovToReg : SMovToRm; return true;
+        // Register-only forms have no modrm byte, so they arrive here with
+        // mrm_count == 0; without these cases they would fall to the helper.
+        case 0xB8: case 0xB9: case 0xBA: case 0xBB:
+        case 0xBC: case 0xBD: case 0xBE: case 0xBF: kind = SImm; return true;
+        case 0x40: case 0x41: case 0x42: case 0x43:
+        case 0x44: case 0x45: case 0x46: case 0x47:
+        case 0x48: case 0x49: case 0x4A: case 0x4B:
+        case 0x4C: case 0x4D: case 0x4E: case 0x4F: kind = SIncDec; return true;
+        case 0x90: kind = SNop; return true;
         case 0x70: case 0x71: case 0x72: case 0x73: case 0x74: case 0x75:
         case 0x76: case 0x77: case 0x78: case 0x79: case 0x7A: case 0x7B:
         case 0x7C: case 0x7D: case 0x7E: case 0x7F: kind = SJcc; return true;
         case 0xEB: case 0xE9: kind = SJmp; return true;
-        default: return true; // helper
+        default: ends_unit = true; return true; // helper
         }
     }
-    // Helper-executed; context mutators end the unit afterwards.
+    // Helper-executed; ALL end the unit (conservative: the interpreter
+    // may have redirected EIP or changed context).
     switch (op) {
     case 0x07: case 0x17: case 0x1F: // pop es/ss/ds
     case 0x8E:                       // mov seg
     case 0xFA: case 0xFB:            // cli/sti
+    case 0xC3: case 0xC2:            // ret
+    case 0xCB: case 0xCA:            // ret far
+    case 0xCC: case 0xCD: case 0xCE: // int3/int/into
+    case 0xCF:                       // iret
+    case 0xE8:                       // call rel32
+    case 0xE9:                       // jmp rel32 (prefixed: helper)
+    case 0xEA:                       // jmp far
+    case 0x9A:                       // call far
+    case 0xF4:                       // hlt
         ends_unit = true;
         return true;
     default:
@@ -494,6 +530,7 @@ bool shape_of(const DecodeCacheEntry& en, u32& kind, u32& alu, bool& ends_unit) 
                 ends_unit = true;
                 return true;
             default:
+                ends_unit = true;
                 return true;
             }
         }
@@ -582,9 +619,10 @@ struct CpuJit::Ctx {
     std::vector<u32> esc;                  // rel32 positions -> epilogue
     std::vector<u32> entry_esc;            // rel32 positions -> entry epilogue
     std::vector<u32> restore_esc;          // rel32 positions -> register restore
-    u32 epilogue_pos = 0xffffffffu;
+    std::vector<u32> plain_esc;            // rel32 positions -> plain restore
     u32 entry_epilogue_pos = 0xffffffffu;
     u32 restore_pos = 0xffffffffu;
+    u32 restore_plain_pos = 0xffffffffu;
     u32 eip_end = 0;
     bool lf_pending = false;
     bool paging = false;
@@ -702,26 +740,34 @@ void emit_entry_head(CpuJit::Ctx& ctx, const CpuJit::Ctx::Item& it, bool helper)
     e.mov_cpu_imm32(off().eip, it.eip);              // fault anchor
     if (!helper) e.addsub_cpu_imm64(off().cyc, true, 2u); // cycles += 2
     e.addsub_cpu_imm64(off().ins, true, 1u);         // instructions += 1
-    e.mov_r64_cpu(off().cyc, R_AX);
-    e.sub_r64_cpu(off().tck, R_AX);
-    e.cmp_r64_imm(R_AX, 512u);
-    // The unit-entry gates unwind to the anchor (nothing executed yet);
-    // mid-unit gates unwind to the unit end.
+    // profiler and irq gates fire BEFORE the op (not timing-sensitive).
+    // The TICK gate goes AFTER the op (emit_tick_gate), matching the
+    // interpreter's execute-then-tick_check order.
+    e.cmp_cpu_byte_imm(off().prf, 0);
     if (first) {
-        ctx.entry_esc.push_back(e.jcc_rel32(3, 0)); // jae: interpreter ticks
-        e.cmp_cpu_byte_imm(off().prf, 0);
         ctx.entry_esc.push_back(e.jcc_rel32(5, 0)); // jne: profiler armed
         e.cmp_cpu_byte_imm(off().irq, 0);
         ctx.entry_esc.push_back(e.jcc_rel32(5, 0)); // jne: PIC line high
-        return;
+    } else {
+        ctx.restore_esc.push_back(e.jcc_rel32(5, 0)); // jne: profiler armed
+        e.cmp_cpu_byte_imm(off().irq, 0);
+        ctx.restore_esc.push_back(e.jcc_rel32(5, 0)); // jne: PIC line high
     }
-    // Mid-unit gates: EIP already holds this instruction's address, so the
-    // interpreter can resume exactly here � jump straight to the restore.
-    ctx.restore_esc.push_back(e.jcc_rel32(3, 0));   // jae: interpreter ticks
-    e.cmp_cpu_byte_imm(off().prf, 0);
-    ctx.restore_esc.push_back(e.jcc_rel32(5, 0));   // jne: profiler armed
-    e.cmp_cpu_byte_imm(off().irq, 0);
-    ctx.restore_esc.push_back(e.jcc_rel32(5, 0));   // jne: PIC line high
+}
+
+// Tick gate AFTER the op: matches the interpreter's execute-then-tick_check
+// order.  Item 0 unwinds to the anchor; mid-unit items to the unit end.
+void emit_tick_gate(CpuJit::Ctx& ctx, const CpuJit::Ctx::Item& it) {
+    Emitter& e = ctx.e;
+    e.mov_r64_cpu(off().cyc, R_AX);
+    e.sub_r64_cpu(off().tck, R_AX);
+    e.cmp_r64_imm(R_AX, 512u);
+    // The gate fires AFTER the op (matching the interpreter's
+    // execute-then-tick_check order) and after EIP was advanced past this
+    // instruction, so every escape — item 0 included — must keep EIP as-is:
+    // the entry epilogue would rewind it to the unit start and re-execute
+    // the instruction that already ran.
+    ctx.restore_esc.push_back(e.jcc_rel32(3, 0)); // jae: interpreter ticks
 }
 
 // fused jcc tail: host-flags conditional jump + lazy-flag stores
@@ -763,6 +809,13 @@ JitUnit* CpuJit::compile(u32 slot) {
             u32 kind = 0, alu = 0;
             bool ends = false;
             if (!shape_of(en, kind, alu, ends)) return nullptr;
+            if (kind == SHelper && (en.opcode & 0xf8) == 0xb8)
+                std::fprintf(stderr, "JIT: B8 op helper-classified: prefixes=%04x ofs=%u tag=%u mrm=%u pages=%u len=%u\n",
+                             en.prefixes, en.opcode_ofs, en.lean_tag, en.mrm_count, en.page_count, en.len);
+            // Maximal conservatism: any item that is not emitted as a
+            // native shape always ends the unit (the interpreter may have
+            // redirected EIP or changed context).
+            if (kind == SHelper) ends = true;
             ctx.items[ctx.n++] = {idx, &en, eip, kind, alu, ends};
             const u32 next = c.dcache_next_[idx];
             if (next == Cpu::kNoDcacheLink) break;
@@ -881,8 +934,11 @@ JitUnit* CpuJit::compile(u32 slot) {
                     e.mov_rr32(R_DX, HR[en.mrm[0].rm]);
                     e.mov_rr32(R_8, HR[en.mrm[0].reg_field]);
                 }
-                if (!is_logic && it.alu != ACmp) {
-                    // result into R_AX, write back, then the helper sets EFLAGS
+                if (it.alu != ACmp) {
+                    // result into R_AX, write back, then the helper sets
+                    // EFLAGS.  Logic ops included: jit_flags_and/or/xor only
+                    // materialize flags and never write the destination, so
+                    // skipping the writeback loses the result entirely.
                     e.mov_rr32(R_AX, R_DX); // a
                     e.alu_rr(it.alu, R_AX, R_8);
                     if (mem_op) {
@@ -1016,10 +1072,12 @@ JitUnit* CpuJit::compile(u32 slot) {
                     emit_ea(ctx, en);
                     e.mov_rr32(R_8, R_AX);
                     emit_store_checked(ctx, it.eip + en.len);
+                    e.mov_r32_imm(R_8, inc ? 1u : 0u);
                     e.mov_r32_imm(R_9, 4u);
                     emit_call(e, reinterpret_cast<void*>(&jit_flags_incdec));
                 } else {
                     e.incdec_r32(HR[g], inc);
+                    e.mov_r32_imm(R_8, inc ? 1u : 0u);
                     e.mov_r32_imm(R_9, 4u);
                     emit_call(e, reinterpret_cast<void*>(&jit_flags_incdec));
                 }
@@ -1077,51 +1135,75 @@ JitUnit* CpuJit::compile(u32 slot) {
             ++k;
             break;
         }
-        default: { // SHelper
+        default: { // SHelper: always ends the unit
+            // jit_exec_entry runs the instruction through the interpreter,
+            // which reads guest state from memory — so the earlier native
+            // items' host-only register results must be flushed BEFORE the
+            // call.  After it, memory is authoritative on both outcomes (the
+            // instruction completed, or faulted and the interpreter
+            // re-executes from the EIP anchor): exit without the register
+            // writeback, which would restore stale host copies over the
+            // helper's results.
+            e.mov_cpu_r32(off().gpr + 0, 12);
+            e.mov_cpu_r32(off().gpr + 4, 13);
+            e.mov_cpu_r32(off().gpr + 8, 14);
+            e.mov_cpu_r32(off().gpr + 12, 3);
+            e.mov_cpu_r32(off().gpr + 20, 5);
+            e.mov_cpu_r32(off().gpr + 24, 6);
+            e.mov_cpu_r32(off().gpr + 28, 7);
             e.mov_rr64(R_CX, R_CPU);
             e.mov_r32_imm(R_DX, it.slot);
             emit_call(e, reinterpret_cast<void*>(&jit_exec_entry));
-            e.test_rr(R_AX, R_AX);
-            ctx.restore_esc.push_back(e.pos() + 2);
-            e.jcc_rel32(4, 0); // je -> register restore (interpreter re-runs it)
-            if (it.ends) ctx.escape_eip(it.eip + en.len);
-            ctx.lf_pending = true; // handler may have left lazy state
+            ctx.plain_esc.push_back(e.pos() + 1);
+            e.jmp_rel32(0);
+            ctx.lf_pending = true;
             ++k;
             break;
         }
         }
+        // Advance EIP past this instruction so the tick gate's escape lands
+        // on the NEXT instruction's address (matching the interpreter's
+        // execute-then-tick_check boundary).  Then fire the tick gate.
+        e.mov_cpu_imm32(off().eip, it.eip + en.len);
+        emit_tick_gate(ctx, it);
     }
 
     // ---- epilogues ----
-    // Two entry points share one register-restore: the main epilogue (mid-
-    // unit escapes: EIP = unit end) and the entry epilogue (unit-entry gates
-    // fired before the first instruction: EIP = unit start).  Without the
-    // separate entry target, the main epilogue's EIP write would skip the
-    // whole unit.
     for (const auto& [pos, target] : ctx.jfix) {
         const i32 rel = i32(ctx.label[target]) - i32(pos + 4);
         std::memcpy(e.data() + pos, &rel, 4);
     }
-    // main epilogue
-    ctx.epilogue_pos = e.pos();
-    for (const u32 p : ctx.esc) {
-        const i32 rel = i32(ctx.epilogue_pos) - i32(p + 4);
-        std::memcpy(e.data() + p, &rel, 4);
-    }
-    e.mov_cpu_imm32(off().eip, ctx.eip_end);
-    // entry epilogue (before any instruction executed)
+    // entry epilogue: gates that fired before the first instruction executed;
+    // unwind to the unit anchor, then join the shared restore.
     ctx.entry_epilogue_pos = e.pos();
     for (const u32 p : ctx.entry_esc) {
         const i32 rel = i32(ctx.entry_epilogue_pos) - i32(p + 4);
         std::memcpy(e.data() + p, &rel, 4);
     }
     e.mov_cpu_imm32(off().eip, ctx.items[0].eip);
-    e.jmp_rel32(i32(ctx.restore_pos) - i32(e.pos() + 4));
-    // shared register restore
+    const u32 entry_jmp_rel_pos = e.pos();
+    e.jmp_rel32(0);
+    // shared register restore: flushes the native items' host state.
+    // Escapes arrive with EIP already correct (mid-unit gates advanced it
+    // past the current instruction; esc escapes wrote an explicit branch
+    // target or hold the faulting instruction's anchor), so there is no
+    // epilogue EIP write: one that lands here would clobber the branch
+    // target of a native jmp/jcc and rewind every escape to the unit start.
     ctx.restore_pos = e.pos();
     for (const u32 p : ctx.restore_esc) {
         const i32 rel = i32(ctx.restore_pos) - i32(p + 4);
         std::memcpy(e.data() + p, &rel, 4);
+    }
+    for (const u32 p : ctx.esc) {
+        const i32 rel = i32(ctx.restore_pos) - i32(p + 4);
+        std::memcpy(e.data() + p, &rel, 4);
+    }
+    {
+        // jmp_rel32: E9 at entry_jmp_rel_pos, rel32 right after it; the
+        // patch must land on the rel32 field, not over the opcode (writing
+        // there corrupted the entry-escape jump into stray bytes).
+        const i32 rel = i32(ctx.restore_pos) - i32(entry_jmp_rel_pos + 5);
+        std::memcpy(e.data() + entry_jmp_rel_pos + 1, &rel, 4);
     }
     e.mov_cpu_r32(off().gpr + 0, 12);
     e.mov_cpu_r32(off().gpr + 4, 13);
@@ -1130,6 +1212,17 @@ JitUnit* CpuJit::compile(u32 slot) {
     e.mov_cpu_r32(off().gpr + 20, 5);
     e.mov_cpu_r32(off().gpr + 24, 6);
     e.mov_cpu_r32(off().gpr + 28, 7);
+    e.add_r64_imm(4, 0x28);
+    e.pop(14); e.pop(13); e.pop(12);
+    e.pop(7); e.pop(6); e.pop(5); e.pop(3);
+    e.pop(R_CPU);
+    e.ret();
+    // plain restore: no GPR writeback (helper exits flush at the call site)
+    ctx.restore_plain_pos = e.pos();
+    for (const u32 p : ctx.plain_esc) {
+        const i32 rel = i32(ctx.restore_plain_pos) - i32(p + 4);
+        std::memcpy(e.data() + p, &rel, 4);
+    }
     e.add_r64_imm(4, 0x28);
     e.pop(14); e.pop(13); e.pop(12);
     e.pop(7); e.pop(6); e.pop(5); e.pop(3);
@@ -1165,15 +1258,23 @@ JitUnit* CpuJit::compile(u32 slot) {
     {
         const u32 code_size = e.pos();
         u32 unwind_off = u32((code_size + 3u) & ~3u); // UNWIND_INFO is 4-aligned
-        // UNWIND_INFO: version 1, no flags, prologue size 19 (0x13), 10 slots
-        // UNWIND_INFO v1, prologue 19 bytes (0x13), 10 code slots:
-        // 9 unwind codes (8 pushes + ALLOC_SMALL) + 1 padding slot.
-        // Slot bytes (reverse execution order, each: offset<<4 | op):
-        //  0x32 ALLOC_SMALL 40 @12, pushes r14/r13/r12/rdi/rsi/rbp/rbx/r15
-        const u8 info[4] = {0x01, 0x13, 0x0a, 0x00};
-        const u8 codes[20] = {
-            0x32, 0xa0, 0x85, 0x66, 0x57, 0x47, 0x37, 0x23, 0x07,
-            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+        // Prologue (19 = 0x13 bytes): push r15@0(2), rbx@2(1), rbp@3(1),
+        // rsi@4(1), rdi@5(1), r12@6(2), r13@8(2), r14@10(2),
+        // sub rsp,0x28 @12(7, imm32 form).  Unwind codes in reverse
+        // execution order; each code is [offset, opinfo<<4 | op].  ALLOC
+        // records the offset after the instruction; pushes their start.
+        const u8 info[4] = {0x01, 0x13, 0x09, 0x00}; // v1, prolog 0x13, 9 codes
+        const u8 codes[20] = { // 9 codes + 2 bytes padding
+            0x13, 0x52, // sub rsp,0x28 (ALLOC_SMALL, 40/8=5) after @0x13
+            0x0a, 0x06, // push r14 @10
+            0x08, 0x05, // push r13 @8
+            0x06, 0x04, // push r12 @6
+            0x05, 0x07, // push rdi @5
+            0x04, 0x06, // push rsi @4
+            0x03, 0x05, // push rbp @3
+            0x02, 0x03, // push rbx @2
+            0x00, 0x0f, // push r15 @0
+            0x00, 0x00};
         std::memcpy(e.data() + unwind_off, info, 4);
         std::memcpy(e.data() + unwind_off + 4, codes, sizeof codes);
         const u32 total = unwind_off + 4 + sizeof codes;
@@ -1191,7 +1292,10 @@ JitUnit* CpuJit::compile(u32 slot) {
             delete u;
             return nullptr;
         }
-        used_ = rt_off + u32(sizeof(RUNTIME_FUNCTION));
+        // Advance the arena cursor.  rt_off is relative to this unit's base
+        // (code_ + used_ at entry), not the arena start: an absolute assign
+        // would place the next unit on top of this one's code.
+        used_ += rt_off + u32(sizeof(RUNTIME_FUNCTION));
     }
 #else
     (void)0;

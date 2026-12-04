@@ -188,6 +188,9 @@ public:
     void reset();
     void step();
     void run_cycles(u64 cycles);
+    // Test hook: when state_.instructions reaches this value, run_block
+    // stops at the exact instruction boundary (default: never stop).
+    void set_ins_stop(u64 n) { ins_stop_ = n; }
 
     void request_nmi() { state_.nmi_pending = true; stop(kStopNmi); }
     void request_smi() { state_.smi_pending = true; stop(kStopSmi); }
@@ -221,7 +224,7 @@ public:
     void set_tick_callback(std::function<void(u64)> cb) { tick_cb_ = std::move(cb); }
     void set_tick_enabled(bool v) { tick_cb_enabled_ = v; }
     void sync_tick_reference(u64 now) { tick_last_ = now; }
-    void tick_check();
+    [[nodiscard]] bool tick_check(); // true when the 512-cycle boundary fired
     void set_control_trace(std::function<void(std::string)> cb) { control_trace_ = std::move(cb); }
     // Called from the exception path before the CPU state is modified, so the
     // callback sees the faulting CS:IP, opcode and error code.
@@ -849,6 +852,11 @@ private:
     // --- JIT ---------------------------------------------------------------
     // The native-code cache over the decode cache (see cpu_jit.hpp/cpp).
     std::unique_ptr<class CpuJit> jit_;
+public:
+    // Test/diagnostic access to the JIT code arena.
+    [[nodiscard]] const class CpuJit* jit() const { return jit_.get(); }
+
+private:
     std::unique_ptr<u16[]> dcache_hot_;
     bool jit_enabled_ = false;
 
@@ -873,6 +881,7 @@ private:
     void refresh_perf_en() { perf_en_ = (msr_[0x186] & (1ull << 22)) != 0; }
     [[nodiscard]] bool can_block() const;
     void run_block();
+    u64 ins_stop_ = ~0ull; // instruction-count stop for tests (see set_ins_stop)
     void refresh_fast_mem();
     // Fast RAM access for the interpreter: plain RAM goes straight to the
     // array (with the inline decode invalidation); anything else (MMIO, ROM,

@@ -26,7 +26,30 @@ struct CmosImageSession {
 };
 } // namespace
 
+#ifdef _WIN32
+#include <windows.h>
+static LONG WINAPI jit_unhandled_filter(EXCEPTION_POINTERS* ep) {
+    char buf[256];
+    int n = std::snprintf(buf, sizeof buf,
+        "UNHANDLED code=%08lx rip=%llx rsp=%llx access=%lld target=%llx
+",
+        ep->ExceptionRecord->ExceptionCode,
+        (unsigned long long)ep->ContextRecord->Rip,
+        (unsigned long long)ep->ContextRecord->Rsp,
+        (long long)(ep->ExceptionRecord->NumberParameters >= 1
+            ? ep->ExceptionRecord->ExceptionInformation[0] : -1),
+        (unsigned long long)(ep->ExceptionRecord->NumberParameters >= 2
+            ? ep->ExceptionRecord->ExceptionInformation[1] : 0));
+    DWORD w = 0;
+    WriteFile(GetStdHandle(STD_ERROR_HANDLE), buf, (DWORD)n, &w, nullptr);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+#endif
+
 int main(int argc, char** argv) {
+#ifdef _WIN32
+    SetUnhandledExceptionFilter(jit_unhandled_filter);
+#endif
     try {
         CommandLine cli = parse_command_line(argc, argv);
         log_set_level(cli.config.trace ? LogLevel::debug : LogLevel::info);
