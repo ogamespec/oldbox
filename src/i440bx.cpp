@@ -1177,35 +1177,66 @@ void PamWindow::write32(u32 offset, u32 value) {
 // ===========================================================================
 // SmramWindow: compatible SMRAM at A0000h-BFFFFh
 // ===========================================================================
+// Word and doubleword accesses keep their width all the way to the VGA side:
+// the S3 runs one engine cycle per command-register write, so a word write
+// that arrives as two bytes executes half-loaded commands (the Windows 9x
+// MMIO overlay at A0000h + register offset drew nothing that way), and its
+// indexed read register advances on every byte read.  Only an access that
+// would run past the end of the window falls back to the byte path.
+
+bool SmramWindow::dram_visible() const {
+    return nb_.smram_visible(smm_ ? smm_() : nb_.smm_active(), bus_.code_fetch());
+}
 
 u8 SmramWindow::read8(u32 offset) {
-    const u32 addr = kBase + offset;
-    if (nb_.smram_visible(smm_ ? smm_() : nb_.smm_active(), bus_.code_fetch())) return bus_.ram_data()[addr];
+    if (dram_visible()) return bus_.ram_data()[kBase + offset];
     return vga_->read8(offset);
 }
 
 void SmramWindow::write8(u32 offset, u8 value) {
-    const u32 addr = kBase + offset;
-    if (nb_.smram_visible(smm_ ? smm_() : nb_.smm_active(), bus_.code_fetch())) {
-        bus_.ram_data()[addr] = value;
+    if (dram_visible()) {
+        bus_.ram_data()[kBase + offset] = value;
         return;
     }
     vga_->write8(offset, value);
 }
 
 u16 SmramWindow::read16(u32 offset) {
-    return u16(read8(offset)) | (u16(read8(offset + 1)) << 8);
+    if (offset + 2 > kSize) return u16(read8(offset)) | (u16(read8(offset + 1)) << 8);
+    if (dram_visible()) return le16(bus_.ram_data() + kBase + offset);
+    return vga_->read16(offset);
 }
+
 void SmramWindow::write16(u32 offset, u16 value) {
-    write8(offset, u8(value));
-    write8(offset + 1, u8(value >> 8));
+    if (offset + 2 > kSize) {
+        write8(offset, u8(value));
+        write8(offset + 1, u8(value >> 8));
+        return;
+    }
+    if (dram_visible()) {
+        put_le16(bus_.ram_data() + kBase + offset, value);
+        return;
+    }
+    vga_->write16(offset, value);
 }
+
 u32 SmramWindow::read32(u32 offset) {
-    return u32(read16(offset)) | (u32(read16(offset + 2)) << 16);
+    if (offset + 4 > kSize) return u32(read16(offset)) | (u32(read16(offset + 2)) << 16);
+    if (dram_visible()) return le32(bus_.ram_data() + kBase + offset);
+    return vga_->read32(offset);
 }
+
 void SmramWindow::write32(u32 offset, u32 value) {
-    write16(offset, u16(value));
-    write16(offset + 2, u16(value >> 16));
+    if (offset + 4 > kSize) {
+        write16(offset, u16(value));
+        write16(offset + 2, u16(value >> 16));
+        return;
+    }
+    if (dram_visible()) {
+        put_le32(bus_.ram_data() + kBase + offset, value);
+        return;
+    }
+    vga_->write32(offset, value);
 }
 
 // ===========================================================================

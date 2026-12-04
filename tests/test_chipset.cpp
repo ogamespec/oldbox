@@ -2484,6 +2484,45 @@ TEST(piix4_apm_control_status_and_smi) {
     CHECK_EQ(smis, 2);
 }
 
+TEST(piix4_smi_logic_is_armed_after_reset) {
+    // Datasheet 11.5.1 / Figure 31: the SMI logic leaves reset Armed even
+    // though GLBCTL reads its 00h default.  An enabled event disarms it and
+    // asserts SMI#, EOS "is cleared automatically upon generation of an SMI#",
+    // and only a software EOS=1 arms it again.  The Award POST relies on the
+    // first part: it installs its SMI handler by writing APMC (port B2h)
+    // before it ever sets EOS, and that first SMI must fire.
+    Bus bus(1 * megabyte);
+    Piix4 piix(bus, 32, 1);
+    SmbusPci sp(bus, piix.smbus(), &piix);
+    sp.config_write8(0x41, 0xe8);
+    sp.config_write8(0x80, 0x01); // PMIOSE
+    sp.config_write8(0x5b, 0x02); // APMC_EN
+    int smis = 0;
+    piix.set_smi_callback([&] { ++smis; });
+    CHECK_EQ(bus.io_read8(0xe82a), 0x00u); // GLBCTL reset value: EOS reads 0
+    bus.io_write8(0xe828, 0x01);            // SMI_EN only, as the POST writes it
+    bus.io_write8(0xb2, 0xff);
+    CHECK_EQ(smis, 1);                      // first SMI without any EOS write
+    CHECK(piix.smi_asserted());
+
+    // Unarmed: a new event only records its status, no further SMI.
+    bus.io_write8(0xe818, 0x20);            // clear APM_STS releases SMI#
+    CHECK(!piix.smi_asserted());
+    bus.io_write8(0xb2, 0x00);
+    CHECK_EQ(bus.io_read8(0xe818) & 0x20, 0x20u);
+    CHECK_EQ(smis, 1);
+
+    // EOS arms the logic and reads back 1 while nothing is pending; the next
+    // event generates the SMI and clears the bit again.
+    bus.io_write8(0xe818, 0x20);
+    bus.io_write8(0xe82a, 0x01);
+    CHECK_EQ(smis, 1);
+    CHECK_EQ(bus.io_read8(0xe82a), 0x01u);
+    bus.io_write8(0xb2, 0x00);
+    CHECK_EQ(smis, 2);
+    CHECK_EQ(bus.io_read8(0xe82a), 0x00u);
+}
+
 TEST(piix4_pm_status_control_and_suspend_resume) {
     Bus bus(1 * megabyte);
     Piix4 piix(bus, 4, 1);

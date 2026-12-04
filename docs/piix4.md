@@ -113,6 +113,13 @@ I/O-блок 64 байта по PMBA:
   generic I/O/CardBus.  Device 3 может работать software SMI timer.
 - SMI: EOS/SMI_EN, события APM/device idle/trap/BIOS/EXTSMI/GSTBY/P4MA/
   Legacy USB/SMBus; SCI — внутренний IRQ9 (`sci_` callback + PIC IRQ9).
+  Логика генерации SMI (datasheet 11.5.1, Figure 31) выходит из сброса в
+  состоянии Armed, хотя GLBCTL читает свои 00h: любое разрешённое событие
+  её разряжает (SMI# активен, бит EOS сбрасывается сам), запись EOS=1
+  взводит снова — и сразу генерирует отложенный SMI, если статус ещё не
+  очищен.  Award POST ставит APMC_EN/SMI_EN и пишет порт B2h до всякой
+  записи EOS; требование «сначала EOS» теряло первый SMI и обработчик
+  никогда не переносился из `30000h` в compatible SMRAM.
 - Alternate access (GENCFG bit 5): DMA/PIT/PIC/NMI shadow read-back.
 
 ## SMBus (7.3, 11.5.4)
@@ -167,7 +174,8 @@ echo-устройство.
   `piix4_cf9_is_reachable_next_to_pci_config_block`.
 - `piix4_nmi_status_control_and_nmi_enable`,
   `piix4_pirq_routing_and_isa_input_masking`,
-  `piix4_apm_control_status_and_smi`.
+  `piix4_apm_control_status_and_smi`,
+  `piix4_smi_logic_is_armed_after_reset`.
 - `piix4_pm_base_on_function3_and_window`,
   `piix4_pm_timer_ticks_at_3579545_hz`,
   `piix4_pm_status_control_and_suspend_resume`,

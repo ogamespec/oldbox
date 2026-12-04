@@ -153,9 +153,17 @@ CommandLine parse_command_line(int argc, char** argv) {
         else if (a == "--trace-file") c.trace_file = need(a);
         else if (a == "--exc-trace") c.exc_trace = true;
         else if (a == "--break") {
-            const std::string spec = need(a);
-            const std::size_t colon = spec.find(':');
+            std::string spec = need(a);
             DebugBreakpoint bp;
+            // CS:IP@SECONDS arms the breakpoint only after SECONDS emulated
+            // seconds, so a reset vector that also runs at power-on can be
+            // caught at a later pass.
+            const std::size_t at = spec.find('@');
+            if (at != std::string::npos) {
+                bp.after = std::stod(spec.substr(at + 1));
+                spec = spec.substr(0, at);
+            }
+            const std::size_t colon = spec.find(':');
             bp.cs = parse_hex(spec.substr(0, colon), "breakpoint CS");
             if (colon != std::string::npos) {
                 bp.ip = parse_hex(spec.substr(colon + 1), "breakpoint IP");
@@ -283,7 +291,8 @@ void print_usage(const char* argv0) {
         "  --load-state FILE      restore a core save state before running\n"
         "  --save-state FILE      write a core save state on exit\n"
         "  --max-instructions N   stop after N CPU instructions\n"
-        "  --instr-log FILE       log every executed instruction to FILE\n"
+        "  --instr-log FILE       log every executed instruction (full registers)\n"
+        "                         from --trace-start; --trace-limit stops the machine\n"
         "  --dump-opl-regs FILE    log OPL register writes (sample, reg, value)\n"
         "  --trace-cs HEX         keep an instruction trace of one CS selector\n"
         "  --trace-file FILE      write the --trace-cs trace to FILE on exit\n"
@@ -295,9 +304,10 @@ void print_usage(const char* argv0) {
         "  --trace-access FILE    write the trace to FILE (default stderr)\n"
         "  --trace-direction DIR  reads|writes|both (default both)\n"
         "  --trace-limit N        stop after N access-trace records (0 = unlimited)\n"
-        "  --trace-start N        start access tracing after N emulated seconds\n"
+        "  --trace-start N        start access/instr-log/exception tracing after N emulated seconds\n"
         "  --exc-trace            log exceptions with CS:IP, opcode and segments\n"
-        "  --break CS[:IP]        stop and dump state at CS:IP (or first entry into CS)\n"
+        "  --break CS[:IP][@T]    stop and dump state at CS:IP (or first entry into CS);\n"
+        "                         @T arms it after T emulated seconds\n"
         "  --watch-phys LO:HI      log writes to a physical range with CS:IP\n"
         "  --watch-start N         start --watch-phys logging after N emulated seconds\n"
         "  --watch-cs SEL          only log writes made by this CS selector\n"

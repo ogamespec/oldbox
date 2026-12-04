@@ -267,6 +267,8 @@ public:
     void write32(u32 offset, u32 value) override;
 private:
     static constexpr u32 kBase = 0xa0000;
+    static constexpr u32 kSize = 0x20000;
+    [[nodiscard]] bool dram_visible() const;
     I440BX& nb_;
     Bus& bus_;
     MemoryDevice* vga_;

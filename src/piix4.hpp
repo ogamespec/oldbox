@@ -313,7 +313,10 @@ private:
     u8 suspend_type_ = 0;
     bool smi_asserted_ = false;
     bool sci_asserted_ = false;
-    bool eos_ = false; // GLBCTL bit 16
+    // SMI generation state machine (datasheet 11.5.1, Figure 31): the logic
+    // comes out of reset Armed, any enabled SMI event disarms it (SMI# low,
+    // GLBCTL.EOS clears itself) and a software EOS=1 write arms it again.
+    bool smi_armed_ = true;
     bool sus_stat1_ = true, sus_stat2_ = true;
     bool susa_ = true, susb_ = true, susc_ = true;
     bool lid_in_ = false, ri_in_ = false, pwrbtn_in_ = false, thrm_in_ = false;

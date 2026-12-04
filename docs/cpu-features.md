@@ -53,7 +53,7 @@
 | IDT interrupt/trap/task gates, DPL, #NP/#GP/#TS/#SS | реализовано |
 | TSS esp0/ss0, I/O permission bitmap | реализовано; bitmap только в 32-битном TSS, offset по 66h; selector slots с шагом 4 |
 | SYSENTER/SYSEXIT | фиксированные flat caches без GDT, проверки режима/привилегий и IF |
-| SMM: state save map, SMBASE, RSM, auto HALT restart, NMI latch | реализовано, I/O restart field не используется |
+| SMM: state save map, SMBASE, RSM, auto HALT restart, NMI latch | реализовано: область `SMBASE+FE00h..FFFFh` с CS-относительными отсчётами Table 9-1, окружение входа Table 9-2, перенос SMBASE обработчиком через RSM; I/O restart field не используется |
 | Machine Check: MCG_CAP/STATUS, 5 банков MCi_CTL/STATUS/ADDR/MISC, #MC | реализовано |
 | Debug: DR0-7, DR4/5 alias/DE, GD, data/instruction breakpoints, TF, RF, BT | реализовано; exact/IO breakpoints не моделируются |
 | Performance monitoring: EVNTSEL0/1, PerfCtr0/1, INST_RETIRED/DECODED, HW_INT_RX | базово; overflow/PMI и остальные события не считаются |

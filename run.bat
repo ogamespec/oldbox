@@ -177,10 +177,18 @@ goto :eof
 echo.
 echo   BIOS boots C: = %WIN95HDD% directly, no floppy attached.
 echo   Press F1 past the "Floppy disk(s) fail" message if it appears.
-echo   Do NOT boot the MS-DOS 7 floppy and run `win` from it: the floppy
-echo   DOS overwrites the BIOS SMI handler at 0x38000, and the first APM
-echo   SMI from the GUI then enters SMM into garbage and hangs the boot
-echo   at the splash screen.
+echo   Windows 95 comes up in Normal mode.
+echo.
+echo   To finish a session, shut Windows down first (Start, Shut Down...,
+echo   "Shut down the computer?", Yes) and close the window after the screen
+echo   goes dark.  If the window is closed while Windows is running, the
+echo   next start reports that Windows was not shut down properly: press any
+echo   key, in ScanDisk choose Delete (L) for lost clusters and then
+echo   No Undo (S); Windows starts in Normal mode.  After such a repair the
+echo   message shows once more (ScanDisk finds nothing that time).
+echo.
+echo   (The same install also boots from the MS-DOS 7 floppy of item 11:
+echo    c: then win at the A:^> prompt.)
 echo.
 if not exist "%WIN95HDD%" (
     echo [ERROR] %WIN95HDD% not found. Build it with:

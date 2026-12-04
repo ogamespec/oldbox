@@ -321,19 +321,95 @@ TEST(system_smm_rsm_can_relocate_smbase) {
     CpuHarness h;
     h.enter_flat_protected();
     h.state().smbase = 0x30000;
-    // SMI handler: write SMBASE field = 0x00040000, then RSM.
-    h.bus.write8(0x38000, 0xb8); h.bus.write16(0x38001, 0x3000); // mov ax,3000h
-    h.bus.write8(0x38003, 0x8e); h.bus.write8(0x38004, 0xd8);     // mov ds,ax
-    h.bus.write8(0x38005, 0xb8); h.bus.write16(0x38006, 0x0000);
-    h.bus.write8(0x38008, 0xa3); h.bus.write16(0x38009, 0x7ef8);
-    h.bus.write8(0x3800b, 0xb8); h.bus.write16(0x3800c, 0x0004);
-    h.bus.write8(0x3800e, 0xa3); h.bus.write16(0x3800f, 0x7efa);
-    h.bus.write8(0x38011, 0x0f); h.bus.write8(0x38012, 0xaa);
+    // The Award POST leaves a stub at the default SMBASE+8000 whose only job is
+    // to move SMRAM out of conventional memory: "mov eax,0A0000h; mov di,0FEF8h;
+    // mov cs:[di],eax; rsm".  The SMBASE field lives in the state save area,
+    // the top 512 bytes of the 64 KiB SMRAM ([SMBASE+FE00H]..[SMBASE+FFFFH]),
+    // addressed CS-relative with CS base = SMBASE.
+    const u8 stub[] = {0x66, 0xb8, 0x00, 0x00, 0x0a, 0x00, // mov eax,000a0000h
+                       0xbf, 0xf8, 0xfe,                   // mov di,0fef8h
+                       0x2e, 0x66, 0x89, 0x05,             // mov cs:[di],eax
+                       0x0f, 0xaa};                        // rsm
+    for (unsigned i = 0; i < sizeof(stub); ++i) h.bus.write8(0x38000 + i, stub[i]);
+    // The relocated handler at 0A0000h+8000h: store a marker behind CS, RSM.
+    const u8 handler[] = {0x2e, 0x66, 0xc7, 0x06, 0x00, 0x40,
+                          0x78, 0x56, 0x34, 0x12, 0x0f, 0xaa};
+    for (unsigned i = 0; i < sizeof(handler); ++i) h.bus.write8(0xa8000 + i, handler[i]);
     h.emit(0xf4); h.state().eip = 0x1000; h.code = 0x1000;
     h.cpu.enter_smm();
     h.run(8);
-    CHECK_EQ(h.cpu.state().smbase, 0x00040000u);
+    CHECK_EQ(h.cpu.state().smbase, 0x000a0000u);
     CHECK(!h.cpu.in_smm());
+    // The next SMI interrupts the HALT and enters the relocated handler.
+    h.cpu.request_smi();
+    h.cpu.step();
+    CHECK(h.cpu.in_smm());
+    CHECK_EQ(h.state().seg[1].selector, 0xa000u);
+    h.run(10);
+    CHECK(!h.cpu.in_smm());
+    CHECK(h.cpu.halted()); // auto HALT restart
+    CHECK_EQ(h.bus.read32(0xa4000u), 0x12345678u);
+    CHECK_EQ(h.cpu.state().smbase, 0x000a0000u);
+}
+
+TEST(system_smm_state_save_area_and_entry_environment) {
+    CpuHarness h;
+    h.enter_flat_protected();
+    auto& s = h.state();
+    s.smbase = 0x30000;
+    // Pentium Pro Family Developer's Manual, Vol. 3, sections 9.4 and 9.5: the
+    // state goes to [SMBASE+FE00H]..[SMBASE+FFFFH]; on entry PE, EM, TS and PG
+    // are cleared, CS is SMBASE>>4:SMBASE with a 4 GiB limit, the data
+    // segments are zero-based 4 GiB, EFLAGS = 2 and DR7 = 400H.
+    s.cr0 = 0x60000001u | 0x4u | 0x8u | 0x10u;
+    s.cr3 = 0x123000;
+    s.eflags = 0x246;
+    s.eip = 0x2000; h.code = 0x2000;
+    s.seg[3].selector = 0x10; s.seg[3].base = 0x90000; s.seg[3].limit = 0x1234;
+    s.seg[2].base = 0x50000;
+    s.dr[6] = 0x1234; s.dr[7] = 0x5555;
+    h.bus.write8(0x38000, 0xeb); h.bus.write8(0x38001, 0xfe); // jmp $
+    h.cpu.enter_smm();
+    CHECK(h.cpu.in_smm());
+    CHECK_EQ(s.cr0, 0x60000010u);
+    CHECK_EQ(int(s.mode), int(CpuMode::real));
+    CHECK_EQ(s.seg[1].selector, 0x3000u);
+    CHECK_EQ(s.seg[1].base, 0x30000u);
+    CHECK_EQ(s.seg[1].limit, 0xffffffffu);
+    for (unsigned i = 0; i < 6; ++i) {
+        if (i == 1) continue;
+        CHECK_EQ(s.seg[i].selector, 0u);
+        CHECK_EQ(s.seg[i].base, 0u);
+        CHECK_EQ(s.seg[i].limit, 0xffffffffu);
+    }
+    CHECK_EQ(s.eip, 0x8000u);
+    CHECK_EQ(s.eflags, 2u);
+    CHECK_EQ(s.dr[7], 0x400u);
+    // Save map: Table 9-1 offsets count from SMBASE+8000H.
+    CHECK_EQ(h.bus.read32(0x30000u + 0xfffcu), 0x6000001du); // CR0
+    CHECK_EQ(h.bus.read32(0x30000u + 0xfff0u), 0x2000u);     // EIP
+    CHECK_EQ(h.bus.read32(0x30000u + 0xfff4u), 0x246u);      // EFLAGS
+    CHECK_EQ(h.bus.read32(0x30000u + 0xfff8u), 0x123000u);    // CR3
+    CHECK_EQ(h.bus.read32(0x30000u + 0xffccu), 0x1234u);     // DR6
+    CHECK_EQ(h.bus.read32(0x30000u + 0xffc8u), 0x5555u);     // DR7
+    CHECK_EQ(h.bus.read32(0x30000u + 0xffacu), 0x08u);       // CS selector
+    CHECK_EQ(h.bus.read32(0x30000u + 0xffb4u), 0x10u);       // DS selector
+    CHECK_EQ(h.bus.read32(0x30000u + 0xfefcu), 0x00020001u); // revision identifier
+    CHECK_EQ(h.bus.read32(0x30000u + 0xfef8u), 0x30000u);    // SMBASE
+    CHECK_EQ(h.bus.read16(0x30000u + 0xff02u), 0u);          // auto HALT restart
+    CHECK_EQ(h.bus.read16(0x30000u + 0xff00u), 0u);          // I/O instruction restart
+    CHECK_EQ(h.bus.read32(0x30000u + 0x7ffcu), 0u);          // nothing below FE00H
+    // RSM restores the saved context, including DR6/DR7 and segment caches.
+    h.bus.write8(0x38000, 0x0f); h.bus.write8(0x38001, 0xaa);
+    h.cpu.step();
+    CHECK(!h.cpu.in_smm());
+    CHECK_EQ(s.cr0, 0x6000001du);
+    CHECK_EQ(s.eflags, 0x246u);
+    CHECK_EQ(s.eip, 0x2000u);
+    CHECK_EQ(s.dr[6], 0x1234u); CHECK_EQ(s.dr[7], 0x5555u);
+    CHECK_EQ(s.seg[3].selector, 0x10u); CHECK_EQ(s.seg[3].base, 0x90000u); CHECK_EQ(s.seg[3].limit, 0x1234u);
+    CHECK_EQ(s.seg[1].selector, 0x08u);
+    CHECK_EQ(int(s.mode), int(CpuMode::protected_mode));
 }
 
 TEST(system_lar_lsl_descriptor_access_rights) {
@@ -977,8 +1053,8 @@ TEST(system_smm_saves_ldt_base_and_auto_halt) {
     h.cpu.request_smi();
     h.cpu.step(); // SMI entry while halted
     CHECK(h.cpu.in_smm());
-    CHECK_EQ(h.bus.read32(0x30000 + 0x7fc0), 0x800u); // LDT base
-    CHECK_EQ(h.bus.read16(0x30000 + 0x7f02), 1u);     // auto HALT restart
+    CHECK_EQ(h.bus.read32(0x30000 + 0xffc0), 0x800u); // LDT base (SMBASE+FE00H save area)
+    CHECK_EQ(h.bus.read16(0x30000 + 0xff02), 1u);     // auto HALT restart
     h.run(2); // RSM
     CHECK(!h.cpu.in_smm());
     CHECK(h.cpu.halted()); // resumes in the HALT state

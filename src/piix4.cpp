@@ -252,7 +252,14 @@ void Piix4::reset() {
     ide_drv_[0] = ide_drv_[1] = 0;
     power_state_ = PowerState::on;
     suspend_type_ = 0;
-    smi_asserted_ = sci_asserted_ = eos_ = false;
+    smi_asserted_ = sci_asserted_ = false;
+    // GLBCTL keeps its 00h reset value, but the SMI logic itself leaves reset
+    // Armed (datasheet 11.5.1, Figure 31).  The Award POST installs its SMI
+    // handler by writing APMC (port B2h) before it ever sets EOS; with the
+    // logic Unarmed until a software EOS write, that first SMI is lost, the
+    // handler is never relocated out of conventional memory and Windows 95
+    // dies at DEVICEINIT = VPOWERD.
+    smi_armed_ = true;
     sus_stat1_ = sus_stat2_ = susa_ = susb_ = susc_ = true;
     lid_in_ = ri_in_ = pwrbtn_in_ = thrm_in_ = extsmi_in_ = smbalert_in_ = false;
     lid_assert_ns_ = pwrbtn_assert_ns_ = thrm_assert_ns_ = 0;
@@ -776,9 +783,13 @@ void Piix4::refresh_smi() {
         return;
     }
     if ((glb_ctl_ & kGlbCtlSmiEn) == 0) return;
-    if (!eos_) return;
+    if (!smi_armed_) return;
     if (smi_asserted_) return;
-    eos_ = false;
+    // The event disarms the logic and EOS clears itself (GLBCTL bit 16 is
+    // "cleared automatically upon generation of an SMI#"); SMI# stays low
+    // until the handler ends with EOS.
+    smi_armed_ = false;
+    glb_ctl_ &= ~kGlbCtlEos;
     smi_asserted_ = true;
     if (smi_) smi_();
 }
@@ -1325,7 +1336,7 @@ void Piix4::pm_write(u16 port, u8 value) {
         glb_ctl_ = (glb_ctl_ & 0xff00ffffu) | (u32(value) << 16);
         if (value & 0x01) {
             // Writing EOS=1 releases SMI#; a still-pending event re-asserts it.
-            eos_ = true;
+            smi_armed_ = true;
             smi_asserted_ = false;
             refresh_smi();
         }

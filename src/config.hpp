@@ -47,6 +47,7 @@ struct DebugBreakpoint {
     u32 cs = 0;
     u32 ip = 0;
     bool has_ip = false;
+    double after = 0;   // armed once this many emulated seconds have elapsed
 };
 
 struct SystemConfig {

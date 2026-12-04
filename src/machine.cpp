@@ -136,6 +136,10 @@ if (cfg_.watch_phys) {
     if (cfg_.exc_trace) {
         cpu_.set_exception_hook([this](int vector, u32 error, u32 cs, u32 ip, u16 op) {
             static int shown = 0;
+            // --trace-start gates the exceptions as it gates the other
+            // traces: a busy guest raises hundreds of them per second, and the
+            // 512-record budget would be spent long before the moment of interest.
+            if (emulated_seconds() < cfg_.access_trace.start) return;
             if (shown >= 512) return;
             ++shown;
             const CpuState& s = cpu_.state();
@@ -240,10 +244,33 @@ void Machine::install_cpu_trace_hook() {
                 s.gpr[0] & 0xffff, s.gpr[3] & 0xffff, s.gpr[1] & 0xffff, s.gpr[2] & 0xffff,
                 s.gpr[4] & 0xffff, s.gpr[5] & 0xffff, s.gpr[6] & 0xffff, s.gpr[7] & 0xffff,
                 s.eflags & 0xffff, s.seg[3].selector, s.seg[0].selector));
-            while (trace_history_.size() > 200000) trace_history_.pop_front();
+            while (trace_history_.size() > 8192) trace_history_.pop_front();
+        }
+        if (!cfg_.instr_log_path.empty()) {
+            // --instr-log: full-width register log of every instruction from
+            // --trace-start on; --trace-limit bounds it and stops the machine
+            // so that --save-state/--dump-phys capture that exact instant.
+            if (emulated_seconds() >= cfg_.access_trace.start) {
+                const u32 limit = cfg_.access_trace.limit;
+                if (limit && instr_history_.size() >= limit) {
+                    std::fprintf(stderr, "oldbox: --instr-log reached --trace-limit %u at %.6f s\n",
+                                 limit, emulated_seconds());
+                    running_ = false;
+                    return;
+                }
+                instr_history_.push_back(std::format(
+                    "t={:.6f} {:04x}:{:08x} op={:04x} eax={:08x} ecx={:08x} edx={:08x} ebx={:08x} "
+                    "esp={:08x} ebp={:08x} esi={:08x} edi={:08x} fl={:08x} ds={:04x} es={:04x} "
+                    "fs={:04x} gs={:04x} ss={:04x}",
+                    emulated_seconds(), cs_sel, s.eip, op,
+                    s.gpr[0], s.gpr[1], s.gpr[2], s.gpr[3], s.gpr[4], s.gpr[5], s.gpr[6], s.gpr[7],
+                    s.eflags, s.seg[3].selector, s.seg[0].selector, s.seg[4].selector,
+                    s.seg[5].selector, s.seg[2].selector));
+            }
         }
         for (const auto& bp : cfg_.breakpoints) {
-            if (bp.cs == cs_sel && (!bp.has_ip || bp.ip == (s.eip & 0xffffu))) {
+            if (bp.cs == cs_sel && (!bp.has_ip || bp.ip == (s.eip & 0xffffu)) &&
+                emulated_seconds() >= bp.after) {
                 debug_report(bp.has_ip ? "breakpoint CS:IP" : "first entry into CS", s);
                 running_ = false;
                 return;
@@ -780,6 +807,7 @@ std::string Machine::status_text() const {
     o << std::format("BIOS    {} bytes {}\n", bios_.size(), vga_bios_.empty() ? "(no VGA ROM)" : "(S3 Trio64 ROM loaded)");
     o << std::format("Video   S3 Trio64 {} MiB, {}\n", cfg_.video.s3_memory_mb,
                      voodoo_ ? std::format("Voodoo {} MiB", cfg_.video.voodoo_memory_mb) : "no Voodoo");
+    o << "Mode    " << s3_.status() << "\n";
     o << std::format("Audio   {}\n", audio_ ? audio_->status() : "disabled");
     o << std::format("Storage {}\n", ata_.status());
     o << std::format("Floppy  {}\n", floppy_.status());

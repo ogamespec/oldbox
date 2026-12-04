@@ -322,7 +322,7 @@ private:
         w.array(p.burst_ns_); w.array(p.burst_running_);
         w.pod(p.clock_control_); w.pod(p.clock_level_); w.array(p.ide_drv_);
         w.pod(p.power_state_); w.pod(p.suspend_type_);
-        w.pod(p.smi_asserted_); w.pod(p.sci_asserted_); w.pod(p.eos_);
+        w.pod(p.smi_asserted_); w.pod(p.sci_asserted_); w.pod(p.smi_armed_);
         w.pod(p.sus_stat1_); w.pod(p.sus_stat2_);
         w.pod(p.susa_); w.pod(p.susb_); w.pod(p.susc_);
         w.pod(p.lid_in_); w.pod(p.ri_in_); w.pod(p.pwrbtn_in_); w.pod(p.thrm_in_);
@@ -361,7 +361,7 @@ private:
         r.array(p.burst_ns_); r.array(p.burst_running_);
         r.pod(p.clock_control_); r.pod(p.clock_level_); r.array(p.ide_drv_);
         r.pod(p.power_state_); r.pod(p.suspend_type_);
-        r.pod(p.smi_asserted_); r.pod(p.sci_asserted_); r.pod(p.eos_);
+        r.pod(p.smi_asserted_); r.pod(p.sci_asserted_); r.pod(p.smi_armed_);
         r.pod(p.sus_stat1_); r.pod(p.sus_stat2_);
         r.pod(p.susa_); r.pod(p.susb_); r.pod(p.susc_);
         r.pod(p.lid_in_); r.pod(p.ri_in_); r.pod(p.pwrbtn_in_); r.pod(p.thrm_in_);

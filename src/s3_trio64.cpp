@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <format>
 #include <limits>
 
 namespace oldbox {
@@ -1185,6 +1186,22 @@ double S3Trio64::refresh_hz() const {
     const double hz = dclk_hz_ / dots;
     if (!(hz >= 10.0 && hz <= 240.0)) return 60.0;
     return hz;
+}
+
+std::string S3Trio64::status() const {
+    update_timing();
+    const ModeInfo& m = mode_;
+    std::string cmds;
+    for (unsigned t = 0; t < engine_cmd_count_.size(); ++t) {
+        if (engine_cmd_count_[t]) cmds += std::format(" {}:{}", t, engine_cmd_count_[t]);
+    }
+    return std::format(
+        "{}x{} {}bpp{} start={:#x} pitch={} CR40={:02x} CR58={:02x} CR53={:02x} "
+        "LAW {:#x}{} MMIO {:#x}{} engine cmds:{} dropped={} last={:04x}",
+        m.width, m.height, m.bpp, m.text ? " text" : "", m.start, m.pitch,
+        crtc_[0x40], crtc_[0x58], crtc_[0x53], bar(0), linear_enabled_ ? " on" : " off",
+        bar(1), mmio_enabled_ ? " on" : " off", cmds.empty() ? " none" : cmds,
+        engine_cmd_dropped_, engine_last_cmd_);
 }
 
 bool S3Trio64::raster_display_active() const {
@@ -2840,7 +2857,13 @@ void S3Trio64::engine_feed_pixels(std::span<const u8> data) {
 void S3Trio64::engine_execute(u16 cmd) {
     PerfScope scope(PerfNode::S3);
     update_timing();
-    if (!enhanced_registers_enabled()) return; // CR40.0 gates the engine (18-1)
+    const unsigned type = ((cmd >> 13) & 0x7u) | (((cmd >> 11) & 1u) << 3);
+    ++engine_cmd_count_[type & 15u];
+    engine_last_cmd_ = cmd;
+    if (!enhanced_registers_enabled()) { // CR40.0 gates the engine (18-1)
+        ++engine_cmd_dropped_;
+        return;
+    }
     if (eng_.pending) {
         // A new command aborts an unfinished CPU-data transfer.
         eng_.pending = false;
@@ -2850,7 +2873,6 @@ void S3Trio64::engine_execute(u16 cmd) {
         eng_.bit_cnt = 0;
         eng_.bit_buf = 0;
     }
-    const unsigned type = ((cmd >> 13) & 0x7u) | (((cmd >> 11) & 1u) << 3);
     switch (type) {
     case 0:
         // NOP: used to program short-stroke parameters without a pixel write.
