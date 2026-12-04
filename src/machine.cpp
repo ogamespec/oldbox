@@ -240,7 +240,7 @@ void Machine::install_cpu_trace_hook() {
                 s.gpr[0] & 0xffff, s.gpr[3] & 0xffff, s.gpr[1] & 0xffff, s.gpr[2] & 0xffff,
                 s.gpr[4] & 0xffff, s.gpr[5] & 0xffff, s.gpr[6] & 0xffff, s.gpr[7] & 0xffff,
                 s.eflags & 0xffff, s.seg[3].selector, s.seg[0].selector));
-            while (trace_history_.size() > 8192) trace_history_.pop_front();
+            while (trace_history_.size() > 200000) trace_history_.pop_front();
         }
         for (const auto& bp : cfg_.breakpoints) {
             if (bp.cs == cs_sel && (!bp.has_ip || bp.ip == (s.eip & 0xffffu))) {
