@@ -32,8 +32,7 @@ struct CmosImageSession {
 static LONG WINAPI jit_unhandled_filter(EXCEPTION_POINTERS* ep) {
     char buf[256];
     int n = std::snprintf(buf, sizeof buf,
-        "UNHANDLED code=%08lx rip=%llx rsp=%llx access=%lld target=%llx
-",
+        "UNHANDLED code=%08lx rip=%llx rsp=%llx access=%lld target=%llx\n",
         ep->ExceptionRecord->ExceptionCode,
         (unsigned long long)ep->ContextRecord->Rip,
         (unsigned long long)ep->ContextRecord->Rsp,

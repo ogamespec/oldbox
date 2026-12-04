@@ -866,6 +866,8 @@ void CommandConsole::dcache_command(const std::vector<std::string>& args) {
     if (total)
         emit("a hit executes from the cached decode (no instruction fetch, no ModRM re-parse); "
              "a miss decodes and records the instruction");
+}
+
 void CommandConsole::trace_command(const std::vector<std::string>& args) {
     AccessTraceConfig cfg = machine_.access_trace().config();
     auto apply = [&] { machine_.set_access_trace_config(cfg); };
