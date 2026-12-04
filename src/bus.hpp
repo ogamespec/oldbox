@@ -36,6 +36,22 @@ struct MemoryRegion {
     const char* name = "";
 };
 
+// One completed bus cycle, as seen by the CPU or a bus master.  The trace
+// observer is deliberately below the device models: an access that the bus
+// splits between two devices is reported as the individual byte/word cycles
+// that actually reached those devices.
+struct BusAccess {
+    enum class Space : u8 { io, mmio };
+    Space space = Space::io;
+    bool write = false;
+    u32 address = 0;
+    u32 value = 0;
+    u8 size = 1;              // 1, 2 or 4 bytes
+    const char* name = nullptr; // mapped device/region name, if any
+    u16 cs = 0;               // guest CS:EIP that issued the cycle
+    u32 eip = 0;
+};
+
 class Bus {
     friend class StateCodec;
 public:
@@ -60,6 +76,10 @@ public:
     void map_rom(u32 base, u32 size, const u8* host, const char* name);
     void map_mmio(u32 base, u32 size, MemoryDevice* device, const char* name);
     void unmap(u32 base, u32 size);
+    // Removes only the region owned by `device`; RAM or another overlay that
+    // happens to share the range is left untouched.  Used by the chipset to
+    // add/remove the FDHC/TSEG PCI holes over the static RAM mapping.
+    void unmap_device(u32 base, u32 size, MemoryDevice* device);
     void map_io(u16 base, u16 size, IoDevice* device, const char* name);
     void unmap_io(u16 base, u16 size);
 
@@ -196,6 +216,11 @@ public:
     }
 
     [[nodiscard]] bool a20() const { return a20_; }
+    // Instruction-fetch attribute of the current bus cycle.  The 82443BX
+    // SMRAM decoder distinguishes code from data references (SMRAM.D_CLS), so
+    // the CPU flags its opcode reads.  Everything else is a data reference.
+    void set_code_fetch(bool v) { code_fetch_ = v; }
+    [[nodiscard]] bool code_fetch() const { return code_fetch_; }
     void set_watch_pc(u16 cs, u16 ip) { watch_cs_ = cs; watch_ip_ = ip; }
     // Optional write watch: the callback receives (physical address, value, size).
     void set_write_watch(u32 lo, u32 hi, std::function<void(u32, u32, int)> cb) {
@@ -203,6 +228,15 @@ public:
     }
     [[nodiscard]] u16 watch_pc() const { return watch_ip_; }
     [[nodiscard]] u16 watch_cs() const { return watch_cs_; }
+    // Observes every I/O access (used by the PIIX4 device monitors and the IDE
+    // drive-select shadow).  The callback must not perform I/O itself.
+    void set_io_observer(std::function<void(u16, bool, u8)> cb) { io_observer_ = std::move(cb); }
+    // Optional access tracer.  It sees completed I/O-port cycles and MMIO
+    // cycles handled by a MemoryDevice (plain RAM/ROM never reaches it), after
+    // the device returned.  Set to an empty function to remove all overhead.
+    // The callback must not perform bus I/O itself.
+    void set_access_trace(std::function<void(const BusAccess&)> cb) { access_trace_ = std::move(cb); }
+    [[nodiscard]] bool access_trace_enabled() const { return static_cast<bool>(access_trace_); }
     void set_port80_logging(bool v) { port80_logging_ = v; }
     void set_rom_write_enabled(bool v) { rom_write_enabled_ = v; }
 
@@ -229,6 +263,12 @@ private:
     void write16_slow(u32 addr, u16 value);
     void write32_slow(u32 addr, u32 value);
 
+    inline void trace_access(BusAccess::Space space, bool write, u32 address, u32 value,
+                             u8 size, const char* name) {
+        if (!access_trace_) return;
+        access_trace_(BusAccess{space, write, address, value, size, name, watch_cs_, watch_ip_});
+    }
+
     u32 ram_size_ = 0;
     std::vector<u8> ram_;
     std::vector<MemoryRegion> regions_;
@@ -248,6 +288,7 @@ private:
     std::vector<IoDevice*> io_;
     std::vector<const char*> io_names_;
     bool a20_ = true;
+    bool code_fetch_ = false;
 
     bool port80_logging_ = false;
     bool rom_write_enabled_ = false;
@@ -259,6 +300,8 @@ private:
     std::function<void(bool)> a20_hook_;
     WriteHookFn write_hook_fn_ = nullptr;
     void* write_hook_ctx_ = nullptr;
+    std::function<void(u16, bool, u8)> io_observer_;
+    std::function<void(const BusAccess&)> access_trace_;
     std::vector<u8> port80_history_;
 };
 

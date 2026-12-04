@@ -12,10 +12,13 @@
 |---|---|
 | 0x000–0x00F, 0x080–0x08F, 0x0C0–0x0DF | 8237 DMA (master/slave/pages) |
 | 0x020–0x021, 0x0A0–0x0A1, 0x4D0–0x4D1 | 8259 PIC + ELCR |
-| 0x040–0x043, 0x061 | 8254 PIT / speaker |
-| 0x060, 0x064 | 8042 keyboard/mouse |
-| 0x070–0x071 | CMOS/RTC |
-| 0x092, 0x0CF9 | PIIX4 A20/reset |
+| 0x040–0x043 | 8254 PIT |
+| 0x060–0x067 | PIIX4: 8042 forwarding, RIRQ, NMISC (61h), MCCS, alias 61h |
+| 0x070–0x077 | PIIX4 RTC/CMOS + NMI enable |
+| 0x090–0x09F | порт 92h и алиас страниц DMA (IORT.DMAAC) |
+| 0x0B2–0x0B3 | APM control/status |
+| 0x0CF9 | PIIX4 reset control |
+| 0x0F0 | PIIX4 coprocessor error (CERR) |
 | 0x1F0–0x1F7, 0x3F6, 0x170–0x177, 0x376 | PIIX4 IDE/ATA |
 | 0x3B0–0x3BF, 0x3C0–0x3DF | S3 VGA |
 | 0x3F0–0x3F5, 0x3F7 | 82077AA FDC |
@@ -61,12 +64,19 @@ A20 реализован в `Bus`: при выключенном gate адрес
 `read8_raw`/`write8_raw`/…, их использует `Dma::read_byte`/`write_byte`.
 Тест: `dma_bus_master_ignores_a20_gate`.
 
-Источники управления:
+Источники управления (datasheet 4.2.7.2):
 
-- port 0x92 (PIIX4 fast A20/reset), bit 1;
-- 8042 command 0xD1 (write output port), bit 1; 0xD0 читает сохранённый
-  output port;
-- `Piix4::a20()` и `Bus::set_a20()` для внутренних сбросов.
+- port 0x92 (PIIX4 FAST_A20), bit 1 — принудительно включает A20;
+- 8042 command 0xD1 (write output port), bit 1 — A20GATE; после reset
+  A20GATE низкий, поэтому A20 выключен до первой записи 2 в порт 92h или
+  записи 1 в бит 1 output port;
+- `Piix4::set_a20gate()` (вход A20GATE) и `Bus::set_a20()` для внутренних
+  сбросов.
+
+Эффективный A20 = `FAST_A20 OR A20GATE`: запись 0 в порт 92h выключает A20,
+пока A20GATE не выставлен.  BIOS, который пишет `out 92h,0` в early POST,
+видит выключенный A20 (совместимо с Award).
 
 Тесты: `bus_port80_history_and_a20_alias`,
-`port92_and_keyboard_8042_a20_gate`, `mode_real_segment_wrap_and_a20`.
+`port92_and_keyboard_8042_a20_gate`, `piix4_port92_a20_and_fast_init`,
+`mode_real_segment_wrap_and_a20`.

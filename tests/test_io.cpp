@@ -189,10 +189,20 @@ TEST(cpu_io_bitmap_controls_ring3_access) {
 TEST(port92_and_keyboard_8042_a20_gate) {
     Bus bus(2 * megabyte);
     Piix4 piix(bus, 32, 2);
+    // A20M# follows (FAST_A20 OR A20GATE); A20GATE is low after reset.
     piix.io_write8(0x92, 0x00);
     CHECK(!bus.a20());
     piix.io_write8(0x92, 0x02);
     CHECK(bus.a20());
+    piix.io_write8(0x92, 0x00);
+    CHECK(!bus.a20());
+    // The 8042 output-port gate can also enable A20.
+    piix.keyboard().io_write8(0x64, 0xd1);
+    piix.keyboard().io_write8(0x60, 0x02);
+    CHECK(bus.a20());
+    piix.keyboard().io_write8(0x64, 0xd1);
+    piix.keyboard().io_write8(0x60, 0x00);
+    CHECK(!bus.a20());
     bool a20_state = true;
     Keyboard kbd(bus, [](int, bool) {}, [&](bool on) { a20_state = on; });
     kbd.io_write8(0x64, 0xd1);

@@ -67,6 +67,13 @@ void Bus::unmap(u32 base, u32 size) {
     cached_region_ = nullptr;
     rebuild_fast_map();
 }
+void Bus::unmap_device(u32 base, u32 size, MemoryDevice* device) {
+    regions_.erase(std::remove_if(regions_.begin(), regions_.end(), [&](const auto& r) {
+        return r.device == device && r.base == base && r.size == size;
+    }), regions_.end());
+    cached_region_ = nullptr;
+    rebuild_fast_map();
+}
 void Bus::map_io(u16 base, u16 size, IoDevice* device, const char* name) {
     for (u32 i = 0; i < size; ++i) {
         const u32 p = u32(base) + i;
@@ -156,8 +163,11 @@ void Bus::rebuild_fast_map() {
 u8 Bus::read8_slow(u32 addr) {
     u8 v;
     if (auto* r = region_for(addr)) {
-        if (r->device) v = r->device->read8(addr - r->base);
-        else v = r->ram[addr - r->base];
+        if (r->device) {
+            const char* name = r->name;
+            v = r->device->read8(addr - r->base);
+            trace_access(BusAccess::Space::mmio, false, addr, v, 1, name);
+        } else v = r->ram[addr - r->base];
     } else v = 0xff;
     if (debug_watch_ && watch_addr(addr) && watch_line()) {
         std::fprintf(stderr, "WATCH %04x:%04x read8 %05x = %02x\n", watch_cs_, watch_ip_, addr, v);
@@ -166,7 +176,12 @@ u8 Bus::read8_slow(u32 addr) {
 }
 u16 Bus::read16_slow(u32 addr) {
     if (auto* r = region_for(addr, 2)) {
-        if (r->device) return r->device->read16(addr - r->base);
+        if (r->device) {
+            const char* name = r->name;
+            const u16 v = r->device->read16(addr - r->base);
+            trace_access(BusAccess::Space::mmio, false, addr, v, 2, name);
+            return v;
+        }
         return le16(r->ram + addr - r->base);
     }
     return u16(read8_slow(addr)) | (u16(read8_slow(addr + 1)) << 8);
@@ -174,8 +189,11 @@ u16 Bus::read16_slow(u32 addr) {
 u32 Bus::read32_slow(u32 addr) {
     u32 v;
     if (auto* r = region_for(addr, 4)) {
-        if (r->device) v = r->device->read32(addr - r->base);
-        else v = le32(r->ram + addr - r->base);
+        if (r->device) {
+            const char* name = r->name;
+            v = r->device->read32(addr - r->base);
+            trace_access(BusAccess::Space::mmio, false, addr, v, 4, name);
+        } else v = le32(r->ram + addr - r->base);
     } else v = u32(read16_slow(addr)) | (u32(read16_slow(addr + 2)) << 16);
     if (debug_watch_ && watch_addr(addr) && watch_line()) {
         std::fprintf(stderr, "WATCH %04x:%04x read32 %05x = %08x\n", watch_cs_, watch_ip_, addr, v);
@@ -189,7 +207,12 @@ void Bus::write8_slow(u32 addr, u8 value) {
         std::fprintf(stderr, "WATCH %04x:%04x write8 %05x = %02x\n", watch_cs_, watch_ip_, addr, value);
     }
     if (auto* r = region_for(addr)) {
-        if (r->device) { r->device->write8(addr - r->base, value); return; }
+        if (r->device) {
+            const char* name = r->name;
+            r->device->write8(addr - r->base, value);
+            trace_access(BusAccess::Space::mmio, true, addr, value, 1, name);
+            return;
+        }
         if (!r->readonly || rom_write_enabled_) r->ram[addr - r->base] = value;
         return;
     }
@@ -200,7 +223,12 @@ void Bus::write16_slow(u32 addr, u16 value) {
         std::fprintf(stderr, "WATCH %04x:%04x write16 %05x = %04x\n", watch_cs_, watch_ip_, addr, value);
     }
     if (auto* r = region_for(addr, 2)) {
-        if (r->device) { r->device->write16(addr - r->base, value); return; }
+        if (r->device) {
+            const char* name = r->name;
+            r->device->write16(addr - r->base, value);
+            trace_access(BusAccess::Space::mmio, true, addr, value, 2, name);
+            return;
+        }
         if (!r->readonly || rom_write_enabled_) put_le16(r->ram + addr - r->base, value);
         return;
     }
@@ -212,7 +240,12 @@ void Bus::write32_slow(u32 addr, u32 value) {
         std::fprintf(stderr, "WATCH %04x:%04x write32 %05x = %08x\n", watch_cs_, watch_ip_, addr, value);
     }
     if (auto* r = region_for(addr, 4)) {
-        if (r->device) { r->device->write32(addr - r->base, value); return; }
+        if (r->device) {
+            const char* name = r->name;
+            r->device->write32(addr - r->base, value);
+            trace_access(BusAccess::Space::mmio, true, addr, value, 4, name);
+            return;
+        }
         if (!r->readonly || rom_write_enabled_) put_le32(r->ram + addr - r->base, value);
         return;
     }
@@ -229,16 +262,27 @@ bool Bus::write_bytes(u32 addr, std::span<const u8> in) {
 }
 
 u8 Bus::io_read8(u16 port) {
+    if (io_observer_) io_observer_(port, false, 0);
     auto* d = io_[port];
-    return d ? d->io_read8(port) : 0xff;
+    const char* name = d ? io_names_[port] : nullptr;
+    const u8 v = d ? d->io_read8(port) : 0xff;
+    trace_access(BusAccess::Space::io, false, port, v, 1, name);
+    return v;
 }
 u16 Bus::io_read16(u16 port) {
+    if (io_observer_) io_observer_(port, false, 0);
     if (port == 0xffff) return u16(io_read8(port)) | 0xff00u;
     auto* d = io_[port];
-    if (d && io_[port + 1] == d) return d->io_read16(port);
+    if (d && io_[port + 1] == d) {
+        const char* name = io_names_[port];
+        const u16 v = d->io_read16(port);
+        trace_access(BusAccess::Space::io, false, port, v, 2, name);
+        return v;
+    }
     return u16(io_read8(port)) | (u16(io_read8(u16(port + 1))) << 8);
 }
 u32 Bus::io_read32(u16 port) {
+    if (io_observer_) io_observer_(port, false, 0);
     if (port >= 0xfffd) {
         u32 v = 0;
         for (u32 i = 0; i < 4; ++i) {
@@ -248,25 +292,42 @@ u32 Bus::io_read32(u16 port) {
         return v;
     }
     auto* d = io_[port];
-    if (d && io_[port + 1] == d && io_[port + 2] == d && io_[port + 3] == d) return d->io_read32(port);
+    if (d && io_[port + 1] == d && io_[port + 2] == d && io_[port + 3] == d) {
+        const char* name = io_names_[port];
+        const u32 v = d->io_read32(port);
+        trace_access(BusAccess::Space::io, false, port, v, 4, name);
+        return v;
+    }
     return u32(io_read16(port)) | (u32(io_read16(u16(port + 2))) << 16);
 }
 void Bus::io_write8(u16 port, u8 value) {
+    if (io_observer_) io_observer_(port, true, value);
     if (port == 0x0080) {
         last_port80_ = value;
         port80_history_.push_back(value);
         if (port80_history_.size() > 4096) port80_history_.erase(port80_history_.begin(), port80_history_.begin() + 2048);
         if (port80_logging_) std::fprintf(stderr, "POST %02x\n", value);
     }
-    if (auto* d = io_[port]) d->io_write8(port, value);
+    auto* d = io_[port];
+    const char* name = d ? io_names_[port] : nullptr;
+    if (d) d->io_write8(port, value);
+    trace_access(BusAccess::Space::io, true, port, value, 1, name);
 }
 void Bus::io_write16(u16 port, u16 value) {
+    if (io_observer_) io_observer_(port, true, u8(value));
     if (port == 0xffff) { io_write8(port, u8(value)); return; }
     auto* d = io_[port];
-    if (d && io_[port + 1] == d) d->io_write16(port, value);
-    else { io_write8(port, u8(value)); io_write8(u16(port + 1), u8(value >> 8)); }
+    if (d && io_[port + 1] == d) {
+        const char* name = io_names_[port];
+        d->io_write16(port, value);
+        trace_access(BusAccess::Space::io, true, port, value, 2, name);
+    } else {
+        io_write8(port, u8(value));
+        io_write8(u16(port + 1), u8(value >> 8));
+    }
 }
 void Bus::io_write32(u16 port, u32 value) {
+    if (io_observer_) io_observer_(port, true, u8(value));
     if (port >= 0xfffd) {
         for (u32 i = 0; i < 4; ++i) {
             const u32 p = u32(port) + i;
@@ -275,8 +336,14 @@ void Bus::io_write32(u16 port, u32 value) {
         return;
     }
     auto* d = io_[port];
-    if (d && io_[port + 1] == d && io_[port + 2] == d && io_[port + 3] == d) d->io_write32(port, value);
-    else { io_write16(port, u16(value)); io_write16(u16(port + 2), u16(value >> 16)); }
+    if (d && io_[port + 1] == d && io_[port + 2] == d && io_[port + 3] == d) {
+        const char* name = io_names_[port];
+        d->io_write32(port, value);
+        trace_access(BusAccess::Space::io, true, port, value, 4, name);
+    } else {
+        io_write16(port, u16(value));
+        io_write16(u16(port + 2), u16(value >> 16));
+    }
 }
 std::string Bus::memory_map() const {
     std::ostringstream o;

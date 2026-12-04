@@ -1,9 +1,23 @@
-# Windows 95 OSR2 setup: current blocker (no workarounds)
+# Windows 95 OSR2 setup: history of blockers
 
-This note records the state of the Windows 95 installation investigation.  All
-guest-state workarounds (LDT identity remapping, shadow seeding, raw-selector
-fallback, XMS fragmenter, pre-populated C:) have been removed; only immutable
-CPU/emulator fixes and read-only diagnostics remain.
+> Состояние на конец ноября 2026: описанные ниже блокеры DOSX устранены
+> исправлениями CPU (LAR для дескрипторов с P=0, доставка #UD, RETF на
+> not-present LDT-селектор с сохранением кадра, call gate с RPL=3 на ring-0
+> цель).  Setup проходит лицензию, анализ конфигурации и полное копирование
+> файлов; актуальный журнал — [docs/dosx-investigation.md](dosx-investigation.md).
+> Отдельный блокер загрузки с IDE-диска (`DISK BOOT FAILURE`) исправлен в
+> модели ATA: после сброса регистр Error содержит диагностический код 01h —
+> см. [specs/ata-ide.md](../specs/ata-ide.md).
+> Декабрь 2026: загрузка установленной Windows 95 в Normal режиме тоже
+> исправлена — три дефекта эмулятора (область сохранения SMM, состояние
+> SMI-логики PIIX4 после сброса, ширина обращений в окне A0000h-BFFFFh);
+> итог и отмена прежних «корневых причин» — в финальном разделе
+> [docs/dosx-investigation.md](dosx-investigation.md).
+
+Этот файл сохраняет историю первоначального блокера (нулевой LDT-алиас
+DOSX).  Все гостевые обходы (identity-перенос LDT, посев shadow, fallback
+сырых селекторов, фрагментатор XMS, заранее заполненный C:) удалены;
+остались только исправления CPU/эмулятора и диагностика только для чтения.
 
 ## Symptom
 

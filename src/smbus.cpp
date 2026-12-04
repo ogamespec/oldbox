@@ -95,6 +95,51 @@ void Smbus::generate_spd(u32 size_mb, int rank) {
     }
 }
 
+void Smbus::set_alert(bool asserted) {
+    alert_in_ = asserted;
+    if (asserted && (slave_cntl_ & 0x08) && (slave_status_ & 0x20) == 0) {
+        slave_status_ |= 0x20; // ALERT_STS (W1C)
+        if (irq_) irq_(true);
+    }
+}
+
+void Smbus::set_slave_config(u8 slave_command, u8 shadow1, u8 shadow2) {
+    slave_cmd_ = slave_command;
+    shadow1_ = shadow1;
+    shadow2_ = shadow2;
+}
+
+void Smbus::slave_event(u8 command, u16 data, u8 status_bit) {
+    slave_shadow_cmd_ = command;
+    slave_data_ = data;
+    if ((slave_status_ & status_bit) == 0) {
+        slave_status_ |= status_bit;
+        if (irq_) irq_(true);
+    }
+}
+
+bool Smbus::slave_word_write(u8 addr7, u8 command, u16 data) {
+    if (addr7 == 0x10 && (slave_cntl_ & 0x01)) {
+        // Host slave port: command must match SMBSLVC and at least one data
+        // bit must match SMBSLVEVT (datasheet 11.5.4.2).
+        slave_shadow_cmd_ = command;
+        slave_data_ = data;
+        if (command == slave_cmd_ && (data & slave_event_) != 0) {
+            slave_event(command, data, 0x04); // SLV_STS
+        }
+        return true;
+    }
+    if ((slave_cntl_ & 0x02) && addr7 == u8(shadow1_ >> 1)) {
+        slave_event(command, data, 0x08); // SHDW1_STS
+        return true;
+    }
+    if ((slave_cntl_ & 0x04) && addr7 == u8(shadow2_ >> 1)) {
+        slave_event(command, data, 0x10); // SHDW2_STS
+        return true;
+    }
+    return false;
+}
+
 void Smbus::start_transaction(u8 control) {
     const u8 protocol = (control >> 2) & 0x07u;
     const u8 addr7 = u8(host_address_ >> 1);
@@ -190,9 +235,10 @@ void Smbus::start_transaction(u8 control) {
             break;
         case 0x05: { // block: write latches the 6 config bytes, read returns them
             if (read) {
-                block_data_[0] = 6; // byte count announced by the device
-                for (u8 i = 0; i < 6; ++i) block_data_[i + 1] = ics_[i];
-                block_count_ = 7;
+                // The received count is placed in SMBHSTDAT0; SMBBLKDAT holds
+                // only the data bytes (datasheet 7.3.6/7.3.8).
+                for (u8 i = 0; i < 6; ++i) block_data_[i] = ics_[i];
+                block_count_ = 6;
                 host_data0_ = 6;
             } else {
                 // The ICS write stream starts with a dummy command code and a
@@ -271,6 +317,12 @@ void Smbus::write8(u32 reg, u8 v) {
         break;
     case 0x02: {
         if (v & kCntlStart) {
+            // A new command is only accepted after all interrupt status bits
+            // have been cleared (datasheet 11.5.4.1).
+            if ((host_status_ & kStatusW1C) != 0) {
+                host_control_ = v & 0x1fu;
+                break;
+            }
             busy_ = true;
             block_index_ = 0; // each transaction starts at block index 0
             start_transaction(v);

@@ -21,8 +21,19 @@ public:
     void set_spd(int slot, std::span<const u8> spd);
     void generate_spd(u32 size_mb, int rank = 1);
     void set_lm78(Lm78* lm) { lm78_ = lm; }
-    // IRQ9 (level) asserted on transaction completion when INTEREN is set.
+    // IRQ9 (level) asserted on transaction completion when INTEREN is set, or
+    // a slave event when the SMBus interrupt select is SMI# (the Piix4 maps
+    // the level to whichever source SMBHSTCFG selects).
     void set_irq(std::function<void(bool)> irq) { irq_ = std::move(irq); }
+    // SMBALERT# pin (active low asserted).  ALERT_EN gates the status bit.
+    void set_alert(bool asserted);
+    // SMBus slave configuration registers (function 3 D3h-D5h): the command
+    // match value and the two shadow-port addresses.
+    void set_slave_config(u8 slave_command, u8 shadow1, u8 shadow2);
+    // An external SMBus master performs a Word Write to `addr7`.  The PIIX4
+    // slave port is address 10h; the two shadow ports match their programmed
+    // addresses.  Returns true when the cycle was claimed.
+    bool slave_word_write(u8 addr7, u8 command, u16 data);
     [[nodiscard]] u8 read8(u32 reg);
     void write8(u32 reg, u8 v);
 
@@ -54,6 +65,11 @@ private:
     std::array<u8, 6> ics_{0x78, 0xff, 0xff, 0xff, 0xff, 0xff};
     u8 block_index_ = 0;
     bool busy_ = false;
+    bool alert_in_ = false;
+    u8 slave_cmd_ = 0;   // SMBSLVC
+    u8 shadow1_ = 0;     // SMBSHDW1 (7-bit address in bits 7:1)
+    u8 shadow2_ = 0;     // SMBSHDW2
+    void slave_event(u8 command, u16 data, u8 status_bit);
 
     void start_transaction(u8 control);
 };

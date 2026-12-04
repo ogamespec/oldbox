@@ -47,6 +47,10 @@ public:
     [[nodiscard]] double refresh_hz() const;
     [[nodiscard]] u64 frame_cycles() const { update_timing(); return cycles_per_frame_; }
 
+    // Diagnostic summary for the status panel: decoded mode, apertures and
+    // 2D engine command counts.
+    [[nodiscard]] std::string status() const;
+
     // Board-level inputs that have no device behind them in the emulator.  The
     // SENSE comparator (Section 8.4) is exposed through Input Status 0 bit 4;
     // the General Input Port (Section 10.3) is read at 3C8h when CR55.2 = 1.
@@ -268,6 +272,11 @@ private:
     mutable ModeInfo mode_;
     mutable bool dirty_ = true;
     u32 status_reads_ = 0;
+    // Diagnostics only (not saved): drawing commands seen by type, how many
+    // were dropped by the CR40.0 gate, and the last command word.
+    mutable std::array<u32, 16> engine_cmd_count_{};
+    u32 engine_cmd_dropped_ = 0;
+    u16 engine_last_cmd_ = 0;
     mutable u64 cycles_per_frame_ = 1;
     mutable double dclk_hz_ = 0.0;
     mutable double mclk_hz_ = 0.0;

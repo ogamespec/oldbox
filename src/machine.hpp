@@ -95,6 +95,12 @@ public:
     [[nodiscard]] const std::deque<std::string>& trace_history() const { return trace_history_; }
     [[nodiscard]] const std::deque<std::string>& control_history() const { return control_history_; }
     [[nodiscard]] const std::vector<std::string>& instr_history() const { return instr_history_; }
+    // I/O-port, MMIO, DMA and IRQ trace.  The configuration is live: the
+    // console changes it while the machine runs, and set_access_trace_config()
+    // reattaches the Bus/Dma/Pic observers immediately.
+    [[nodiscard]] const AccessTracer& access_trace() const { return access_trace_; }
+    void set_access_trace_config(AccessTraceConfig config);
+    void reset_access_trace_counters() { access_trace_.reset_counters(); }
 
     [[nodiscard]] u64 frames() const { return frames_; }
     [[nodiscard]] double emulated_seconds() const;
@@ -112,6 +118,7 @@ private:
     std::unique_ptr<Flash> flash_;
 
     Bus bus_;
+    AccessTracer access_trace_;
     PciBus pci_;
     Cpu cpu_;
     I440BX northbridge_;
@@ -123,6 +130,7 @@ private:
     S3Trio64 s3_;
     std::unique_ptr<Voodoo> voodoo_;
     std::unique_ptr<S3Trio64::Window> legacy_vga_;
+    std::unique_ptr<SmramWindow> smram_window_;
     std::unique_ptr<PamWindow> pam_window_;
     std::unique_ptr<LocalApic> apic_;
     std::unique_ptr<Awe64> audio_;
@@ -181,6 +189,12 @@ private:
     // each wrapped in its own profiler scope.
     void tick_devices(u64 cycles);
     void update_irqs();
+    // Installs/removes the per-instruction CPU trace hook (used by --trace,
+    // breakpoints and OLDBOX_WATCH) and (re)attaches the Bus access observer.
+    void refresh_cpu_trace_hook();
+    void install_cpu_trace_hook();
+    void apply_access_trace_config();
+    bool cpu_trace_hook_installed_ = false;
     void debug_report(const char* reason, const CpuState& s);
     void debug_dump_phys();
     [[nodiscard]] u64 cycles_per_frame() const;

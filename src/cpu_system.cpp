@@ -310,38 +310,16 @@ void Cpu::do_task_switch(u16 selector, bool call, bool interrupt, bool iret) {
 void Cpu::enter_smm() {
     sync_flags();
     if (state_.smm) { state_.smi_pending = true; return; }
-    const u32 b = state_.smbase;
-    auto w32 = [&](u32 off, u32 v) { bus_.write32(b + off, v); };
-    auto w16 = [&](u32 off, u16 v) { bus_.write16(b + off, v); };
-    const bool was_halted = state_.halted;
-    w32(0x7ffc, state_.cr0);
-    w32(0x7ff8, state_.cr3);
-    w32(0x7ff4, state_.eflags);
-    w32(0x7ff0, state_.eip);
-    w32(0x7fec, state_.gpr[7]);
-    w32(0x7fe8, state_.gpr[6]);
-    w32(0x7fe4, state_.gpr[5]);
-    w32(0x7fe0, state_.gpr[4]);
-    w32(0x7fdc, state_.gpr[3]);
-    w32(0x7fd8, state_.gpr[2]);
-    w32(0x7fd4, state_.gpr[1]);
-    w32(0x7fd0, state_.gpr[0]);
-    w32(0x7fcc, state_.dr[6]);
-    w32(0x7fc8, state_.dr[7]);
-    w32(0x7fc4, state_.tr);
-    w32(0x7fc0, ldt_base_);
-    w16(0x7f02, was_halted ? 1 : 0); // Auto HALT Restart
-    w16(0x7f00, 0);                  // I/O instruction restart (no SMI in mid-I/O)
-    w32(0x7fbc, state_.seg[5].selector);
-    w32(0x7fb8, state_.seg[4].selector);
-    w32(0x7fb4, state_.seg[3].selector);
-    w32(0x7fb0, state_.seg[2].selector);
-    w32(0x7fac, state_.seg[1].selector);
-    w32(0x7fa8, state_.seg[0].selector);
-    w32(0x7f94, state_.idtr_base);
-    w32(0x7f88, state_.gdtr_base);
-    w32(0x7efc, 0x00020001u); // SMM revision identifier
-    w32(0x7ef8, state_.smbase);
+    // The state save area is the top 512 bytes of the 64 KiB SMRAM, the range
+    // from SMBASE+FE00H to SMBASE+FFFFH, which is part of the SMRAM the system
+    // logic must decode.  The save-map offsets (CR0 at 7FFCH, SMBASE field at
+    // 7EF8H, ...) count from the SMM code segment SMBASE+8000H, i.e. they are
+    // CS-relative: the Award SMI stub relocates its SMBASE with
+    // "mov cs:[0FEF8h], eax" while CS base = SMBASE.
+    const u32 base = state_.smbase;
+    const u32 b = base + 0x8000u;
+    // The state-save cycles run with the SMM decode active, so that an SMRAM
+    // the chipset hides outside SMM (compatible SMRAM at A0000h) receives them.
     smm_saved_ = state_;
     smm_saved_ldt_base_ = ldt_base_;
     smm_saved_ldt_limit_ = ldt_limit_;
@@ -352,28 +330,70 @@ void Cpu::enter_smm() {
     state_.smm = true;
     state_.smi_pending = false;
     state_.halted = false;
-    // The SMM execution environment has PE=0 and PG=0 (Intel PRM Vol. 3,
-    // 9.5).  The original CR0 stays in the state-save area and is restored
-    // by RSM.
-    state_.cr0 &= ~(1u | 0x80000000u);
+    auto w32 = [&](u32 off, u32 v) { bus_.write32(b + off, v); };
+    auto w16 = [&](u32 off, u16 v) { bus_.write16(b + off, v); };
+    const bool was_halted = smm_saved_.halted;
+    w32(0x7ffc, smm_saved_.cr0);
+    w32(0x7ff8, smm_saved_.cr3);
+    w32(0x7ff4, smm_saved_.eflags);
+    w32(0x7ff0, smm_saved_.eip);
+    w32(0x7fec, smm_saved_.gpr[7]);
+    w32(0x7fe8, smm_saved_.gpr[6]);
+    w32(0x7fe4, smm_saved_.gpr[5]);
+    w32(0x7fe0, smm_saved_.gpr[4]);
+    w32(0x7fdc, smm_saved_.gpr[3]);
+    w32(0x7fd8, smm_saved_.gpr[2]);
+    w32(0x7fd4, smm_saved_.gpr[1]);
+    w32(0x7fd0, smm_saved_.gpr[0]);
+    w32(0x7fcc, smm_saved_.dr[6]);
+    w32(0x7fc8, smm_saved_.dr[7]);
+    w32(0x7fc4, smm_saved_.tr);
+    w32(0x7fbc, smm_saved_.seg[5].selector);
+    w32(0x7fb8, smm_saved_.seg[4].selector);
+    w32(0x7fb4, smm_saved_.seg[3].selector);
+    w32(0x7fb0, smm_saved_.seg[2].selector);
+    w32(0x7fac, smm_saved_.seg[1].selector);
+    w32(0x7fa8, smm_saved_.seg[0].selector);
+    w32(0x7f94, smm_saved_.idtr_base);
+    w32(0x7f88, smm_saved_.gdtr_base);
+    w32(0x7efc, 0x00020001u); // SMM revision identifier
+    w32(0x7ef8, base);
+    w32(0x7fc0, ldt_base_);
+    w16(0x7f02, was_halted ? 1 : 0); // Auto HALT Restart
+    w16(0x7f00, 0);                  // I/O instruction restart (no SMI in mid-I/O)
+    // SMM execution environment (Pentium Pro Family Developer's Manual,
+    // Vol. 3, Table 9-2): PE, EM, TS and PG are cleared, CS gets the selector
+    // SMBASE>>4 with base SMBASE, the data segments are zero-based with 4 GiB
+    // limits, EFLAGS = 2 and DR7 = 400H.  The general registers keep whatever
+    // the interrupted context left in them (undefined per the manual); the
+    // handler establishes its own stack.
+    state_.cr0 &= ~(0x1u | 0x4u | 0x8u | 0x80000000u);
     flush_tlb();
     state_.mode = CpuMode::real;
-    state_.seg[1].selector = 0;
-    state_.seg[1].base = b;
-    state_.seg[1].limit = 0xffff;
-    state_.seg[1].flags = 0;
+    for (auto& s : state_.seg) {
+        s.selector = 0;
+        s.base = 0;
+        s.limit = 0xffffffffu;
+        s.access = 0x93;
+        s.flags = 0x80; // 4 GiB limit, 16-bit default size
+        s.valid = true;
+    }
+    state_.seg[1].selector = u16(base >> 4);
+    state_.seg[1].base = base;
     state_.seg[1].access = 0x9b;
-    state_.seg[2] = state_.seg[1];
-    state_.seg[2].access = 0x93;
     state_.eip = 0x8000;
-    state_.gpr[4] = 0x7f00;
-    state_.eflags &= ~u32(0x0200u); // IF=0
+    state_.eflags = 0x00000002u;
+    state_.dr[7] = 0x00000400u;
 }
 
 void Cpu::resume_smm() {
     sync_flags();
     if (!state_.smm) { raise_exception(6); return; }
-    const u32 b = state_.smbase;
+    // Same save area as enter_smm(): SMBASE+FE00H..FFFFH.  Every field is read
+    // while the SMM decode is still active: after an SMBASE relocation the
+    // save area lives in an SMRAM that the chipset hides as soon as the
+    // processor leaves SMM.
+    const u32 b = state_.smbase + 0x8000u;
     auto r32 = [&](u32 off) { return bus_.read32(b + off); };
     CpuState s = smm_saved_;
     for (int i = 0; i < 8; ++i) s.gpr[i] = r32(0x7fd0u + u32(i) * 4u);
@@ -381,6 +401,8 @@ void Cpu::resume_smm() {
     s.eflags = r32(0x7ff4);
     s.cr0 = r32(0x7ffc);
     s.cr3 = r32(0x7ff8);
+    s.dr[6] = r32(0x7fcc);
+    s.dr[7] = r32(0x7fc8);
     s.gdtr_base = r32(0x7f88);
     s.idtr_base = r32(0x7f94);
     s.seg[0].selector = u16(r32(0x7fa8));
@@ -389,18 +411,35 @@ void Cpu::resume_smm() {
     s.seg[3].selector = u16(r32(0x7fb4));
     s.seg[4].selector = u16(r32(0x7fb8));
     s.seg[5].selector = u16(r32(0x7fbc));
+    const u32 relocated = r32(0x7ef8);
+    const u32 ldt_base = r32(0x7fc0);
+    const bool auto_halt = bus_.read16(b + 0x7f02) != 0;
     s.smm = false;
     s.smi_pending = state_.smi_pending;
     s.nmi_pending = state_.nmi_pending; // NMI is latched while SMM is active
+    // RSM reloads the architectural registers only.  The emulation's cycle and
+    // instruction counters, the TSC, and the registers the manual lists as
+    // "not automatically saved and restored" (DR0-DR3, the FPU registers,
+    // CR2) keep the values they reached inside the handler.
+    s.cycles = state_.cycles; s.instructions = state_.instructions; s.tsc = state_.tsc;
+    s.io_reads = state_.io_reads; s.io_writes = state_.io_writes; s.voodoo_writes = state_.voodoo_writes;
+    s.cr2 = state_.cr2;
+    for (int i = 0; i < 4; ++i) s.dr[i] = state_.dr[i];
+    for (int i = 0; i < 8; ++i) { s.fpu[i] = state_.fpu[i]; s.mmx[i] = state_.mmx[i]; }
+    s.fpu_top = state_.fpu_top; s.fpu_control = state_.fpu_control; s.fpu_status = state_.fpu_status;
+    s.fpu_tag = state_.fpu_tag; s.fpu_last_ip = state_.fpu_last_ip; s.fpu_last_cs = state_.fpu_last_cs;
+    s.fpu_last_op = state_.fpu_last_op; s.fpu_invalid = state_.fpu_invalid;
     state_ = s;
-    state_.smbase = r32(0x7ef8);
-    ldt_base_ = r32(0x7fc0);
+    state_.smbase = relocated;
+    ldt_base_ = ldt_base;
     ldt_limit_ = smm_saved_ldt_limit_;
     tr_base_ = smm_saved_tr_base_;
     tr_limit_ = smm_saved_tr_limit_;
     tr_selector_ = smm_saved_tr_selector_;
     tr_32bit_ = smm_saved_tr_32bit_;
-    if (bus_.read16(b + 0x7f02) != 0) state_.halted = true;
+    // Auto HALT Restart (Table 9-3): 1 on exit returns to the HALT state, 0
+    // continues with the instruction after HLT.
+    state_.halted = auto_halt;
     update_mode_from_cr0();
     flush_tlb();
 }

@@ -22,7 +22,7 @@ public:
     [[nodiscard]] int bus_number() const { return bus_number_; }
     [[nodiscard]] int device_number() const { return device_number_; }
     [[nodiscard]] int function_number() const { return function_number_; }
-    void attach(PciBus& bus, int dev, int fn);
+    void attach(PciBus& bus, int dev, int fn, int bus_number = 0);
 
     virtual u8 config_read8(u8 off);
     virtual u16 config_read16(u8 off);
@@ -33,7 +33,7 @@ public:
 
     void set_bar(u8 index, u32 size, bool io = false);
     void set_expansion_rom(u32 size);
-    void set_interrupt_pin(u8 pin) { interrupt_pin_ = pin; }
+    void set_interrupt_pin(u8 pin) { interrupt_pin_ = pin; cfg_[0x3d] = u8(pin & 0x0f); }
     [[nodiscard]] u8 interrupt_pin() const { return interrupt_pin_; }
     [[nodiscard]] u8 interrupt_line() const { return interrupt_line_; }
     void set_interrupt_line(u8 line) { interrupt_line_ = line; }
@@ -46,6 +46,16 @@ public:
 
     virtual void pci_reset() {}
     virtual void on_bar_written(u8, u32, u32) {}
+    // The 82443BX Device 1 configuration space disappears when PMCR[1]
+    // (AGP_DIS, a strap) is set: reads return all ones and writes are ignored.
+    [[nodiscard]] virtual bool config_space_enabled() const { return true; }
+    // True when the device implements byte/word configuration writes with
+    // their own W1C semantics and must not be reached through a dword
+    // read-modify-write (which would clear unrelated status bits).
+    [[nodiscard]] virtual bool config_partial_writes_are_native() const { return false; }
+    // Called on the host bridge when a configuration cycle it generated is
+    // master-aborted (no device owns the IDSEL), so PCISTS.RMAS can be set.
+    virtual void on_config_master_abort() {}
 
 protected:
     u8 cfg_[256]{};
@@ -67,8 +77,11 @@ class PciBus : public IoDevice {
     friend class StateCodec;
 public:
     PciBus();
-    void add_device(PciDevice* dev, int dev_num, int fn = 0);
+    void add_device(PciDevice* dev, int dev_num, int fn = 0, int bus_num = 0);
     [[nodiscard]] PciDevice* find(int bus, int dev, int fn) const;
+    // Resolves a configuration cycle through the 82443BX Device 1 virtual
+    // PCI-to-PCI bridge: bus 0 is the primary PCI bus, SBUSN..SUBUSN is AGP.
+    [[nodiscard]] PciDevice* find_config_target(int bus, int dev, int fn) const;
     [[nodiscard]] PciDevice* find_vendor(u16 vendor, u16 device) const;
     [[nodiscard]] std::vector<PciDevice*> devices() const;
     [[nodiscard]] u32 config_address() const { return address_; }

@@ -45,14 +45,55 @@ extended bank). Образ читается после начального сб
 (таблица разделов MBR, раздел FAT16), подключается опцией `--hdd FILE` как
 Primary Master (BIOS определяет его как `LBA, Mode 4, 524MB`; параметры primary
 master пишутся в CMOS при сбросе, поэтому C: переживает `Save & Exit Setup`).
-Текущее состояние исследования установки Windows 95 (что проверено и где
-именно остаётся блокер) описано в [docs/win95-blocker.md](docs/win95-blocker.md).
-Ошибка `SUWIN caused a General Protection Fault in module SETUPX.DLL` на 19%
-исправлена: `RETF` на not-present LDT-селектор теперь оставляет кадр возврата
-для #NP-обработчика, и Setup доходит до диалога лицензии. Следующий GPF
-(`SYSDETMG.DLL` при анализе конфигурации и `WINSETUP` на 0147:00CA) — это
-call gate на ring-0 цель с RPL=3: RPL цели gate больше не сравнивается с
-новым CPL. Разбор — в [docs/dosx-investigation.md](docs/dosx-investigation.md).
+Состояние исследования установки Windows 95 — в
+[docs/win95-blocker.md](docs/win95-blocker.md) и
+[docs/dosx-investigation.md](docs/dosx-investigation.md).  Исправления CPU,
+сделавшие установку работоспособной: `RETF` на not-present LDT-селектор
+оставляет кадр возврата для #NP-обработчика (SUWIN на 19%), а call gate на
+ring-0 цель с RPL=3 больше не сравнивает RPL цели с новым CPL (SYSDETMG,
+WINSETUP на 0147:00CA).  После них Setup проходит лицензию, анализ
+конфигурации, полное копирование файлов и финальные страницы мастера;
+установка с диска `C:\Isos\Windows95OSR2.iso` на чистый
+`assets\hdd\win95-hdd.img` доходит до перезагрузки.  Установленная Windows 95
+грузится до рабочего стола в Normal режиме — и с HDD (пункт 13 в run.bat, без
+дискеты, F1 мимо «Floppy disk(s) fail»), и с дискеты MS-DOS 7 (`c:` → `win`).
+Этому мешали три дефекта эмулятора, найденные по трассам POST и GUI-фазы:
+область сохранения состояния SMM лежала не в верхних 512 байтах SMRAM, и
+Award POST не мог перенести SMBASE из `30000h` в `0A0000h`; логика SMI
+PIIX4 после сброса была «разряжена» (нужна была запись EOS, а POST пишет
+APMC раньше), и первый SMI терялся; окно compatible SMRAM 440BX разбивало
+16/32-битные обращения к `A0000h` на байты, и команды движка S3 через
+MMIO-оверлей выполнялись как NOP — GDI ничего не рисовал.  Все три
+исправлены, каждый закрыт регрессионным тестом.  Подробности —
+[docs/dosx-investigation.md](docs/dosx-investigation.md), снимок —
+[docs/screens/win95-desktop.png](docs/screens/win95-desktop.png).
+Сессию завершайте через «Пуск → Завершение работы» и закрывайте окно после
+того, как экран погаснет.  Если закрыть окно при работающей Windows, следующий
+запуск печатает «Работа Windows завершена некорректно»: нажмите любую клавишу,
+в ScanDisk ответьте «Удалить» (L), затем «Без Undo» (S) — Windows загрузится
+в Normal режиме; после такого ремонта сообщение выводится ещё один раз
+(ScanDisk ошибок уже не находит).
+Диалог «Вставка
+диска» (создание системной дискеты) закрывайте клавишей Esc или кнопкой
+«Отмена».
+
+Установка Windows 98 SE идёт тем же пунктом 11 (`C:\Isos\win98se.iso`):
+после текстовой фазы наберите `c:` и `win`.  GUI-мастер открывается на
+странице «User Information».  Установленная Windows 98 с драйвером S3
+загружается до рабочего стола: раньше экран оставался чёрным, потому что
+драйвер S3 Windows 9x возит графический движок через MMIO-оверлей окна
+A0000h (Section 13.3.1, Table 13-1: GP_STAT `9AE8h` по адресу `A9AE8h`),
+а эмулятор отдавал там байты видеопамяти — драйвер вечно видел
+«движок занят» и не рисовал.  Теперь оверлей диспетчеризуется в движок.
+Подробности — [docs/s3.md](docs/s3.md).  Раньше здесь наступало зависание: VMM
+Windows 9x помечает NT=1 кадры V86, а эмулятор не сбрасывал NT при входе в
+обработчик прерывания/исключения.  Обработчик `pushf` возвращал NT=1 в
+кадр, `IRET` пытался выполнить вложенный task switch через пустую link-
+запись TSS и уходил в цикл #GP(0), пока ring-0 стек не переполнялся
+(`A fatal exception 0D at 0028:C00015E1 in VXD VMM(01)`).  Теперь NT
+сбрасывается по Intel SDM Vol. 3, 6.12.1.2; мастер принимает ввод и
+переходит к странице Product Key.  Подробности —
+[docs/dosx-investigation.md](docs/dosx-investigation.md).
 На запросе «Вставка диска» (создание системного диска Windows 95) выбирайте
 **Отмена**: установка продолжится без загрузочной дискеты. «OK» пытается
 форматировать A:, где лежит загрузочная дискета MS-DOS, и затирает её.
@@ -67,18 +108,28 @@ boot sector.
 (`CMOS[3Ch] & 80h`); если он включён, boot sector не запишется без
 подтверждения — см. [docs/cmos.md](docs/cmos.md#virus-warning-и-запись-boot-sector).
 
-Для уже установленной Windows 95 используйте пункт **12**: BIOS не
-передаёт управление MBR IDE-диска напрямую (`DISK BOOT FAILURE`), поэтому
-загрузочная дискета `assets\floppy\hddboot.img` читает MBR через INT 13h и
-передаёт управление ему. Дискету собирает
+После завершения установки Award BIOS загружает систему с IDE-диска
+напрямую: процедура INT 13h AH=00h (reset) после импульса SRST ждёт
+диагностический код `01h` в регистре Error ATA-устройства, и INT 19h
+передаёт управление MBR. Раньше модель возвращала там `00h`, BIOS сообщал
+«reset failed» и печатал `DISK BOOT FAILURE` — детали в
+[specs/ata-ide.md](specs/ata-ide.md). Пункт **12** остаётся запасным
+вариантом: загрузочная дискета `assets\floppy\hddboot.img` читает MBR через
+INT 13h и передаёт управление ему. Дискету собирает
 `python3 tools/make_hddboot_floppy.py`.
 
 Пункт 11 в `run.bat` — вариант установки: MS-DOS 7.
 Загрузочная дискета `assets\floppy\msdos7-win95.img` собирается
 `python3 tools/make_msdos7_floppy.py` (IO.SYS/MSDOS.SYS/COMMAND.COM из ISO,
-boot sector MSWIN4.1 из FORMAT.COM, HIMEM.SYS, QCDROM, MSCDEX). MS-DOS 7
-загружается до `A:\>`, CD виден как D:, Setup проходит лицензию и анализ
-конфигурации. При запросе «Вставка диска» выбирайте «Отмена».
+boot sector MSWIN4.1 из FORMAT.COM, HIMEM.SYS, QCDROM, MSCDEX). На диске
+OSR2.5 файлы лежат не в корне: `WIN95\FORMAT.COM` — отдельный файл, а
+`command.com`/`winboot.sys` (это IO.SYS) и `himem.sys` — внутри
+`WIN95\PRECOPY1.CAB` и `WIN95\WIN95_02.CAB`. Скрипт сам обходит дерево ISO и
+распаковывает кабинеты (`expand.exe` в Windows, `cabextract` в Linux/WSL);
+пути по умолчанию — `C:\Isos\Windows95OSR2.iso` и
+`download\DOS Drivers.zip`. MS-DOS 7 загружается до `A:\>`, CD виден как D:,
+Setup проходит лицензию и анализ конфигурации. При запросе «Вставка диска»
+выбирайте «Отмена».
 Отдельный `run-world9.bat` запускает игровую FreeDOS-дискету
 `assets\floppy\freedos-games-cd.img` (HIMEMX + `MOUSE.COM`/`MOUSE.INI` + QCDROM + MSCDEX)
 и диск `C:\Isos\WORLD9`: CD виден как D:, жёсткий диск — как C:.
@@ -178,7 +229,7 @@ pressed ctrl+alt+del
 
 Команды: `help`, `status`, `devices`, `floppy [a|b] status|insert|eject`,
 `cdrom status|insert|eject`, `insert`, `eject`, `images`, `key`, `type`,
-`screenshot`, `text`, `cmos`, `perf`, `save`, `load`, `quicksave`, `quickload`,
+`screenshot`, `text`, `cmos`, `perf`, `trace`, `save`, `load`, `quicksave`, `quickload`,
 `pause`, `resume`, `step`, `reset`, `flush`, `version`, `quit`. В панели работают `Tab` (дополнение команд и путей),
 `Up`/`Down` (история), `PgUp`/`PgDn` (прокрутка), `Ctrl+L` (очистка),
 `Esc` (закрыть).
@@ -207,6 +258,13 @@ ATAPI-устройством и отвечает `NOT READY / 3Ah`, пока л�
   отдельным счётчиком реальных кадров гостя (`guest fps`) и графиком кадров
   с линией бюджета 60 Гц. Позволяет увидеть, какая модель съедает кадр
   хоста; см. [docs/perf.md](docs/perf.md).
+- **Трассировка I/O, MMIO, DMA и IRQ**: `--trace-io`/`--trace-mmio` (без
+  аргумента — все адреса), `--trace-dma` и `--trace-irq` логируют циклы
+  шины, переносы DMA и изменения/выдачу линий IRQ. Для записей видны
+  адрес/порт, направление, размер, значение, регион/канал и `CS:EIP`;
+  диапазоны, направления, задержка и лимит настраиваются, вывод — в stderr
+  или файл. На ходу управляется командой `trace`; см.
+  [docs/debugging.md](docs/debugging.md#трассировка-io-mmio-dma-и-irq).
 - Интерпретатор IA-32: real mode, protected mode, полноценный V86-monitor
   (IDT/TSS, стек ring 0, IOPL-проверки, возврат через IRET), VME
   (CR4.VME, interrupt redirection bitmap, VIF/VIP), сегментация, GDT/LDT,
@@ -214,12 +272,26 @@ ATAPI-устройством и отвечает `NOT READY / 3Ah`, пока л�
   SYSENTER/SYSEXIT, call/task gates, 16/32-битные TSS, debug-регистры,
   machine check, performance counters, APIC, FPU (x87), MMX, строковые
   операции, REP/REPZ/REPNE.
-- i440BX/PIIX4: PCI config mechanism #1, BAR-ы, PIC, PIT, RTC/CMOS, DMA,
-  8042, SMBus + SPD EEPROM, LM78 (ISA 290h и SMBus 2Dh: мониторинг
+- i440BX/PIIX4: полный регистровый файл 82443BX Device 0/1 (PCICMD/PCISTS,
+  APBASE+APSIZE, NBXCFG/DRAMC/DRAMT/PAM/DRB/FDHC/MBSC/SMRAM/ESMRAMC/RPS/
+  SDRAMC/PGPOL/PMCR/SCRR, EAP/ERRCMD/ERRSTS, AGPCMD/AGPCTRL/ATTBASE, MBFS,
+  BSPAD, DWTC/DRTC с TLOCK, BUFFC), декодирование системной карты (DRB/TOM,
+  дыры FDHC, PAM, совместимый и расширенный SMRAM/TSEG, окна AGP, APIC/High
+  BIOS), GART-трансляция графической апертуры с GTLB и SERR# в PIIX4,
+  PM2_CTL (0022h) под управлением PMCR.SCRE, PCI config mechanism #1 с
+  маршрутизацией Type 1 через виртуальный PCI-to-PCI мост Device 1.
+  PIIX4: BAR-ы, PIC, PIT, RTC/CMOS, DMA,
+  8042, SMBus host/slave + SPD EEPROM, LM78 (ISA 290h и SMBus 2Dh: мониторинг
   температуры/напряжений/вентиляторов, WATCHDOG, POST RAM, прерывания),
-  PM-блок, порт 0x92 (A20/INIT), CF9h (RCPU,
-  SRST: INIT или hard reset), ELCR. Hard reset сохраняет DRAM и CMOS, чтобы
-  Award мог пройти тёплый POST после «Save & Exit Setup».
+  полный PM/ACPI-блок (PMSTS/PMEN/PMCNTRL/PMTMR, GPSTS/GPEN, GLBSTS/GLBEN/
+  GLBCTL, DEVSTS/DEVCTL, GPIO, SMI/SCI, global standby и device idle/trap
+  мониторы), PIRQ-стеринг, NMI (SERR#/IOCHK#), APM (B2h/B3h), alternate
+  access shadow-регистры, suspend/resume (POS/STR/STD) с сигналами
+  SUS_STAT/SUS[A:C], порт 0x92 (A20/INIT), CF9h (RCPU, SRST: INIT или hard
+  reset), ELCR. UHCI USB-контроллер (function 2): frame list, QH/TD,
+  control/bulk/interrupt транзакции, root hub на два порта, LEGSUP.
+  IDE function 1: IDETIM/SIDETIM/UDMACTL/UDMATIM. Hard reset сохраняет DRAM
+  и CMOS, чтобы Award мог пройти тёплый POST после «Save & Exit Setup».
 - S3 Trio64: VGA-плоскости, text 720×400, mode 13h/12h, linear modes,
   palette/DAC, S3 unlock, packed MMIO 2D engine (fill/blit/line).
 - Voodoo SST-1: PCI 121a:0001, 16 MiB BAR, регистровый файл, triangle setup,
@@ -273,7 +345,7 @@ ATAPI-устройством и отвечает `NOT READY / 3Ah`, пока л�
 ./build/oldbox_tests
 ```
 
-Покрытие: 495 тестов — ALU/флаги всех размеров с эталонной моделью,
+Покрытие: 583 теста — ALU/флаги всех размеров с эталонной моделью,
 ADC/SBB с граничным переносом, MUL/IMUL/DIV/IDIV, BCD (DAA/DAS полным
 перебором, AAA/AAS/AAM/AAD), сдвиги/вращения и их флаги, bit scan и
 BT/BTS/BTR/BTC со знаковыми смещениями, SETcc/CMOVcc, строковые операции
@@ -284,7 +356,9 @@ PGE/PVI/AC, machine check, MTRR/perf MSR, APIC priority/timer, SMM
 (LDT/auto-HALT/NMI), x87 FPREM/FSINCOS/FPTAN/FXTRACT, 16/32-битные
 real/protected форматы FPU environment, paging 4K/PSE/PAE,
 page-fault error code, MSR/CPUID/SYSENTER, I/O-привилегии и bitmap,
-A20/port 0x92/8042, PCI/BAR, Voodoo-растеризация, S3/VGA (CRTC
+A20/port 0x92/8042, PCI/BAR, полный регистровый файл и адресный декодер
+82443BX (Device 0/1, PAM/FDHC/SMRAM/TSEG/AGP-окна/апертура с GART,
+PM2_CTL, W1C/lock-семантика), Voodoo-растеризация, S3/VGA (CRTC
 start/cursor high/low, byte mode, CR9 DBL SCN), клавиатура (SDL scancode ->
 PC set 1, E0-расширенные стрелки/модификаторы), PIT/PC Speaker
 (униполярный динамик, 70 Гц огибающая, таймлайн порта 61h), S3 atomic palette
@@ -337,7 +411,16 @@ SB16/EMU8000/OPL3, CMOS/NVRAM (оба банка PIIX4, RTCCFG/lock, сохра�
 - [docs/windows.md](docs/windows.md) — сборка под Windows (Visual Studio 2026,
   CMake presets, статический SDL3).
 - [docs/debugging.md](docs/debugging.md) — отладочные опции: `--exc-trace`,
-  `--break CS[:IP]`, `--trace-cs`, `--watch-phys`, `--dump-phys`.
+  `--break CS[:IP]`, `--trace-cs`, `--watch-phys`, `--dump-phys`,
+  `--trace-io`/`--trace-mmio`/`--trace-dma`/`--trace-irq` и `trace`.
+- [docs/piix4.md](docs/piix4.md) — что из даташита PIIX4 реализовано:
+  регистры всех четырёх PCI-функций, PM/ACPI, SMI/SCI, device monitors,
+  SMBus host/slave, UHCI, alternate access и известные ограничения.
+- [specs/piix.md](specs/piix.md) — даташит Intel 82371AB (PIIX4), переведённый
+  в Markdown: регистровые таблицы и все рисунки (`specs/img/piix-*`).
+- [specs/i440bx.md](specs/i440bx.md) — даташит Intel 82443BX (440BX AGPset),
+  переведённый в Markdown: карта регистров Device 0/1, таблицы сигналов с
+  bit-field-матрицами и все рисунки (`specs/img/i440bx-*`).
 
 ## Ограничения
 
@@ -347,6 +430,10 @@ SB16/EMU8000/OPL3, CMOS/NVRAM (оба банка PIIX4, RTCCFG/lock, сохра�
   реализованы; упрощён порядок редких ошибок #TS/#GP при повреждённых TSS и
   VME method 3 для аппаратных прерываний.
 - SSE/FXSR не эмулируются (у выбранных Klamath/Deschutes их нет).
+- PIIX4: serial IRQ-кадры, PC/PCI и distributed DMA, I/O APIC (вне чипа),
+  реальный останов тактов CPU при clock control и memory-мониторинг
+  устройств 11–13 не моделируются; SMBus завершает транзакцию синхронно.
+  Подробности — [docs/piix4.md](docs/piix4.md).
 - AWE64 Gold ROM (4 MiB) отсутствует в `specs/`; по умолчанию загружается
   1 MiB E-mu GM SoundFont [assets/audio/1mgm.sf2](assets/audio/1mgm.sf2),
   из которого собирается wavetable-банк EMU8000. Если файл не найден,

@@ -1,5 +1,6 @@
 #pragma once
 #include "common.hpp"
+#include "trace.hpp"
 
 namespace oldbox {
 
@@ -46,6 +47,7 @@ struct DebugBreakpoint {
     u32 cs = 0;
     u32 ip = 0;
     bool has_ip = false;
+    double after = 0;   // armed once this many emulated seconds have elapsed
 };
 
 struct SystemConfig {
@@ -91,6 +93,10 @@ struct SystemConfig {
     double type_delay = 3.0;
     double enter_every = 0.0; // scripted Enter cadence after enter_start
     double enter_start = 0.0; // first Enter time (default: type_delay + 8)
+    // Scripted key combos (console `key` syntax, e.g. "alt+l"): --key COMBO
+    // queues a press at the most recent --key-at time (default type_delay).
+    std::vector<std::pair<double, std::string>> scripted_keys;
+    double key_at = -1.0;
     bool dump_pcs = false;
     bool dump_control = false;
     bool stop_mkdir = false;
@@ -122,6 +128,9 @@ struct SystemConfig {
     std::optional<u32> watch_cs;                  // only log writes made by this CS selector
     std::string dump_phys_path;
     std::string trace_file;                        // write filtered trace here at exit
+    // Configurable I/O-port and MMIO device-register access tracing
+    // (--trace-io/--trace-mmio, see docs/debugging.md).
+    AccessTraceConfig access_trace;
 };
 
 struct CommandLine {

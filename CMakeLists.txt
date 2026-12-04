@@ -38,6 +38,7 @@ add_library(oldbox_core STATIC
     src/cpu_jit.cpp
     src/config.cpp
     src/bus.cpp
+    src/trace.cpp
     src/flash.cpp
     src/pci.cpp
     src/cpu.cpp
@@ -53,6 +54,7 @@ add_library(oldbox_core STATIC
     src/keymap.cpp
     src/i440bx.cpp
     src/piix4.cpp
+    src/usb.cpp
     src/pic.cpp
     src/pit.cpp
     src/rtc.cpp
@@ -123,11 +125,11 @@ endif()
 
 if(OLDBOX_BUILD_TESTS)
     enable_testing()
-    add_executable(oldbox_tests tests/test_main.cpp tests/test_cpu.cpp tests/test_cpu_audit.cpp tests/test_cpu_instructions.cpp tests/test_cpu_modes.cpp tests/test_cpu_system.cpp tests/test_cpu_fpu.cpp tests/test_cpu_dcache.cpp tests/test_cpu_jit.cpp tests/test_cpu_jit_fuzz.cpp tests/test_io.cpp tests/test_voodoo.cpp
+    add_executable(oldbox_tests tests/test_main.cpp tests/test_cpu.cpp tests/test_cpu_audit.cpp tests/test_cpu_instructions.cpp tests/test_cpu_modes.cpp tests/test_cpu_system.cpp tests/test_cpu_fpu.cpp tests/test_cpu_dcache.cpp tests/test_cpu_jit.cpp tests/test_cpu_jit_fuzz.cpp tests/test_io.cpp tests/test_trace.cpp tests/test_voodoo.cpp
         tests/test_s3.cpp tests/test_audio.cpp tests/test_audio_config.cpp tests/test_opl_timing.cpp tests/test_opl_envelope.cpp tests/test_storage.cpp tests/test_devices.cpp
         tests/test_chipset.cpp
         tests/test_keyboard.cpp tests/test_machine.cpp tests/test_console.cpp tests/test_perf.cpp
-        tests/test_state.cpp)
+        tests/test_usb.cpp tests/test_state.cpp)
     target_link_libraries(oldbox_tests PRIVATE oldbox_core)
     target_include_directories(oldbox_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     oldbox_warnings(oldbox_tests)

@@ -41,10 +41,11 @@ Machine::Machine(SystemConfig cfg)
                                 : (cfg_.cpu == CpuModel::pentium2_333 ? 64u : 48u)),
       ram_mb_(cfg_.memory.size_mb),
       bus_(cfg_.memory.size_mb * megabyte),
+      access_trace_(cfg_.access_trace),
       pci_(),
       cpu_(bus_, sched_mhz_, cfg_.cpu == CpuModel::pentium2_333),
       northbridge_(bus_, cfg_.memory.size_mb),
-      agp_(bus_),
+      agp_(bus_, &northbridge_),
       piix4_(bus_, sched_mhz_, cfg_.memory.size_mb, [this](bool hard) {
           pending_reset_ = true;
           pending_reset_hard_ = hard;
@@ -54,14 +55,32 @@ Machine::Machine(SystemConfig cfg)
       voodoo_(cfg_.video.voodoo_enabled ? std::make_unique<Voodoo>(bus_, cfg_.video.voodoo_memory_mb) : nullptr),
       ata_(bus_, [this](int irq, bool level) { piix4_.pic().set_line(irq, level); }),
       floppy_(bus_, piix4_.dma(), [this](int irq, bool level) { piix4_.pic().set_line(irq, level); }),
-      usb_(bus_) {
+      usb_(bus_, &piix4_) {
+    usb_.set_cpu_mhz(sched_mhz_);
     cpu_.set_tsc_mhz(cpu_mhz_);
+    // The north bridge owns the SMRAM/SMM decode (it needs to know whether
+    // the CPU is in SMM), drives SERR# into the PIIX4 NMI logic, and uses the
+    // Device 1 BCTRL/MBASE/PMBASE registers for AGP address decoding.
+    northbridge_.set_smm_source([this]() { return cpu_.in_smm(); });
+    northbridge_.set_serr_callback([this](bool asserted) { piix4_.set_serr(asserted); });
+    northbridge_.set_agp_bridge(&agp_);
     // Guest cycles -> emulated seconds for the performance counters.
     perf().set_guest_hz(u64(sched_mhz_) * 1'000'000ull);
     piix4_.pit().set_cycle_source([this]() { return cpu_.state().cycles; });
     cpu_.set_interrupt_ack([this]() { return piix4_.pic().acknowledge(); });
     cpu_.set_tick_callback([this](u64 now) { cpu_tick_cb(now); });
     piix4_.pic().set_pending_callback([this](bool line) { cpu_.set_irq_line(line); });
+    // The PIIX4 SMI# output drives the CPU's SMI input (SMI assertion
+    // semantics are edge-like: refresh_smi() invokes this once per pending
+    // event and clears the internal asserted flag).  Without this wire SMM
+    // can never run: the Award APM handler writes an APM command to port
+    // B2h and waits for its SMM handler to signal completion, so any guest
+    // that uses APM (Windows 95 first boot) stalls forever inside the BIOS
+    // wait loop.
+    piix4_.set_smi_callback([this]() { cpu_.request_smi(); });
+    bus_.set_io_observer([this](u16 port, bool write, u8 value) {
+        piix4_.notify_io(port, write, value);
+    });
     // Any master writing guest memory (the CPU itself, the 8237 DMA, bus
     // masters) invalidates the affected decode-cache pages.  An A20 toggle
     // changes the bytes behind every physical address above the gate, so the
@@ -132,6 +151,10 @@ if (cfg_.watch_phys) {
     if (cfg_.exc_trace) {
         cpu_.set_exception_hook([this](int vector, u32 error, u32 cs, u32 ip, u16 op) {
             static int shown = 0;
+            // --trace-start gates the exceptions as it gates the other
+            // traces: a busy guest raises hundreds of them per second, and the
+            // 512-record budget would be spent long before the moment of interest.
+            if (emulated_seconds() < cfg_.access_trace.start) return;
             if (shown >= 512) return;
             ++shown;
             const CpuState& s = cpu_.state();
@@ -147,30 +170,8 @@ if (cfg_.watch_phys) {
             if (shown == 512) std::fprintf(stderr, "EXC trace limit reached (512)\n");
         });
     }
-    if (cfg_.trace || cfg_.trace_cs || !cfg_.breakpoints.empty() || !cfg_.instr_log_path.empty() ||
-        std::getenv("OLDBOX_WATCH")) {
-        cpu_.set_trace([this](const CpuState& s, u16 op) {
-            if (std::getenv("OLDBOX_WATCH")) bus_.set_watch_pc(s.seg[1].selector, u16(s.eip));
-            const u32 cs_sel = s.seg[1].selector;
-            if ((cfg_.trace || cfg_.trace_cs) && (!cfg_.trace_cs || cs_sel == *cfg_.trace_cs)) {
-                trace_history_.push_back(std::format(
-                    "{:04x}:{:08x} op={:04x} ax={:04x} bx={:04x} cx={:04x} dx={:04x} "
-                    "sp={:04x} bp={:04x} si={:04x} di={:04x} fl={:04x} ds={:04x} es={:04x}",
-                    cs_sel, s.eip, op,
-                    s.gpr[0] & 0xffff, s.gpr[3] & 0xffff, s.gpr[1] & 0xffff, s.gpr[2] & 0xffff,
-                    s.gpr[4] & 0xffff, s.gpr[5] & 0xffff, s.gpr[6] & 0xffff, s.gpr[7] & 0xffff,
-                    s.eflags & 0xffff, s.seg[3].selector, s.seg[0].selector));
-                while (trace_history_.size() > 8192) trace_history_.pop_front();
-            }
-            for (const auto& bp : cfg_.breakpoints) {
-                if (bp.cs == cs_sel && (!bp.has_ip || bp.ip == (s.eip & 0xffffu))) {
-                    debug_report(bp.has_ip ? "breakpoint CS:IP" : "first entry into CS", s);
-                    running_ = false;
-                    return;
-                }
-            }
-        });
-    }
+    refresh_cpu_trace_hook();
+    apply_access_trace_config();
     load_firmware();
     setup_pci();
     map_devices();
@@ -187,6 +188,111 @@ if (cfg_.watch_phys) {
 
 
 Machine::~Machine() = default;
+
+void Machine::set_access_trace_config(AccessTraceConfig config) {
+    access_trace_.set_config(std::move(config));
+    apply_access_trace_config();
+}
+
+void Machine::apply_access_trace_config() {
+    if (access_trace_.tracing_bus()) {
+        bus_.set_access_trace([this](const BusAccess& access) {
+            BusAccess record = access;
+            // Bus fills the debug-watch PC (the previous instruction).  For
+            // the register trace use the instruction that is executing now.
+            record.cs = cpu_.current_instruction_cs();
+            record.eip = cpu_.current_instruction_ip();
+            access_trace_.on_access(record, emulated_seconds());
+        });
+    } else {
+        bus_.set_access_trace({});
+    }
+
+    // DMA and IRQ events come from their models rather than the Bus.  Attach
+    // their observers only while the corresponding target exists, so an
+    // I/O-only trace does not pay for every floppy/audio DMA byte.
+    if (access_trace_.tracing_dma()) {
+        piix4_.dma().set_trace_callback(
+            [this](int channel, bool write, u32 address, u32 value, u8 size, bool terminal) {
+                access_trace_.on_dma(channel, write, address, value, size, terminal,
+                                     emulated_seconds());
+            });
+    } else {
+        piix4_.dma().set_trace_callback({});
+    }
+    if (access_trace_.tracing_irq()) {
+        piix4_.pic().set_line_trace([this](int irq, bool level) {
+            access_trace_.on_irq_line(irq, level, emulated_seconds());
+        });
+        piix4_.pic().set_ack_trace([this](int irq, int vector, bool spurious) {
+            access_trace_.on_irq_ack(irq, vector, spurious, emulated_seconds());
+        });
+    } else {
+        piix4_.pic().set_line_trace({});
+        piix4_.pic().set_ack_trace({});
+    }
+    refresh_cpu_trace_hook();
+}
+
+void Machine::refresh_cpu_trace_hook() {
+    const bool needed = cfg_.trace || cfg_.trace_cs || !cfg_.breakpoints.empty() ||
+                        !cfg_.instr_log_path.empty() || std::getenv("OLDBOX_WATCH");
+    if (needed && !cpu_trace_hook_installed_) install_cpu_trace_hook();
+    else if (!needed && cpu_trace_hook_installed_) {
+        cpu_.set_trace({});
+        cpu_trace_hook_installed_ = false;
+    }
+}
+
+void Machine::install_cpu_trace_hook() {
+    cpu_trace_hook_installed_ = true;
+    cpu_.set_trace([this](const CpuState& s, u16 op) {
+        // Bus uses this for its own debug watch.  It is one store pair per
+        // instruction and only runs while one of the debug features is active.
+        bus_.set_watch_pc(s.seg[1].selector, u16(s.eip));
+        const u32 cs_sel = s.seg[1].selector;
+        if ((cfg_.trace || cfg_.trace_cs) && (!cfg_.trace_cs || cs_sel == *cfg_.trace_cs)) {
+            trace_history_.push_back(std::format(
+                "{:04x}:{:08x} op={:04x} ax={:04x} bx={:04x} cx={:04x} dx={:04x} "
+                "sp={:04x} bp={:04x} si={:04x} di={:04x} fl={:04x} ds={:04x} es={:04x}",
+                cs_sel, s.eip, op,
+                s.gpr[0] & 0xffff, s.gpr[3] & 0xffff, s.gpr[1] & 0xffff, s.gpr[2] & 0xffff,
+                s.gpr[4] & 0xffff, s.gpr[5] & 0xffff, s.gpr[6] & 0xffff, s.gpr[7] & 0xffff,
+                s.eflags & 0xffff, s.seg[3].selector, s.seg[0].selector));
+            while (trace_history_.size() > 8192) trace_history_.pop_front();
+        }
+        if (!cfg_.instr_log_path.empty()) {
+            // --instr-log: full-width register log of every instruction from
+            // --trace-start on; --trace-limit bounds it and stops the machine
+            // so that --save-state/--dump-phys capture that exact instant.
+            if (emulated_seconds() >= cfg_.access_trace.start) {
+                const u32 limit = cfg_.access_trace.limit;
+                if (limit && instr_history_.size() >= limit) {
+                    std::fprintf(stderr, "oldbox: --instr-log reached --trace-limit %u at %.6f s\n",
+                                 limit, emulated_seconds());
+                    running_ = false;
+                    return;
+                }
+                instr_history_.push_back(std::format(
+                    "t={:.6f} {:04x}:{:08x} op={:04x} eax={:08x} ecx={:08x} edx={:08x} ebx={:08x} "
+                    "esp={:08x} ebp={:08x} esi={:08x} edi={:08x} fl={:08x} ds={:04x} es={:04x} "
+                    "fs={:04x} gs={:04x} ss={:04x}",
+                    emulated_seconds(), cs_sel, s.eip, op,
+                    s.gpr[0], s.gpr[1], s.gpr[2], s.gpr[3], s.gpr[4], s.gpr[5], s.gpr[6], s.gpr[7],
+                    s.eflags, s.seg[3].selector, s.seg[0].selector, s.seg[4].selector,
+                    s.seg[5].selector, s.seg[2].selector));
+            }
+        }
+        for (const auto& bp : cfg_.breakpoints) {
+            if (bp.cs == cs_sel && (!bp.has_ip || bp.ip == (s.eip & 0xffffu)) &&
+                emulated_seconds() >= bp.after) {
+                debug_report(bp.has_ip ? "breakpoint CS:IP" : "first entry into CS", s);
+                running_ = false;
+                return;
+            }
+        }
+    });
+}
 
 void Machine::save_state(const std::string& path) const { save_machine_state(*this, path); }
 void Machine::load_state(const std::string& path) { load_machine_state(*this, path); }
@@ -286,6 +392,9 @@ void Machine::map_devices() {
     // data register.  The same chip is also reachable through the PIIX4
     // SMBus at its serial address (2Dh at power on).
     bus_.map_io(Lm78::kIsaBase, 8, &lm78_, "LM78 hardware monitor");
+    // PM2_CTL is decoded by the north bridge only while PMCR.SCRE = 1;
+    // otherwise the port is an unclaimed PCI I/O location (reads 0xFF).
+    bus_.map_io(0x22, 1, &northbridge_, "82443BX PM2_CTL");
     bus_.map_io(0x3b0, 0x10, &s3_, "S3 MDA/VGA");
     bus_.map_io(0x3c0, 0x20, &s3_, "S3 VGA");
     bus_.map_io(0x1f0, 8, &ata_, "ATA primary");
@@ -332,7 +441,12 @@ void Machine::map_bios() {
     bus_.unmap(0, ram_mb_ * megabyte);
     bus_.map_ram(0x000000, 0x0a0000, bus_.ram_data());
     legacy_vga_ = std::make_unique<S3Trio64::Window>(s3_, S3Trio64::Window::legacy);
-    bus_.map_mmio(0x0a0000, 0x20000, legacy_vga_.get(), "S3 legacy VGA aperture");
+    // A0000h-BFFFFh is the compatible SMRAM window: while SMRAM decode is
+    // active for the access it comes from DRAM, otherwise it is the legacy
+    // VGA aperture (S3 on the reference board).
+    smram_window_ = std::make_unique<SmramWindow>(
+        northbridge_, bus_, legacy_vga_.get(), [this]() { return cpu_.in_smm(); });
+    bus_.map_mmio(0x0a0000, 0x20000, smram_window_.get(), "S3 legacy VGA / compatible SMRAM");
     apic_ = std::make_unique<LocalApic>([this](int v) { cpu_.request_apic(v); });
     bus_.map_mmio(0xfee00000, 0x1000, apic_.get(), "Local APIC");
     const u32 rom_size = flash_ ? flash_->size() : u32(bios_.size());
@@ -403,7 +517,7 @@ void Machine::reset() {
             std::memcpy(bus_.ram_data() + 0x100000 - shadow, flash_->data() + rom_size - shadow, shadow);
     }
     cpu_.reset();
-    bus_.set_a20(true);
+    // A20 is owned by the PIIX4 (port 92h combined with the 8042 gate).
     start_cycles_ = cpu_.state().cycles;
     log(LogLevel::info, "machine", "reset; CPU starts at F000:FFF0");
 }
@@ -459,6 +573,7 @@ void Machine::hard_reset() {
     piix4_.dma().reset();
     piix4_.keyboard().reset();
     piix4_.smbus().reset();
+    usb_.pci_reset();
     s3_.reset();
     s3_.set_text_mode();
     if (voodoo_) voodoo_->reset();
@@ -468,7 +583,6 @@ void Machine::hard_reset() {
     speaker_.reset();
     if (apic_) apic_->reset();
     cpu_.reset();
-    bus_.set_a20(true);
     start_cycles_ = cpu_.state().cycles;
     log(LogLevel::info, "machine", "hard reset; CPU starts at F000:FFF0 (DRAM and CMOS preserved)");
 }
@@ -525,6 +639,10 @@ void Machine::tick_devices(u64 cycles) {
     // (S3Trio64::render_frame, Voodoo::update_output, ...), so no node is
     // counted twice.
     piix4_.tick(cycles);
+    {
+        PerfScope scope(PerfNode::Chipset);
+        usb_.tick(cycles); // UHCI frame timer and schedule execution
+    }
     {
         // The LM78 has its own ~1 s monitoring loop, independent of SYSCLK;
         // its timers advance from the same emulated time base as the RTC.
@@ -713,6 +831,7 @@ std::string Machine::status_text() const {
     o << std::format("BIOS    {} bytes {}\n", bios_.size(), vga_bios_.empty() ? "(no VGA ROM)" : "(S3 Trio64 ROM loaded)");
     o << std::format("Video   S3 Trio64 {} MiB, {}\n", cfg_.video.s3_memory_mb,
                      voodoo_ ? std::format("Voodoo {} MiB", cfg_.video.voodoo_memory_mb) : "no Voodoo");
+    o << "Mode    " << s3_.status() << "\n";
     o << std::format("Audio   {}\n", audio_ ? audio_->status() : "disabled");
     o << std::format("Storage {}\n", ata_.status());
     o << std::format("Floppy  {}\n", floppy_.status());

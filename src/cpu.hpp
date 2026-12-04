@@ -226,6 +226,11 @@ public:
     void sync_tick_reference(u64 now) { tick_last_ = now; }
     [[nodiscard]] bool tick_check(); // true when the 512-cycle boundary fired
     void set_control_trace(std::function<void(std::string)> cb) { control_trace_ = std::move(cb); }
+    // The instruction currently being interpreted.  Unlike state().eip (which
+    // points past the decoded opcode/operands after a bus cycle), this is the
+    // address of the instruction that issued the access.
+    [[nodiscard]] u16 current_instruction_cs() const { return opcode_cs_; }
+    [[nodiscard]] u32 current_instruction_ip() const { return opcode_ip_; }
     // Called from the exception path before the CPU state is modified, so the
     // callback sees the faulting CS:IP, opcode and error code.
     using ExceptionHook = std::function<void(int vector, u32 error, u32 cs, u32 ip, u16 op)>;

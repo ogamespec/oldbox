@@ -1,4 +1,5 @@
 #include "tests/test.hpp"
+#include "console.hpp"
 #include "machine.hpp"
 #include <chrono>
 #include <cstdlib>
@@ -237,6 +238,245 @@ TEST(machine_populates_award_primary_master_cmos) {
     CHECK_EQ(machine.cmos(0x2d), machine.ata().hdd_spt());
 }
 
+TEST(apm_command_port_b2_asserts_smi_and_rsm_returns) {
+    // Windows 95 first boot stalls when the PIIX4 SMI# output never reaches
+    // the CPU: its APM handler writes the APM command to port B2h (GLBSTS
+    // APM_STS) and the Award BIOS then waits inside its PM state machine for
+    // the SMM handler to signal completion.  With the PIIX4 -> CPU SMI wire
+    // missing, SMM could never run and the wait never finished.  This test
+    // programs the SMI path exactly like Award POST does and checks that the
+    // CPU takes the SMI, executes the handler at SMBASE+8000h, saves its
+    // state at SMBASE and RSM returns it.
+    SystemConfig cfg;
+    cfg.headless = true;
+    cfg.no_sdl_audio = true;
+    cfg.audio.enabled = false;
+    cfg.video.voodoo_enabled = false;
+    Machine machine(cfg);
+    machine.reset();
+
+    // The PM function lives at bus 0, device 7, function 3 (CF8 BDF bits:
+    // enable | bus | dev<<11 | fn<<8 | offset).  Award POST arms the APM
+    // command monitor with DEVACTB.APMC_EN (58h, bit 25, datasheet 7.1.16)
+    // and maps the PM register block via PMBA + PMREGMISC.PMIOSE.
+    machine.bus().io_write32(0xcf8, 0x80003b40u);
+    machine.bus().io_write32(0xcfc, 0x00004000u); // PMBA = 4000h
+    machine.bus().io_write32(0xcf8, 0x80003b80u);
+    machine.bus().io_write8(0xcfc, 0x01);         // PMREGMISC.PMIOSE
+    machine.bus().io_write32(0xcf8, 0x80003b58u);
+    machine.bus().io_write32(0xcfc, 1u << 25);    // APMC_EN
+    machine.bus().io_write32(0xcf8, 0x80003b58u);
+    CHECK_EQ(machine.bus().io_read32(0xcfc) & (1u << 25), 1u << 25);
+    // GLBCTL (PMBASE+28h): SMI_EN (bit 0) + EOS (bit 16, datasheet 7.2.13).
+    machine.bus().io_write32(0x4028, (1u << 0) | (1u << 16));
+
+    // SMM handler at SMBASE+8000h: store a marker relative to CS (the SMM
+    // code base, SMBASE), then RSM.  2E 66 C7 06 is "mov dword cs:[disp16],
+    // imm32" in the 16-bit SMM environment; the store lands at physical
+    // SMBASE+4000h = 34000h, far from the POST scratch RAM.
+    const u8 handler[] = {0x2e, 0x66, 0xc7, 0x06, 0x00, 0x40,
+                          0x78, 0x56, 0x34, 0x12, 0x0f, 0xaa};
+    for (unsigned i = 0; i < sizeof(handler); ++i)
+        machine.bus().write8(0x30000u + 0x8000u + i, handler[i]);
+
+    machine.bus().io_write8(0xb2, 0x60);          // APM command -> APM_STS
+    CHECK(machine.bus().io_read8(0x4018) & 0x20); // GLBSTS.APM_STS is set
+    machine.run_slice(0.001);
+    // enter_smm saved the interrupted state in the save area SMBASE+FE00h..FFFFh
+    // (revision identifier at SMBASE+FEFCh), the handler stored the marker and
+    // RSM returned the CPU to the interrupted reset context.
+    CHECK_EQ(machine.bus().read32(0x34000u), 0x12345678u);
+    CHECK_EQ(machine.bus().read32(0x30000u + 0xfefcu), 0x00020001u);
+    CHECK(!machine.cpu().state().smm);
+    CHECK_EQ(machine.cpu().state().seg[1].selector, 0xf000u);
+}
+
+TEST(smm_state_save_lands_in_compatible_smram) {
+    // After the POST relocates SMBASE to 0A0000h, the processor's state-save
+    // cycles address 0AFE00h-0AFFFFh: the compatible SMRAM (A0000h-BFFFFh)
+    // that the 82443BX decodes only while the CPU is in SMM or while D_OPEN is
+    // set (82443BX datasheet, Table 4-4).  The save must run with the SMM
+    // decode active, or it goes to the VGA aperture and RSM restores nothing.
+    SystemConfig cfg;
+    cfg.headless = true;
+    cfg.no_sdl_audio = true;
+    cfg.audio.enabled = false;
+    cfg.video.voodoo_enabled = false;
+    Machine machine(cfg);
+    machine.reset();
+    const auto pci8 = [&](u32 address, u8 value) {
+        machine.bus().io_write32(0xcf8, address & ~3u);
+        machine.bus().io_write8(0xcfc + (address & 3u), value);
+    };
+    // G_SMRAME | D_OPEN to load the relocated handler at 0A0000h+8000h, then
+    // the register as the Award POST leaves it: G_SMRAME only.
+    pci8(0x80000072, 0x4a);
+    const u8 handler[] = {0x2e, 0x66, 0xc7, 0x06, 0x00, 0x40,
+                          0x78, 0x56, 0x34, 0x12, 0x0f, 0xaa};
+    for (unsigned i = 0; i < sizeof(handler); ++i)
+        machine.bus().write8(0xa8000u + i, handler[i]);
+    pci8(0x80000072, 0x0a);
+    machine.cpu().state().smbase = 0xa0000;
+    machine.bus().io_write32(0xcf8, 0x80003b40u);
+    machine.bus().io_write32(0xcfc, 0x00004000u); // PMBA = 4000h
+    machine.bus().io_write32(0xcf8, 0x80003b80u);
+    machine.bus().io_write8(0xcfc, 0x01);         // PMREGMISC.PMIOSE
+    machine.bus().io_write32(0xcf8, 0x80003b58u);
+    machine.bus().io_write32(0xcfc, 1u << 25);    // DEVACTB.APMC_EN
+    machine.bus().io_write32(0x4028, (1u << 0) | (1u << 16)); // GLBCTL: SMI_EN + EOS
+
+    machine.bus().io_write8(0xb2, 0x60);          // APM command -> SMI
+    machine.run_slice(0.001);
+    CHECK(!machine.cpu().state().smm);
+    CHECK_EQ(machine.cpu().state().smbase, 0xa0000u);
+    CHECK_EQ(machine.cpu().state().seg[1].selector, 0xf000u);
+    // D_OPEN reveals SMRAM: the handler's marker and the state save both went
+    // to the DRAM behind the compatible SMRAM window.
+    pci8(0x80000072, 0x4a);
+    CHECK_EQ(machine.bus().read32(0xa4000u), 0x12345678u);
+    CHECK_EQ(machine.bus().read32(0xafe00u + 0xfcu), 0x00020001u); // revision identifier
+    CHECK_EQ(machine.bus().read32(0xafe00u + 0xf8u), 0x000a0000u); // SMBASE field
+    CHECK_EQ(machine.bus().read32(0xafe00u + 0x1fcu), machine.cpu().state().cr0); // CR0
+    // The default-SMBASE area stays untouched: the save went to the relocated SMRAM.
+    CHECK_EQ(machine.bus().read32(0x30000u + 0xfefcu), 0u);
+}
+
+TEST(award_post_first_smi_relocates_handler_without_eos) {
+    // Award POST e000:a20d-a258: open SMRAM (72h <- 4Ah), copy a stub to the
+    // default SMBASE+8000h, write APMC with SMI_EN set and EOS never written
+    // (the routine at f000:8644 sets EOS only afterwards), then copy the real
+    // handler to 0A8000h and close SMRAM (72h <- 0Ah).  Every later SMI (for
+    // example VPOWERD's) must land in that handler, not in the conventional
+    // memory that DOS has long since reused.
+    SystemConfig cfg;
+    cfg.headless = true;
+    cfg.no_sdl_audio = true;
+    cfg.audio.enabled = false;
+    cfg.video.voodoo_enabled = false;
+    Machine machine(cfg);
+    machine.reset();
+    const auto pci8 = [&](u32 address, u8 value) {
+        machine.bus().io_write32(0xcf8, address & ~3u);
+        machine.bus().io_write8(0xcfc + (address & 3u), value);
+    };
+    pci8(0x80000072, 0x4a);
+    // The stub verbatim: mov eax,0a0000h / mov di,0fef8h / mov cs:[di],eax / rsm.
+    const u8 stub[] = {0x66, 0xb8, 0x00, 0x00, 0x0a, 0x00,
+                       0xbf, 0xf8, 0xfe,
+                       0x2e, 0x66, 0x89, 0x05,
+                       0x0f, 0xaa};
+    for (unsigned i = 0; i < sizeof(stub); ++i)
+        machine.bus().write8(0x30000u + 0x8000u + i, stub[i]);
+    machine.bus().io_write32(0xcf8, 0x80003b40u);
+    machine.bus().io_write32(0xcfc, 0x00004000u); // PMBA = 4000h
+    machine.bus().io_write32(0xcf8, 0x80003b80u);
+    machine.bus().io_write8(0xcfc, 0x01);         // PMREGMISC.PMIOSE
+    machine.bus().io_write32(0xcf8, 0x80003b58u);
+    machine.bus().io_write32(0xcfc, 1u << 25);    // DEVACTB.APMC_EN
+    CHECK_EQ(machine.bus().io_read8(0x402a), 0x00u); // GLBCTL reset value
+    machine.bus().io_write8(0x4028, 0x01);        // SMI_EN, EOS untouched
+    machine.bus().io_write8(0xb2, 0xff);          // f000:8646: out 0b2h,0ffh
+    machine.run_slice(0.001);
+    CHECK(!machine.cpu().state().smm);
+    CHECK_EQ(machine.cpu().state().seg[1].selector, 0xf000u);
+    // The stub ran at 38000h and moved SMBASE into the state-save map.
+    CHECK_EQ(machine.cpu().state().smbase, 0xa0000u);
+    CHECK_EQ(machine.bus().read32(0x30000u + 0xfef8u), 0x000a0000u);
+    CHECK_EQ(machine.bus().read32(0x30000u + 0xfefcu), 0x00020001u);
+
+    // The rest of the POST: real handler in compatible SMRAM, SMRAM closed.
+    const u8 handler[] = {0x2e, 0x66, 0xc7, 0x06, 0x00, 0x40,
+                          0x78, 0x56, 0x34, 0x12, 0x0f, 0xaa};
+    for (unsigned i = 0; i < sizeof(handler); ++i)
+        machine.bus().write8(0xa8000u + i, handler[i]);
+    pci8(0x80000072, 0x0a);
+    // f000:8535: APM_STS cleared, SMI_EN off, EOS set, SMI_EN back on.
+    machine.bus().io_write8(0x4018, 0x20);
+    machine.bus().io_write8(0x4028, 0x00);
+    machine.bus().io_write8(0x402a, 0x01);
+    machine.bus().io_write8(0x4028, 0x01);
+    // A driver's APM call: the SMI is serviced by the relocated handler.
+    machine.bus().io_write8(0xb2, 0x53);
+    machine.run_slice(0.001);
+    CHECK(!machine.cpu().state().smm);
+    CHECK_EQ(machine.cpu().state().seg[1].selector, 0xf000u);
+    CHECK_EQ(machine.cpu().state().smbase, 0xa0000u);
+    pci8(0x80000072, 0x4a);
+    CHECK_EQ(machine.bus().read32(0xa4000u), 0x12345678u);
+    CHECK_EQ(machine.bus().read32(0xafe00u + 0xfcu), 0x00020001u);
+}
+
+TEST(chipset_smram_window_keeps_vga_word_accesses_whole) {
+    // A0000h-BFFFFh is the 440BX compatible-SMRAM window; while SMRAM is not
+    // visible it forwards to the legacy VGA aperture.  The S3 runs one engine
+    // cycle per command-register write, so the window has to hand a word or a
+    // doubleword to the VGA side as a single access.  Split into bytes, the
+    // Windows 9x MMIO overlay (A0000h + register offset) executed only the low
+    // byte of every command -- each a NOP -- and the desktop was never drawn.
+    SystemConfig cfg;
+    cfg.headless = true;
+    cfg.no_sdl_audio = true;
+    cfg.audio.enabled = false;
+    cfg.video.voodoo_enabled = false;
+    Machine machine(cfg);
+    machine.reset();
+    Bus& bus = machine.bus();
+    S3Trio64& s3 = machine.s3();
+    const auto crtc = [&](u8 index, u8 value) { bus.io_write8(0x3d4, index); bus.io_write8(0x3d5, value); };
+    const auto seq = [&](u8 index, u8 value) { bus.io_write8(0x3c4, index); bus.io_write8(0x3c5, value); };
+    const auto attr = [&](u8 index, u8 value) { bus.io_write8(0x3c0, index); bus.io_write8(0x3c0, value); };
+    // 640x480x8 enhanced mode with MMIO enabled (CR53 bit 4), the register
+    // set the S3 Windows driver leaves behind.
+    crtc(0x38, 0x48); crtc(0x39, 0xa5);
+    crtc(0x11, 0x00);
+    crtc(0x31, 0x09); crtc(0x3a, 0x15); crtc(0x43, 0x00);
+    crtc(0x53, 0x10);
+    crtc(0x58, 0x13);
+    crtc(0x40, 0x31);
+    crtc(0x69, 0x00); crtc(0x6a, 0x00);
+    crtc(0x01, 0x4f); crtc(0x12, 0xdf); crtc(0x07, 0x1e); crtc(0x09, 0x00);
+    crtc(0x13, 0x50); crtc(0x51, 0x00); crtc(0x50, 0x00); crtc(0x67, 0x00);
+    seq(0x01, 0x01); seq(0x02, 0x0f); seq(0x04, 0x0e);
+    attr(0x10, 0x01);
+    bus.io_write8(0x4ae8, 0x31);
+
+    // Packed registers (ALT_*): one word write is one 5x4 fill.
+    bus.write32(0xaa6e8, 0x00000037);          // ALT_FRGD
+    bus.write32(0xa8134, 0x00270007);          // ALT_MIX: fg NEW, bg NEW
+    bus.write32(0xa8140, 0x0000a000);          // ALT_PIX_CNTL: fg mix always
+    bus.write32(0xa8148, (4u << 16) | 3u);     // ALT_PCNT: 5 x 4
+    bus.write32(0xa8100, (10u << 16) | 20u);   // ALT_CURXY: (20, 10)
+    bus.write16(0xa8118, 0x40b1);              // ALT_CMD: rectangle fill
+    for (int y = 0; y < 4; ++y)
+        for (int x = 0; x < 5; ++x)
+            CHECK_EQ(s3.read_vram8(u32((20 + y) * 640 + 10 + x)), 0x37);
+    // Standard registers, as s3.drv programs them: CUR_Y, CUR_X, MAJ, CMD.
+    bus.write16(0xa82e8, 30);
+    bus.write16(0xa86e8, 40);
+    bus.write16(0xa96e8, 5);
+    bus.write16(0xa9ae8, 0x40b1);
+    for (int x = 0; x < 6; ++x)
+        CHECK_EQ(s3.read_vram8(u32(30 * 640 + 40 + x)), 0x37);
+    CHECK_EQ(s3.read_vram8(u32(30 * 640 + 46)), 0x00);
+
+    // BEE8h read data advances its 4-bit selector once per word read: CLIP_R
+    // (reset value 07FFh), then PIX_CNTL.
+    bus.write16(0xabee8, 0xf004);              // selector 4 -> CLIP_R
+    CHECK_EQ(bus.read16(0xabee8), 0x07ffu);
+    CHECK_EQ(bus.read16(0xabee8) & 0x0fff, 0x0000u); // then PIX_CNTL (0A000h)
+
+    // With D_OPEN the same accesses land in the SMRAM DRAM behind the window.
+    bus.io_write32(0xcf8, 0x80000070u);
+    bus.io_write8(0xcfe, 0x48);                // G_SMRAME | D_OPEN
+    bus.write32(0xa0000, 0x11223344u);
+    bus.write16(0xa0004, 0x5566);
+    CHECK_EQ(bus.read32(0xa0000), 0x11223344u);
+    CHECK_EQ(bus.read16(0xa0004), 0x5566u);
+    bus.io_write8(0xcfe, 0x08);                // G_SMRAME only: the VGA again
+    CHECK_EQ(bus.read32(0xa0000), 0x00000000u);
+    CHECK_EQ(bus.read16(0xa0004), 0x0000u);
+}
+
 TEST(machine_key_event_maps_sdl_arrows_and_alt) {
     const std::string bios = find_asset("assets/bios/EP-ZXA.bin");
     if (bios.empty()) {
@@ -340,22 +580,27 @@ TEST(dd2_arrow_and_alt_scancodes_reach_game) {
         std::printf("[ SKIP ] DD2 did not reach the game loop\n");
         return;
     }
-    // DD2's INT 9 handler (image 0x8BDB) reads port 0x60 and stores key state
-    // in DGROUP:0x2B82.  The extended E0 byte lands in keys[0xE0], the base
-    // code in keys[0x48/0x4D/...], exactly as on a real keyboard.
-    const u32 keys = st.seg[3].base + 0x2b82;
+    // DD2's INT 9 handler at image 0x8BDB reads port 0x60 and tracks the
+    // extended E0 prefix plus the base scancode.  Prove that the exact set-1
+    // bytes reach it; sampling the game's key table is racy because DD2
+    // consumes and rewrites its table inside a frame.
+    auto wait_for_scancode = [&](u8 code) {
+        for (int i = 0; i < 100; ++i) {
+            const auto sc = m.piix4().last_scancodes();
+            for (u8 v : sc) if (v == code) return true;
+            m.run_slice(0.001);
+        }
+        return false;
+    };
     m.key_event(79, true); // SDL Right -> E0 4D
-    m.run_slice(0.10);
-    CHECK_EQ(int(m.bus().read8(keys + 0x4d)), 1);
+    CHECK(wait_for_scancode(0x4d));
+    CHECK(wait_for_scancode(0xe0));
     m.key_event(79, false);
-    m.run_slice(0.10);
-    CHECK_EQ(int(m.bus().read8(keys + 0x4d)), 0);
-    m.key_event(226, true); // SDL LAlt -> 38
-    m.run_slice(0.10);
-    CHECK_EQ(int(m.bus().read8(keys + 0x38)), 1);
+    CHECK(wait_for_scancode(0xcd)); // 4D | 80h
+    m.key_event(226, true);         // SDL LAlt -> 38
+    CHECK(wait_for_scancode(0x38));
     m.key_event(226, false);
-    m.run_slice(0.10);
-    CHECK_EQ(int(m.bus().read8(keys + 0x38)), 0);
+    CHECK(wait_for_scancode(0xb8)); // 38 | 80h
 }
 
 TEST(machine_scheduler_clock_option_parses) {
@@ -370,4 +615,61 @@ TEST(machine_scheduler_clock_option_parses) {
     char b2[] = "32";
     char* slow[] = {a0, b1, b2};
     CHECK_EQ(parse_command_line(3, slow).config.sched_mhz, 32u);
+}
+
+TEST(press_key_combo_sends_modifiers_down_then_up) {
+    const std::string bios = find_asset("assets/bios/EP-ZXA.bin");
+    if (bios.empty()) {
+        std::printf("[ SKIP ] press_key_combo: assets/bios/EP-ZXA.bin missing\n");
+        return;
+    }
+    SystemConfig cfg;
+    cfg.firmware.bios_path = bios;
+    cfg.headless = true;
+    cfg.no_sdl_audio = true;
+    cfg.audio.enabled = false;
+    cfg.video.voodoo_enabled = false;
+    Machine machine(cfg);
+    machine.reset();
+    Keyboard& kbd = machine.piix4().keyboard();
+    // Drain the controller self-test response queued by reset.
+    for (int i = 0; i < 64 && (kbd.io_read8(0x64) & 0x01); ++i) (void)kbd.io_read8(0x60);
+
+    // alt+l: make codes 38 (Alt) and 26 (L), break codes A6 and B8.
+    press_key_combo(machine, "alt+l");
+    CHECK_EQ(int(kbd.io_read8(0x60)), 0x38);
+    CHECK_EQ(int(kbd.io_read8(0x60)), 0x26);
+    CHECK_EQ(int(kbd.io_read8(0x60)), 0xa6);
+    CHECK_EQ(int(kbd.io_read8(0x60)), 0xb8);
+    CHECK_EQ(int(kbd.io_read8(0x64) & 0x01), 0); // queue drained
+}
+
+TEST(scripted_key_options_parse_with_key_at) {
+    char a0[] = "oldbox";
+    char a1[] = "--key-at";
+    char a2[] = "12.5";
+    char a3[] = "--key";
+    char a4[] = "alt+l";
+    char a5[] = "--key";
+    char a6[] = "tab";
+    char* argv[] = {a0, a1, a2, a3, a4, a5, a6};
+    const CommandLine cli = parse_command_line(7, argv);
+    CHECK_EQ(cli.config.scripted_keys.size(), 2u);
+    CHECK_EQ(cli.config.scripted_keys[0].first, 12.5);
+    CHECK_EQ(cli.config.scripted_keys[0].second, "alt+l");
+    CHECK_EQ(cli.config.scripted_keys[1].first, 12.5);
+    CHECK_EQ(cli.config.scripted_keys[1].second, "tab");
+}
+
+TEST(scripted_key_option_defaults_to_type_delay) {
+    char a0[] = "oldbox";
+    char a1[] = "--type-delay";
+    char a2[] = "42";
+    char a3[] = "--key";
+    char a4[] = "enter";
+    char* argv[] = {a0, a1, a2, a3, a4};
+    const CommandLine cli = parse_command_line(5, argv);
+    CHECK_EQ(cli.config.scripted_keys.size(), 1u);
+    CHECK_EQ(cli.config.scripted_keys[0].first, 42.0);
+    CHECK_EQ(cli.config.scripted_keys[0].second, "enter");
 }

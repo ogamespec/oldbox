@@ -9,6 +9,7 @@
 #include "w83877tf.hpp"
 #include "lm78.hpp"
 #include "smbus.hpp"
+#include "usb.hpp"
 #include "cpu_apic.hpp"
 #include "voodoo.hpp"
 #include "storage.hpp"
@@ -77,7 +78,7 @@ public:
     }
 
     static void save(const Machine& m, StateWriter& w) {
-        w.pod<u32>(1); // section version
+        w.pod<u32>(2); // section version
         save_machine(m, w);
         save_cpu(m.cpu_, w);
         save_bus(m.bus_, w);
@@ -85,6 +86,7 @@ public:
         save_pci_bus(m.pci_, w);
         save_i440bx(m.northbridge_, w);
         save_piix4(m.piix4_, w);
+        save_usb(m.usb_, w);
         save_ata(m.ata_, w);
         save_floppy(m.floppy_, w);
         save_s3(m.s3_, w);
@@ -110,14 +112,18 @@ public:
 
     static void load(Machine& m, StateReader& r) {
         const u32 ver = [&] { u32 v = 0; r.pod(v); return v; }();
-        if (ver != 1) throw Error("unsupported save-state section version");
+        if (ver != 2) throw Error("unsupported save-state section version");
         load_machine(m, r);
         load_cpu(m.cpu_, r);
         load_bus(m.bus_, r);
         if (m.flash_) load_flash(*m.flash_, r);
         load_pci_bus(m.pci_, r);
         load_i440bx(m.northbridge_, r);
+        // The window mappings (AGP aperture, HI-SMRAM/TSEG aliases) are not
+        // part of the snapshot; rebuild them from the restored registers.
+        m.northbridge_.refresh_mappings();
         load_piix4(m.piix4_, r);
+        load_usb(m.usb_, r);
         load_ata(m.ata_, r);
         load_floppy(m.floppy_, r);
         load_s3(m.s3_, r);
@@ -138,9 +144,14 @@ public:
         m.cpu_.flush_tlb();
         m.cpu_.flush_decode_cache(); // decoded instructions belong to the old RAM image
         if (m.smbus_pci_) {
+            m.smbus_pci_->iose_ = (m.smbus_pci_->cfg_[0x04] & 0x01u) != 0;
+            m.smbus_pci_->enabled_ = m.smbus_pci_->iose_ &&
+                                     (m.smbus_pci_->cfg_[0xd2] & 0x01u) != 0;
             m.smbus_pci_->remap();
             m.smbus_pci_->remap_pm();
         }
+        m.usb_.iose_ = (m.usb_.cfg_[0x04] & 0x01u) != 0;
+        m.usb_.remap();
         m.ata_.remap_bars();
         m.s3_.dirty_ = true;
         m.s3_.frame_.clear();
@@ -292,10 +303,36 @@ private:
 
     static void save_piix4(const Piix4& p, StateWriter& w) {
         save_pci_base(p, w);
-        w.pod(p.a20_); w.pod(p.pm_base_); w.pod(p.port92_); w.pod(p.port61_);
-        w.pod(p.prev_cf9_); w.pod(p.elcr1_); w.pod(p.elcr2_);
-        w.bytes(p.pm_regs_, sizeof p.pm_regs_);
-        w.pod(p.pm_sts_); w.pod(p.pm_en_); w.pod(p.pm_cnt_); w.pod(p.pm_tmr_); w.pod(p.pm_tmr_rem_);
+        w.pod(p.a20_); w.pod(p.a20_gate_); w.pod(p.pm_base_); w.pod(p.port92_);
+        w.pod(p.prev_cf9_); w.pod(p.rtc_index_); w.pod(p.nmi_disabled_);
+        w.pod(p.pcists_hi_); w.pod(p.mstat_);
+        w.pod(p.nmisc_); w.pod(p.serr_sts_); w.pod(p.iochk_sts_);
+        w.pod(p.serr_in_); w.pod(p.iochk_in_); w.pod(p.nmi_status_); w.pod(p.nmi_line_);
+        w.pod(p.ferr_); w.pod(p.ignne_); w.pod(p.apmc_); w.pod(p.apms_);
+        w.array(p.pirq_asserted_); w.array(p.pirq_target_);
+        w.pod(p.pirq_routed_mask_); w.pod(p.pirq_irq_levels_);
+        w.pod(p.isa_irq_levels_); w.pod(p.isa_pin_levels_);
+        w.pod(p.internal_irq_levels_); w.pod(p.latched_irq_);
+        w.pod(p.pm_sts_); w.pod(p.pm_en_); w.pod(p.pm_cnt_); w.pod(p.dev_sts_);
+        w.pod(p.pm_tmr_); w.pod(p.pm_tmr_rem_);
+        w.pod(p.ns_acc_); w.pod(p.ns_rem_); w.pod(p.ns_total_);
+        w.pod(p.gp_sts_); w.pod(p.gp_en_); w.array(p.pm_cfg_); w.pod(p.p_cntrl_);
+        w.pod(p.glb_sts_); w.pod(p.glb_en_); w.pod(p.glb_ctl_); w.pod(p.dev_ctl_);
+        w.pod(p.gstby_ns_); w.pod(p.gpio_out_); w.pod(p.gpio_in_);
+        w.array(p.idle_ns_); w.array(p.idle_running_);
+        w.array(p.burst_ns_); w.array(p.burst_running_);
+        w.pod(p.clock_control_); w.pod(p.clock_level_); w.array(p.ide_drv_);
+        w.pod(p.power_state_); w.pod(p.suspend_type_);
+        w.pod(p.smi_asserted_); w.pod(p.sci_asserted_); w.pod(p.smi_armed_);
+        w.pod(p.sus_stat1_); w.pod(p.sus_stat2_);
+        w.pod(p.susa_); w.pod(p.susb_); w.pod(p.susc_);
+        w.pod(p.lid_in_); w.pod(p.ri_in_); w.pod(p.pwrbtn_in_); w.pod(p.thrm_in_);
+        w.pod(p.extsmi_in_); w.pod(p.smbalert_in_);
+        w.pod(p.lid_assert_ns_); w.pod(p.pwrbtn_assert_ns_); w.pod(p.thrm_assert_ns_);
+        w.pod(p.lid_debounce_); w.pod(p.pwrbtn_debounce_); w.pod(p.pwrbtn_override_);
+        w.pod(p.power_off_ns_);
+        w.pod(p.smbus_irq9_); w.pod(p.smbus_irq_level_);
+        w.pod(p.smbus_smi_pending_); w.pod(p.sci_level_);
         save_pic(p.pic_, w);
         save_pit(p.pit_, w);
         save_rtc(p.rtc_, w);
@@ -305,25 +342,90 @@ private:
     }
     static void load_piix4(Piix4& p, StateReader& r) {
         load_pci_base(p, r);
-        r.pod(p.a20_); r.pod(p.pm_base_); r.pod(p.port92_); r.pod(p.port61_);
-        r.pod(p.prev_cf9_); r.pod(p.elcr1_); r.pod(p.elcr2_);
-        r.bytes(p.pm_regs_, sizeof p.pm_regs_);
-        r.pod(p.pm_sts_); r.pod(p.pm_en_); r.pod(p.pm_cnt_); r.pod(p.pm_tmr_); r.pod(p.pm_tmr_rem_);
+        r.pod(p.a20_); r.pod(p.a20_gate_); r.pod(p.pm_base_); r.pod(p.port92_);
+        r.pod(p.prev_cf9_); r.pod(p.rtc_index_); r.pod(p.nmi_disabled_);
+        r.pod(p.pcists_hi_); r.pod(p.mstat_);
+        r.pod(p.nmisc_); r.pod(p.serr_sts_); r.pod(p.iochk_sts_);
+        r.pod(p.serr_in_); r.pod(p.iochk_in_); r.pod(p.nmi_status_); r.pod(p.nmi_line_);
+        r.pod(p.ferr_); r.pod(p.ignne_); r.pod(p.apmc_); r.pod(p.apms_);
+        r.array(p.pirq_asserted_); r.array(p.pirq_target_);
+        r.pod(p.pirq_routed_mask_); r.pod(p.pirq_irq_levels_);
+        r.pod(p.isa_irq_levels_); r.pod(p.isa_pin_levels_);
+        r.pod(p.internal_irq_levels_); r.pod(p.latched_irq_);
+        r.pod(p.pm_sts_); r.pod(p.pm_en_); r.pod(p.pm_cnt_); r.pod(p.dev_sts_);
+        r.pod(p.pm_tmr_); r.pod(p.pm_tmr_rem_);
+        r.pod(p.ns_acc_); r.pod(p.ns_rem_); r.pod(p.ns_total_);
+        r.pod(p.gp_sts_); r.pod(p.gp_en_); r.array(p.pm_cfg_); r.pod(p.p_cntrl_);
+        r.pod(p.glb_sts_); r.pod(p.glb_en_); r.pod(p.glb_ctl_); r.pod(p.dev_ctl_);
+        r.pod(p.gstby_ns_); r.pod(p.gpio_out_); r.pod(p.gpio_in_);
+        r.array(p.idle_ns_); r.array(p.idle_running_);
+        r.array(p.burst_ns_); r.array(p.burst_running_);
+        r.pod(p.clock_control_); r.pod(p.clock_level_); r.array(p.ide_drv_);
+        r.pod(p.power_state_); r.pod(p.suspend_type_);
+        r.pod(p.smi_asserted_); r.pod(p.sci_asserted_); r.pod(p.smi_armed_);
+        r.pod(p.sus_stat1_); r.pod(p.sus_stat2_);
+        r.pod(p.susa_); r.pod(p.susb_); r.pod(p.susc_);
+        r.pod(p.lid_in_); r.pod(p.ri_in_); r.pod(p.pwrbtn_in_); r.pod(p.thrm_in_);
+        r.pod(p.extsmi_in_); r.pod(p.smbalert_in_);
+        r.pod(p.lid_assert_ns_); r.pod(p.pwrbtn_assert_ns_); r.pod(p.thrm_assert_ns_);
+        r.pod(p.lid_debounce_); r.pod(p.pwrbtn_debounce_); r.pod(p.pwrbtn_override_);
+        r.pod(p.power_off_ns_);
+        r.pod(p.smbus_irq9_); r.pod(p.smbus_irq_level_);
+        r.pod(p.smbus_smi_pending_); r.pod(p.sci_level_);
         load_pic(p.pic_, r);
         load_pit(p.pit_, r);
         load_rtc(p.rtc_, r);
         load_dma(p.dma_, r);
         load_keyboard(p.keyboard_, r);
         load_smbus(p.smbus_, r);
+        p.update_pirq_routing();
+        p.update_sci();
+    }
+
+    static void save_usb(const UsbController& u, StateWriter& w) {
+        save_pci_base(u, w);
+        const Uhci& h = u.uhci_;
+        w.pod(h.command_); w.pod(h.status_); w.pod(h.interrupt_);
+        w.pod(h.frame_number_); w.pod(h.frame_list_); w.pod(h.sof_mod_);
+        w.pod(h.pirq_enable_); w.pod(h.smi_enable_);
+        w.pod(h.irq_level_); w.pod(h.smi_level_);
+        w.pod(h.frame_acc_ns_); w.pod(h.running_); w.pod(h.cpu_mhz_); w.pod(h.ns_rem_);
+        for (const auto& p : h.ports_) {
+            w.pod(p.present); w.pod(p.low_speed); w.pod(p.enabled);
+            w.pod(p.suspend); w.pod(p.reset); w.pod(p.resume);
+            w.pod(p.connect_change); w.pod(p.enable_change);
+            w.pod(p.overcurrent); w.pod(p.overcurrent_change);
+            w.pod(p.address); w.vec(p.ep0_in); w.pod(p.ep0_pos);
+        }
+    }
+    static void load_usb(UsbController& u, StateReader& r) {
+        load_pci_base(u, r);
+        Uhci& h = u.uhci_;
+        r.pod(h.command_); r.pod(h.status_); r.pod(h.interrupt_);
+        r.pod(h.frame_number_); r.pod(h.frame_list_); r.pod(h.sof_mod_);
+        r.pod(h.pirq_enable_); r.pod(h.smi_enable_);
+        r.pod(h.irq_level_); r.pod(h.smi_level_);
+        r.pod(h.frame_acc_ns_); r.pod(h.running_); r.pod(h.cpu_mhz_); r.pod(h.ns_rem_);
+        for (auto& p : h.ports_) {
+            r.pod(p.present); r.pod(p.low_speed); r.pod(p.enabled);
+            r.pod(p.suspend); r.pod(p.reset); r.pod(p.resume);
+            r.pod(p.connect_change); r.pod(p.enable_change);
+            r.pod(p.overcurrent); r.pod(p.overcurrent_change);
+            r.pod(p.address); r.vec(p.ep0_in); r.pod(p.ep0_pos);
+        }
+        u.iose_ = (u.cfg_[0x04] & 0x01u) != 0;
+        u.remap();
     }
 
     static void save_pic(const Pic& p, StateWriter& w) {
         w.pod(p.master_); w.pod(p.slave_); w.array(p.line_);
         w.pod(p.spurious_vector_); w.pod(p.cascade_);
+        w.pod(p.alt_access_); w.pod(p.alt_index_);
     }
     static void load_pic(Pic& p, StateReader& r) {
         r.pod(p.master_); r.pod(p.slave_); r.array(p.line_);
         r.pod(p.spurious_vector_); r.pod(p.cascade_);
+        r.pod(p.alt_access_); r.pod(p.alt_index_);
     }
 
     static void save_pit(const Pit& p, StateWriter& w) {
@@ -333,6 +435,7 @@ private:
         w.vec(p.speaker_points_);
         w.pod(p.speaker_frame_start_); w.pod(p.speaker_frame_reload_);
         w.pod(p.speaker_frame_gate_); w.pod(p.speaker_frame_active_);
+        w.pod(p.alt_access_); w.pod(p.alt_index_);
     }
     static void load_pit(Pit& p, StateReader& r) {
         for (int i = 0; i < 3; ++i) r.pod(p.counters_[i]);
@@ -341,6 +444,7 @@ private:
         r.vec(p.speaker_points_);
         r.pod(p.speaker_frame_start_); r.pod(p.speaker_frame_reload_);
         r.pod(p.speaker_frame_gate_); r.pod(p.speaker_frame_active_);
+        r.pod(p.alt_access_); r.pod(p.alt_index_);
     }
 
     static void save_rtc(const Rtc& p, StateWriter& w) {
@@ -364,11 +468,13 @@ private:
         for (int i = 0; i < 8; ++i) w.pod(p.channels_[i]);
         w.pod(p.command_); w.pod(p.status_);
         w.array(p.flip_flop_); w.pod(p.dma_disabled_); w.pod(p.current_);
+        w.pod(p.alt_access_); w.pod(p.alt_status_index_);
     }
     static void load_dma(Dma& p, StateReader& r) {
         for (int i = 0; i < 8; ++i) r.pod(p.channels_[i]);
         r.pod(p.command_); r.pod(p.status_);
         r.array(p.flip_flop_); r.pod(p.dma_disabled_); r.pod(p.current_);
+        r.pod(p.alt_access_); r.pod(p.alt_status_index_);
     }
 
     static void save_keyboard(const Keyboard& p, StateWriter& w) {
@@ -399,7 +505,7 @@ private:
         w.pod(p.slave_status_); w.pod(p.slave_cntl_); w.pod(p.slave_shadow_cmd_);
         w.pod(p.slave_event_); w.pod(p.slave_data_);
         w.array(p.block_data_); w.pod(p.block_count_); w.array(p.ics_);
-        w.pod(p.block_index_); w.pod(p.busy_);
+        w.pod(p.block_index_); w.pod(p.busy_); w.pod(p.alert_in_);
     }
     static void load_smbus(Smbus& p, StateReader& r) {
         r.pod(p.base_); r.array(p.spd_); r.array(p.spd_size_);
@@ -408,7 +514,7 @@ private:
         r.pod(p.slave_status_); r.pod(p.slave_cntl_); r.pod(p.slave_shadow_cmd_);
         r.pod(p.slave_event_); r.pod(p.slave_data_);
         r.array(p.block_data_); r.pod(p.block_count_); r.array(p.ics_);
-        r.pod(p.block_index_); r.pod(p.busy_);
+        r.pod(p.block_index_); r.pod(p.busy_); r.pod(p.alert_in_);
     }
 
     static void save_superio(const W83877TF& p, StateWriter& w) {

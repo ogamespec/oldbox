@@ -2024,6 +2024,10 @@ u8 Cpu::fetch8_cold() {
     const u32 off = state_.eip & mask;
     if (state_.mode == CpuMode::protected_mode && off > cs.limit) { exception_gp(0); }
     const u32 lin = cs.base + off;
+    // Opcode bytes are code references for the chipset's SMRAM decoder
+    // (SMRAM.D_CLS forwards data references to PCI while code still executes
+    // from DRAM).  translate() may walk page tables with data references, so
+    // only the final memory read is marked as a code fetch.
     if (dcache_record_) {
         // Record: capture the byte and the physical pages it spans.  The
         // page generations are latched before the instruction executes, so a
@@ -2036,12 +2040,16 @@ u8 Cpu::fetch8_cold() {
             pending_.gen1 = page_gen(phys);
             pending_.page_count = 2;
         }
+        bus_.set_code_fetch(true);
         const u8 v = bus_.read8(phys);
+        bus_.set_code_fetch(false);
         pending_.bytes[pending_.len++] = v;
         state_.eip = (state_.eip & ~mask) | ((off + 1) & mask);
         return v;
     }
+    bus_.set_code_fetch(true);
     const u8 v = read_linear8(lin);
+    bus_.set_code_fetch(false);
     state_.eip = (state_.eip & ~mask) | ((off + 1) & mask);
     return v;
 }
@@ -2849,6 +2857,11 @@ void Cpu::do_iret(int size) {
     }
 
     const int old_cpl = cpl();
+    // An IRET fault is precise: the exception frame must describe the stack
+    // pointer at the start of the instruction.  The VM-return path below can
+    // discover an invalid 32-bit EIP only after reading the complete 8086
+    // image, so keep the original pointer and put it back before raising #GP.
+    const u32 iret_esp = state_.gpr[4];
     u32 off = pop_value(size);
     const u16 sel = u16(pop_value(size));
     u32 flags = pop_value(size);
@@ -2860,14 +2873,26 @@ void Cpu::do_iret(int size) {
     if (to_v86) {
         // Return to virtual-8086 mode.  Read the complete frame from the ring-0
         // stack before switching SS:ESP, then load the 8086-style segments.
-        u32 esp = pop_value(size);
-        const u16 ss = u16(pop_value(size));
-        const u16 es = u16(pop_value(size));
-        const u16 ds = u16(pop_value(size));
-        const u16 fs = u16(pop_value(size));
-        const u16 gs = u16(pop_value(size));
+        u32 esp = 0;
+        u16 ss = 0, es = 0, ds = 0, fs = 0, gs = 0;
+        try {
+            esp = pop_value(size);
+            ss = u16(pop_value(size));
+            es = u16(pop_value(size));
+            ds = u16(pop_value(size));
+            fs = u16(pop_value(size));
+            gs = u16(pop_value(size));
+        } catch (const CpuException&) {
+            state_.gpr[4] = iret_esp;
+            throw;
+        }
         if (size == 2) esp &= 0xffffu;
-        if (off > 0xffffu) exception_gp(0);
+        if (off > 0xffffu) {
+            // The 8086 return image has been read; the fault must still leave
+            // the caller's stack untouched (Intel SDM Vol. 3, IRET).
+            state_.gpr[4] = iret_esp;
+            exception_gp(0);
+        }
         load_segment_8086(SegReg::ss, ss);
         state_.gpr[4] = esp;
         state_.mode = CpuMode::virtual86;
@@ -2946,7 +2971,10 @@ void Cpu::v86_redirect_interrupt(u8 vector) {
     if (u32(vector) * 4u + 3u > 0x3ffu) exception_gp(0);
     const u16 off = u16(read_linear16(u32(vector) * 4u));
     const u16 seg = u16(read_linear16(u32(vector) * 4u + 2u));
-    const u32 flags = (state_.eflags & 0xffffu) & ~u32(NT | IOPL);
+    // The pushed flags image always carries IOPL=3, independent of the
+    // stored IOPL (Intel SDM Vol. 1, 21.1: "the IOPL field is always 3").
+    // NT is pushed as stored; V86 code cannot set it.
+    const u32 flags = ((state_.eflags & 0xffffu) & ~u32(NT)) | IOPL;
     push16(u16(flags));
     push16(state_.seg[unsigned(SegReg::cs)].selector);
     push16(u16(state_.eip));
@@ -2975,7 +3003,9 @@ void Cpu::deliver_interrupt(int vector, bool software) {
         push16(u16(old_flags));
         push16(old_cs);
         push16(u16(old_eip));
-        state_.eflags &= ~(IF | TF);
+        // Interrupt/exception entry clears NT in the handler's EFLAGS after
+        // the interrupted image has been saved (Intel SDM Vol. 3, 6.12.1.2).
+        state_.eflags &= ~(IF | TF | NT);
         load_cs_far_8086(seg, off, false);
         last_delivery_size_ = 2;
         return;
@@ -3081,7 +3111,7 @@ void Cpu::deliver_interrupt(int vector, bool software) {
         const u16 old_fs = state_.seg[unsigned(SegReg::fs)].selector;
         const u16 old_gs = state_.seg[unsigned(SegReg::gs)].selector;
         // Leave V86 before loading the ring-0 stack descriptor.
-        state_.eflags &= ~(VM | TF | RF);
+        state_.eflags &= ~(VM | TF | RF | NT);
         state_.mode = CpuMode::protected_mode;
         // The privilege change is architecturally complete before the frame is
         // written; use the target CPL for page checks.
@@ -3104,7 +3134,7 @@ void Cpu::deliver_interrupt(int vector, bool software) {
         push32(old_cs);
         push32(old_eip);
         if (!((attr & 0x0f) == 0x07 || (attr & 0x0f) == 0x0f)) state_.eflags &= ~IF;
-        state_.eflags &= ~(TF | RF);
+        state_.eflags &= ~(TF | RF | NT);
         load_cs_far_raw(sel, off, 0);
         cpl_override_ = -1;
         load_segment_raw(SegReg::es, 0);
@@ -3147,7 +3177,7 @@ void Cpu::deliver_interrupt(int vector, bool software) {
             push16(u16(old_eip));
         }
     }
-    state_.eflags &= ~(TF | RF);
+    state_.eflags &= ~(TF | RF | NT);
     if (!((attr & 0x0f) == 0x07 || (attr & 0x0f) == 0x0f)) state_.eflags &= ~IF;
     state_.eflags &= ~VM;
     load_cs_far_raw(sel, off, new_cpl);

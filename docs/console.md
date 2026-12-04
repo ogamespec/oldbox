@@ -82,6 +82,7 @@ insert C:\Isos\Windows95OSR2.iso
 | `quicksave` | сохранить в `oldbox-quicksave.state` |
 | `quickload` | восстановить `oldbox-quicksave.state` |
 | `perf [report\|reset\|on\|off]` | счётчики производительности: отчёт по узлам, сброс, включение/выключение сбора |
+| `trace [status\|io SPEC\|mmio SPEC\|dma SPEC\|irq SPEC\|on\|off\|reset\|file PATH\|limit N\|start N\|reads on\|off\|writes on\|off\|tail N]` | трассировка обращений к регистрам I/O, MMIO, DMA и IRQ на ходу |
 | `pause` | остановить продвижение эмулируемого времени |
 | `resume` | продолжить |
 | `step [SECONDS]` | шаг эмуляции на время (по умолчанию 1/60 с), машина остаётся на паузе |
@@ -94,6 +95,57 @@ insert C:\Isos\Windows95OSR2.iso
 `reboot` = `reset`, `exit`/`stop` = `quit`, `ls` = `images`,
 `press`/`keys` = `key`, `screen` = `text`, `continue` = `resume`,
 `sync` = `flush`, `profile` = `perf`.
+
+## Трассировка I/O, MMIO, DMA и IRQ
+
+Команда `trace` включает наблюдатели без перезапуска машины. Цели задаются
+теми же диапазонами, что и опции `--trace-io`/`--trace-mmio`/`--trace-dma`/
+`--trace-irq`: `all`, `60`, `1f0-1f7`, `1f0:1f7`, `e0000000+1000`, с
+суффиксом `/r`, `/w` или `/rw` (для I/O, MMIO и DMA); каналы DMA и линии
+IRQ — десятичные.
+
+```text
+oldbox> trace io 1f0-1f7/rw,80/w
+oldbox> trace mmio e0000000+100000/w
+oldbox> trace dma 2/w
+oldbox> trace irq 6,14
+oldbox> trace file temp/access.log
+oldbox> trace limit 100000
+oldbox> trace status
+access trace: enabled (0 records, 0 dropped)
+  io:   1f0-1f7/rw,80/w
+  mmio: e0000000-e000ffff/w
+  dma:  2/w
+  irq:  6,14
+  direction: reads+writes; start 0.000 s; limit 100000 records
+  output: temp/access.log
+oldbox> trace tail 20
+ACCESS t=1.204118 io write size=1 addr=00000080 value=000000c5 pc=2000:0000e3c7 [DMA pages]
+DMA t=1.205000 ch=2 write size=1 addr=00123456 value=0000005a tc=0
+IRQ t=1.205100 line irq=6 level=1
+...
+oldbox> trace off
+```
+
+- `trace io SPEC` / `trace mmio SPEC` / `trace dma SPEC` / `trace irq SPEC`
+  заменяют список целей для этого пространства (CLI-опции, наоборот,
+  добавляются к списку). Без `SPEC` выбираются все адреса/каналы/линии:
+  `trace io` = `trace io all`.
+- `trace on`/`trace off` включают и выключают наблюдение, сохраняя цели;
+  `trace reset` очищает цели и счётчики и выключает трассу.
+- `trace file PATH` перенаправляет вывод в файл (файл создаётся/усекается
+  при открытии), `trace file stderr` возвращает вывод в stderr.
+- `trace limit N` ограничивает число записей (0 — без лимита),
+  `trace start N` откладывает начало на N эмулированных секунд.
+- `trace reads on|off` и `trace writes on|off` — глобальные фильтры
+  направлений для I/O, MMIO и DMA (для IRQ направлений нет). Они действуют
+  вместе с суффиксом `/r`, `/w`, `/rw` конкретного диапазона: событие
+  попадёт в трассу, только если разрешено обоими фильтрами.
+- `trace tail N` печатает последние N строк из кольца (до 512),
+  `trace status` — текущую конфигурацию и счётчики.
+
+Трасса не входит в save state и не меняет поведение моделей устройств. Её
+подробный формат и ограничения описаны в [debugging.md](debugging.md).
 
 ## Смена носителей: что видит гость
 
@@ -151,4 +203,30 @@ wrote oldbox-console.ppm (640x480)
   сканкодов для команды `key`.
 
 В `--headless` режиме консоль не читает stdin: там нет интерактивного цикла
-кадра. Используйте окно с F2 или терминальные команды в оконном режиме.
+кадра. Для сценариев headless-запуска есть опции командной строки, которые
+используют те же таблицы клавиш и тот же путь инъекции через 8042, что и
+команда `key`:
+
+- `--type ТЕКСТ` и `--type-delay СЕК` — набрать текст (строки композятся,
+  Enter добавляется автоматически);
+- `--key КОМБО` — нажать комбинацию в синтаксисе команды `key` (например
+  `--key alt+l`, `--key ctrl+alt+del`) в момент `--key-at` (по умолчанию —
+  время `--type-delay`);
+- `--key-at СЕК` — время для следующих за ним `--key`;
+- `--press-enter`/`--enter-count`/`--enter-every`/`--enter-start` — впрыск
+  Enter по расписанию (например, для прохождения диалогов установщика).
+
+`--key` нажимает и отпускает клавишу в один и тот же момент, без удержания.
+В DOS это ломает цепочку обработчиков INT 9: если программу перехватил
+сторонний обработчик, читающий порт 60h (ScanDisk), драйвер KEYB получает
+только код отпускания, и символ в буфер BIOS не попадает.  Для DOS-диалогов
+используйте `--type` (20 мс на скан-код, 0,5 с на перевод строки) или
+сдвоенную комбинацию той же клавиши (`--key l+l`); в Windows мгновенные
+`--key` обрабатываются штатно.
+
+Пример: принять лицензионное соглашение установщика Windows 95 без окна —
+`Tab` переводит фокус на кнопку, `Space` активирует её:
+
+```bat
+oldbox.exe ... --headless --seconds 90 --key-at 5 --key tab --key-at 7 --key space
+```

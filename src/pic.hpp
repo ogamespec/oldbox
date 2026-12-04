@@ -15,6 +15,14 @@ public:
         pending_cb_ = std::move(cb);
         notify_pending();
     }
+    // Optional trace hooks for the IRQ trace.  The line callback fires only
+    // when the sampled line actually changes; the acknowledge callback fires
+    // when the PIC delivers a vector (including a spurious cascade vector).
+    // Neither callback may perform bus I/O.
+    using LineTraceCallback = std::function<void(int irq, bool level)>;
+    using AckTraceCallback = std::function<void(int irq, int vector, bool spurious)>;
+    void set_line_trace(LineTraceCallback cb) { line_trace_ = std::move(cb); }
+    void set_ack_trace(AckTraceCallback cb) { ack_trace_ = std::move(cb); }
     void set_line(int irq, bool level);
     void raise(int irq) { set_line(irq, true); }
     void lower(int irq) { set_line(irq, false); }
@@ -26,6 +34,10 @@ public:
     [[nodiscard]] u8 vector_base() const { return master_.vector_base; }
     void set_spurious_vector(u8 v) { spurious_vector_ = v; }
     [[nodiscard]] u8 spurious_vector() const { return spurious_vector_; }
+    // Alternate access mode (PIIX4 GENCFG bit 5): reads of 20h return the
+    // fourteen programmed ICW/OCW bytes, and 21h/A1h return the ISR.
+    void set_alt_access(bool enabled) { alt_access_ = enabled; alt_index_ = 0; }
+    [[nodiscard]] bool alt_access() const { return alt_access_; }
 
     u8 io_read8(u16 port) override;
     void io_write8(u16 port, u8 value) override;
@@ -44,7 +56,8 @@ private:
         bool rotate_on_eoi = false;
         bool poll = false;
         bool level_mode = false;
-        u8 icw4 = 0;
+        u8 icw1 = 0, icw2 = 0, icw3 = 0, icw4 = 0;
+        u8 ocw2 = 0, ocw3 = 0;
         u8 last_isr = 0;
     };
     void update_irq();
@@ -58,8 +71,13 @@ private:
     Controller master_, slave_;
     std::array<bool, 16> line_{};
     std::function<void(bool)> pending_cb_;
+    LineTraceCallback line_trace_;
+    AckTraceCallback ack_trace_;
     u8 spurious_vector_ = 0x07;
     bool cascade_ = false;
+    bool alt_access_ = false;
+    int alt_index_ = 0;
+    [[nodiscard]] u8 alt_read_status();
 };
 
 } // namespace oldbox

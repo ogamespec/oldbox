@@ -46,8 +46,10 @@ echo   [8] Headless: auto-enter Setup and save setup.ppm
 echo   [9] Boot Dangerous Dave 2 (FreeDOS + DD2 on one floppy)
 echo   [11] Windows 95 OSR2 setup: MS-DOS 7 A: + MSCDEX, CD D:, HDD C:
 echo   [12] Boot installed Windows 95 from HDD (chainloader floppy)
+echo   [13] Boot installed Windows 95 from HDD (BIOS boot, no floppy;
+echo        press F1 past the floppy-fail message)
 echo.
-set /p "CHOICE=Choice [1-9,11-12]: "
+set /p "CHOICE=Choice [1-9,11-13]: "
 
 if "%CHOICE%"=="1" goto :win
 if "%CHOICE%"=="2" goto :win_del
@@ -60,6 +62,7 @@ if "%CHOICE%"=="8" goto :headless_shot
 if "%CHOICE%"=="9" goto :win_dd2
 if "%CHOICE%"=="11" goto :win95ms
 if "%CHOICE%"=="12" goto :win95boot
+if "%CHOICE%"=="13" goto :win95hdd
 echo Unknown choice.
 pause
 exit /b 1
@@ -168,4 +171,30 @@ if not exist "%WIN95HDD%" (
     exit /b 1
 )
 "%EXE%" --bios "%BIOS%" --vga-bios "%VGABIOS%" --floppy "%HDDBOOT%" --hdd "%WIN95HDD%"
+goto :eof
+
+:win95hdd
+echo.
+echo   BIOS boots C: = %WIN95HDD% directly, no floppy attached.
+echo   Press F1 past the "Floppy disk(s) fail" message if it appears.
+echo   Windows 95 comes up in Normal mode.
+echo.
+echo   To finish a session, shut Windows down first (Start, Shut Down...,
+echo   "Shut down the computer?", Yes) and close the window after the screen
+echo   goes dark.  If the window is closed while Windows is running, the
+echo   next start reports that Windows was not shut down properly: press any
+echo   key, in ScanDisk choose Delete (L) for lost clusters and then
+echo   No Undo (S); Windows starts in Normal mode.  After such a repair the
+echo   message shows once more (ScanDisk finds nothing that time).
+echo.
+echo   (The same install also boots from the MS-DOS 7 floppy of item 11:
+echo    c: then win at the A:^> prompt.)
+echo.
+if not exist "%WIN95HDD%" (
+    echo [ERROR] %WIN95HDD% not found. Build it with:
+    echo         py -3 tools\make_win95_hdd.py
+    pause
+    exit /b 1
+)
+"%EXE%" --bios "%BIOS%" --vga-bios "%VGABIOS%" --hdd "%WIN95HDD%"
 goto :eof

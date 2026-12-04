@@ -25,6 +25,9 @@ CMOV, PAT, PSE36, MMX; SSE/SSE2/FXSR не выставляются.
   переключением стека, task gates, переключение задач через FAR JMP/CALL
   и IRET с NT, busy/link-поля TSS, 16/32-битные TSS, IDT interrupt/trap/task
   gates, переключение стека при смене кольца, IRET с возвратом в ring 3.
+  Вход в обработчик прерывания/исключения сохраняет EFLAGS в кадре и
+  очищает в EFLAGS обработчика TF, NT, RF и VM (Intel SDM Vol. 3,
+  6.12.1.2); это же правило действует для real mode и V86.
 - **Virtual-8086**: 8086-сегментация (base=selector<<4, лимит 64 KiB),
   16-битные умолчания, CPL=3, user-доступ к страницам. Прерывания и
   исключения идут через protected-mode IDT с переключением на ring-0 стек
@@ -32,14 +35,31 @@ CMOV, PAT, PSE36, MMX; SSE/SSE2/FXSR не выставляются.
   V86 и восстанавливает сегменты. Реализованы IOPL-проверки INTn/PUSHF/
   POPF/IRET/CLI/STI, I/O permission bitmap и VME: CR4.VME, interrupt
   redirection bitmap, VIF/VIP, перенаправление software INT в IVT (method 5)
-  и method-4 кадр для аппаратных прерываний. V86-задача может быть запущена
-  через IRET или task gate.
+  и method-4 кадр для аппаратных прерываний. Образ флагов, помещаемый в стек
+  INTn/PUSHF в V86, всегда несёт IOPL=3 независимо от хранимого IOPL
+  (Intel SDM Vol. 1, 21.1: «the IOPL field is always 3»); NT помещается в
+  кадр как есть.  При входе в ring-0 обработчик EFLAGS обработчика
+  очищается от NT, тогда как сохранённый образ флагов по-прежнему содержит
+  NT.  Это важно для VMM Windows 9x, который помечает NT=1 кадры V86.
+  V86-задача может быть запущена через IRET или task gate.
 - **Paging**: 4 KiB, PSE 4 MiB, PAE (3 уровня, 2 MiB/4 KiB), CR0.WP, U/S,
   page-fault error code (P/W/U), CR2, A/D-биты, TLB с учётом CR3/CR4/PGE.
-- **SMM**: вход по SMI, state-save в SMRAM (`SMBASE`, по умолчанию
-  `0x30000`), handler на `SMBASE+8000`, `RSM` с восстановлением контекста,
-  LDT base, auto-HALT restart, отложенным NMI и возможностью изменить
-  SMBASE. Это отдельный режим CPU.
+- **SMM**: вход по SMI, handler на `SMBASE+8000` (`SMBASE` по умолчанию
+  `0x30000`).  Область сохранения состояния — верхние 512 байт 64-КиБ
+  SMRAM, `[SMBASE+FE00h]..[SMBASE+FFFFh]`; отсчёты таблицы сохранения
+  (CR0 `7FFCh`, поле SMBASE `7EF8h`, auto-HALT `7F02h`, …) считаются от
+  сегмента кода `SMBASE+8000h`, т.е. CS-относительно — именно так Award POST
+  переносит SMRAM: заглушка в `0x38000` выполняет `mov cs:[0FEF8h], eax` с
+  `eax=0A0000h` и `rsm`, после чего обработчик живёт в совместимом SMRAM
+  `A0000h-BFFFFh` (Pentium Pro Family Developer's Manual, Vol. 3, 9.4–9.5,
+  9.11).  Окружение входа — по Table 9-2: PE/EM/TS/PG в CR0 сброшены,
+  `CS = SMBASE>>4:SMBASE` с лимитом 4 ГиБ, сегменты данных с нулевой базой
+  и лимитом 4 ГиБ, `EFLAGS=2`, `DR7=400h`.  Циклы сохранения идут при
+  активном SMM-декоде, поэтому область попадает в DRAM за закрытым SMRAM.
+  `RSM` читает все поля, пока процессор ещё в SMM, восстанавливает контекст,
+  LDT base, auto-HALT restart (Table 9-3), отложенный NMI и новое значение
+  SMBASE; счётчики тактов/инструкций, TSC, DR0–DR3 и FPU не откатываются.
+  Это отдельный режим CPU.
 - **Debug/performance**: DR0–DR7, DR4/DR5 alias через CR4.DE, GD, data- и
   instruction-breakpoints, single-step TF, RF, #DB/DR6, task-switch BT;
   EVNTSEL0/1 и PerfCtr0/1 (INST_RETIRED/INST_DECODED/HW_INT_RX).

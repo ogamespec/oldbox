@@ -7,6 +7,12 @@ namespace oldbox {
 
 class Machine;
 
+// Presses a "+"-joined key combo with the console `key` syntax (for example
+// "alt+l" or "ctrl+alt+del"): all named keys go down, then up in reverse
+// order, through the 8042 model.  Shared by the console `key` command and the
+// --key command-line scripting option.
+void press_key_combo(Machine& machine, std::string_view combo);
+
 // Text command console for a running machine ("CLI").  It is deliberately
 // frontend-independent: the SDL window renders log() in an overlay and feeds
 // typed lines to execute(), while the same object is usable from tests or a
@@ -59,6 +65,7 @@ private:
     void cmos_command(const std::vector<std::string>& args);
     void perf_command(const std::vector<std::string>& args);
     void dcache_command(const std::vector<std::string>& args);
+    void trace_command(const std::vector<std::string>& args);
     void save_command(const std::vector<std::string>& args, bool quick);
     void load_command(const std::vector<std::string>& args, bool quick);
 

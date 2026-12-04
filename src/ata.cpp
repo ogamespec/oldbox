@@ -369,19 +369,65 @@ AtaController::~AtaController() {
 }
 
 u8 AtaController::config_read8(u8 off) {
-    return PciDevice::config_read8(off);
+    switch (off) {
+    case 0x04: return u8(cfg_[0x04] & 0x05u); // IOSE + BME only
+    case 0x05: return 0;
+    case 0x06: return 0x80; // FBC = 1
+    case 0x07: return 0x02; // DEVT = 01
+    case 0x40: return u8(idetim_[0]);
+    case 0x41: return u8(idetim_[0] >> 8);
+    case 0x42: return u8(idetim_[1]);
+    case 0x43: return u8(idetim_[1] >> 8);
+    case 0x44: return sidetim_;
+    case 0x48: return udma_ctl_;
+    case 0x4a: return u8(udmatim_);
+    case 0x4b: return u8(udmatim_ >> 8);
+    default: return PciDevice::config_read8(off);
+    }
 }
 u16 AtaController::config_read16(u8 off) {
-    return PciDevice::config_read16(off);
+    switch (off) {
+    case 0x04: return u16(cfg_[0x04] & 0x05u);
+    case 0x06: return 0x0280;
+    case 0x40: return idetim_[0];
+    case 0x42: return idetim_[1];
+    case 0x44: return u16(sidetim_);
+    case 0x4a: return u16(udmatim_ & 0x3fffu);
+    default: return PciDevice::config_read16(off);
+    }
 }
 u32 AtaController::config_read32(u8 off) {
-    return PciDevice::config_read32(off);
+    switch (off) {
+    case 0x04: return u32(cfg_[0x04] & 0x05u);
+    case 0x06: return 0x0280;
+    case 0x40: return u32(idetim_[0]) | (u32(idetim_[1]) << 16);
+    case 0x44: return u32(sidetim_) | (u32(cfg_[0x45]) << 8) |
+                      (u32(cfg_[0x46]) << 16) | (u32(cfg_[0x47]) << 24);
+    case 0x48: return u32(udma_ctl_) | (u32(udmatim_ & 0x3fffu) << 16);
+    default: return PciDevice::config_read32(off);
+    }
 }
 
 void AtaController::config_write8(u8 off, u8 value) {
-    if (off == 0x04) value &= 0x05; // only I/O and bus-master enable
-    else if (off == 0x05) value = 0; // command upper byte is reserved
-    PciDevice::config_write8(off, value);
+    switch (off) {
+    case 0x04:
+        cfg_[0x04] = u8(value & 0x05u);
+        break;
+    case 0x05: return;
+    case 0x06: return;
+    case 0x07: return; // PCISTS W1C bits are handled by the generic path
+    case 0x40: idetim_[0] = u16((idetim_[0] & 0xff00u) | value); return;
+    case 0x41: idetim_[0] = u16((idetim_[0] & 0x00ffu) | (u16(value) << 8)); return;
+    case 0x42: idetim_[1] = u16((idetim_[1] & 0xff00u) | value); return;
+    case 0x43: idetim_[1] = u16((idetim_[1] & 0x00ffu) | (u16(value) << 8)); return;
+    case 0x44: sidetim_ = value; return;
+    case 0x48: udma_ctl_ = u8(value & 0x0fu); return;
+    case 0x4a: udmatim_ = u16(((udmatim_ & 0xff00u) | value) & 0x3fffu); return;
+    case 0x4b: udmatim_ = u16((((udmatim_ & 0x00ffu) | (u16(value) << 8))) & 0x3fffu); return;
+    default:
+        PciDevice::config_write8(off, value);
+        break;
+    }
     if ((off & 0xfcu) == 0x04) {
         const bool enabled = (cfg_[4] & 0x01) != 0;
         if (enabled != io_enabled_) {
@@ -393,6 +439,11 @@ void AtaController::config_write8(u8 off, u8 value) {
 
 void AtaController::config_write16(u8 off, u16 value) {
     if (off == 0x04) value &= 0x0005;
+    if (off >= 0x40 && off <= 0x4b) {
+        config_write8(off, u8(value));
+        config_write8(u8(off + 1), u8(value >> 8));
+        return;
+    }
     PciDevice::config_write16(off, value);
     if ((off & 0xfcu) == 0x04) {
         const bool enabled = (cfg_[4] & 0x01) != 0;
@@ -406,6 +457,10 @@ void AtaController::config_write16(u8 off, u16 value) {
 void AtaController::config_write32(u8 off, u32 value) {
     if ((off & 0xfcu) == 0x04) {
         value = (value & 0x00000005u) | (config_read32(0x04) & 0xFFFF0000u);
+    }
+    if (off >= 0x40 && off <= 0x4b) {
+        for (int i = 0; i < 4; ++i) config_write8(u8(off + i), u8(value >> (8 * i)));
+        return;
     }
     PciDevice::config_write32(off, value);
     if ((off & 0xfcu) == 0x04) {
@@ -464,7 +519,14 @@ void AtaController::on_bar_written(u8 index, u32 /*value*/, u32 /*size*/) {
 // ---------------------------------------------------------------------------
 
 void AtaController::reset_drive(IdeDrive& d) {
-    d.error = 0;
+    // ATA spec (X3.221 "AT Attachment", diagnostics): after a power-on or
+    // software (SRST) reset the Error register contains the diagnostic
+    // code, 01h = "no error detected".  The Award BIOS asserts SRST via the
+    // Device Control register and then polls the Error register for exactly
+    // 01h; anything else makes INT 13h AH=00h report "reset failed"
+    // (AH=05h), after which INT 19h skips the drive and prints
+    // "DISK BOOT FAILURE".  See specs/ata-ide.md.
+    d.error = 0x01;
     d.feature = 0;
     d.sector_count = 0;
     d.lba_low = 0;
@@ -600,7 +662,10 @@ u8 AtaController::drive_status(const IdeDrive& d) const {
     if (!d.present) return 0xFF;
     u8 s = ST_DRDY | ST_DSC;
     if (d.drq) s |= ST_DRQ;
-    if (d.error) s |= ST_ERR;
+    // The post-reset diagnostic code 01h lives in the Error register while
+    // the Status ERR bit stays clear: ERR only reflects a failed command,
+    // and every command failure in the model latches 04h/10h/1xh codes.
+    if (d.error != 0x00 && d.error != 0x01) s |= ST_ERR;
     return s;
 }
 
@@ -1410,9 +1475,10 @@ void AtaController::write_command(Channel& ch, int drv, u8 command) {
         break;
     }
     case 0x90: { // EXECUTE DEVICE DIAGNOSTIC
+        // The diagnostic ends with code 01h ("no error") in the Error
+        // registers of both devices, exactly like a hardware reset.
         reset_drive(ch.drives[0]);
         reset_drive(ch.drives[1]);
-        d.error = 0;
         raise_irq(ch);
         break;
     }
@@ -1450,7 +1516,8 @@ void AtaController::write_command(Channel& ch, int drv, u8 command) {
     case 0xE7: // FLUSH CACHE
     case 0xEA: // FLUSH CACHE EXT
         flush_drive(d);
-        if (d.error) abort_command(ch, d);
+        // The post-reset diagnostic code 01h is not a command failure.
+        if (d.error != 0x00 && d.error != 0x01) abort_command(ch, d);
         else raise_irq(ch);
         break;
     case 0xE0: // STANDBY IMMEDIATE

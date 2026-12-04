@@ -27,6 +27,10 @@
 
 - `src/bus.cpp`, `src/pci.cpp`, `src/common.cpp` — адресное пространство,
   регионы RAM/ROM/MMIO, 64K I/O-карта, PCI-конфигурация и BAR.
+- `src/trace.cpp` — настраиваемая трасса обращений к портам I/O,
+  MMIO-регистрам, DMA-переносов и событий IRQ/PIC: диапазоны/направления,
+  фильтры, файл/stderr и кольцо последних строк. Наблюдатель I/O/MMIO живёт
+  в `Bus`, события DMA/PIC приходят из `Dma` и `Pic`.
 - `src/cpu.cpp`, `src/cpu_0f.cpp`, `src/cpu_system.cpp`, `src/cpu_x87.cpp` —
   интерпретатор IA-32:
   - `cpu.cpp` — декодер 1-байтовых опкодов, ModRM/SIB, сегментация,

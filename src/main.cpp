@@ -1,5 +1,6 @@
 #include "cmos_image.hpp"
 #include "config.hpp"
+#include "console.hpp"
 #include "machine.hpp"
 #include "perf.hpp"
 #ifdef OLDBOX_WITH_SDL
@@ -154,10 +155,12 @@ int main(int argc, char** argv) {
         };
         // Timeline-driven input injection so the options compose: the Award
         // checksum prompt needs F1 at ~23 s, a DOS prompt needs typing later.
-        struct InputEvent { double at; int kind; };
+        struct InputEvent { double at; int kind; std::string combo; };
         std::vector<InputEvent> events;
         if (cli.config.press_f1) events.push_back({23.0, 0});
         if (cli.config.type_text.size()) events.push_back({cli.config.type_delay, 3});
+        for (const auto& [at, combo] : cli.config.scripted_keys)
+            events.push_back({at, 4, combo});
         if (cli.config.press_del) {
             for (int i = 0; i < 10; ++i) events.push_back({3.0 + double(i), 1});
         }
@@ -196,6 +199,11 @@ int main(int argc, char** argv) {
                 break;
             case 3: // type text at the DOS prompt
                 machine.type_text(cli.config.type_text);
+                break;
+            case 4: // press a key combo (console `key` syntax)
+                press_key_combo(machine, ev.combo);
+                run_slice(0.1);
+                now += 0.1;
                 break;
             default: break;
             }
@@ -313,6 +321,15 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "oldbox: wrote OPL register trace %s (%zu writes, %llu samples)\n",
                          cli.config.dump_opl_regs.c_str(), t.size(),
                          (unsigned long long)machine.audio()->opl3().sample_position());
+        }
+        machine.access_trace().flush();
+        if (machine.access_trace().records() || machine.access_trace().dropped()) {
+            std::fprintf(stderr, "oldbox: access trace: %llu records, %llu dropped\n",
+                         (unsigned long long)machine.access_trace().records(),
+                         (unsigned long long)machine.access_trace().dropped());
+            if (!machine.access_trace().config().path.empty())
+                std::fprintf(stderr, "oldbox: access trace written to %s\n",
+                             machine.access_trace().config().path.c_str());
         }
         std::printf("%s\n", machine.status_text().c_str());
         if (cli.config.perf) std::printf("\n%s", perf().report().c_str());
