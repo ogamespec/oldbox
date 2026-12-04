@@ -265,6 +265,10 @@ public:
     void set_jit_enabled(bool v);
     // State snapshots and diagnostics must see materialized flags.
     void finalize_flags() { sync_flags(); }
+    // Diagnostic access for the JIT fuzzer's divergence reports: the pending
+    // lazy-flag slots as set by the last arithmetic instruction.
+    struct LfDebug { u8 op; u32 a, b, r; u8 size; };
+    [[nodiscard]] LfDebug lf_debug() const { return {lf_op_, lf_a_, lf_b_, lf_r_, lf_size_}; }
     [[nodiscard]] std::array<u32, 64> recent_pcs() const { return pc_ring_; }
     [[nodiscard]] u32 recent_pc_pos() const { return pc_ring_pos_; }
     [[nodiscard]] u32 mhz() const { return mhz_; }

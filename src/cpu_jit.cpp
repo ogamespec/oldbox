@@ -455,7 +455,9 @@ bool shape_of(const DecodeCacheEntry& en, u32& kind, u32& alu, bool& ends_unit) 
             case 0x20: case 0x21: case 0x23: case 0x28: case 0x29: case 0x2B:
             case 0x30: case 0x31: case 0x33: case 0x38: case 0x39: case 0x3B: {
                 const u32 k = op >> 3;
-                if (k == 2 || k == 3) { ends_unit = true; return true; } // adc/sbb: helper
+                // The native ALU item is 32-bit only: byte forms (even
+                // opcodes) and adc/sbb go through the helper.
+                if (k == 2 || k == 3 || (op & 1) == 0) { ends_unit = true; return true; }
                 alu = k;
                 kind = SAlu;
                 return true;
@@ -481,7 +483,9 @@ bool shape_of(const DecodeCacheEntry& en, u32& kind, u32& alu, bool& ends_unit) 
         case 0x20: case 0x21: case 0x23: case 0x28: case 0x29: case 0x2B:
         case 0x30: case 0x31: case 0x33: case 0x38: case 0x39: case 0x3B: {
             const u32 k = op >> 3;
-            if (k == 2 || k == 3) { ends_unit = true; return true; }
+            // 32-bit only: byte forms (even opcodes) and adc/sbb are
+            // helper-executed and end the unit.
+            if (k == 2 || k == 3 || (op & 1) == 0) { ends_unit = true; return true; }
             alu = k;
             kind = SAlu;
             return true;
@@ -734,12 +738,14 @@ void emit_store_checked(CpuJit::Ctx& ctx, u32 eip_end) {
 // per-instruction interpreter-parity gates + counters.  Native ops charge
 // their own 2 cycles here; helper-executed entries are charged by the
 // interpreter itself (lean/execute_one add cycles), so only the counter.
-void emit_entry_head(CpuJit::Ctx& ctx, const CpuJit::Ctx::Item& it, bool helper) {
+void emit_entry_head(CpuJit::Ctx& ctx, const CpuJit::Ctx::Item& it, bool helper, u32 ins_count) {
     Emitter& e = ctx.e;
     const bool first = &it == &ctx.items[0];
     e.mov_cpu_imm32(off().eip, it.eip);              // fault anchor
-    if (!helper) e.addsub_cpu_imm64(off().cyc, true, 2u); // cycles += 2
-    e.addsub_cpu_imm64(off().ins, true, 1u);         // instructions += 1
+    if (!helper) e.addsub_cpu_imm64(off().cyc, true, 2u * ins_count);
+    // A fused ALU+jcc pair is two architectural instructions: the head counts
+    // both (the jcc item has no head of its own).
+    e.addsub_cpu_imm64(off().ins, true, ins_count);
     // profiler and irq gates fire BEFORE the op (not timing-sensitive).
     // The TICK gate goes AFTER the op (emit_tick_gate), matching the
     // interpreter's execute-then-tick_check order.
@@ -809,9 +815,6 @@ JitUnit* CpuJit::compile(u32 slot) {
             u32 kind = 0, alu = 0;
             bool ends = false;
             if (!shape_of(en, kind, alu, ends)) return nullptr;
-            if (kind == SHelper && (en.opcode & 0xf8) == 0xb8)
-                std::fprintf(stderr, "JIT: B8 op helper-classified: prefixes=%04x ofs=%u tag=%u mrm=%u pages=%u len=%u\n",
-                             en.prefixes, en.opcode_ofs, en.lean_tag, en.mrm_count, en.page_count, en.len);
             // Maximal conservatism: any item that is not emitted as a
             // native shape always ends the unit (the interpreter may have
             // redirected EIP or changed context).
@@ -865,11 +868,19 @@ JitUnit* CpuJit::compile(u32 slot) {
     while (k < ctx.n) {
         const auto& it = ctx.items[k];
         const DecodeCacheEntry& en = *it.en;
+        // ALU/TEST/INCDEC + jcc pairs are disabled: an internal jump whose
+        // target is the pair's jcc (its second instruction) would land at the
+        // pair's fall-through tail and skip BOTH instructions, and guarding
+        // against that needs a jump-target fixpoint analysis.  The machinery
+        // (pair counting in emit_entry_head, the tail EIP fix) stays in place
+        // for when fusion returns.
+        const bool fused = false;
+        const bool pair = false;
         ctx.label.push_back(e.pos());
-        emit_entry_head(ctx, it, it.kind == SHelper);
-
-        const bool fused = k + 1 < ctx.n && ctx.items[k + 1].kind == SJcc;
+        emit_entry_head(ctx, it, it.kind == SHelper, pair ? 2u : 1u);
         const bool mem_op = en.mrm_count == 1 && en.mrm[0].mod != 3;
+        const CpuJit::Ctx::Item& tail_item = it;
+        const DecodeCacheEntry& tail_en = en;
 
         switch (it.kind) {
         case SAlu: {
@@ -890,6 +901,10 @@ JitUnit* CpuJit::compile(u32 slot) {
                         e.mov_cpu_r32(off().lfr, R_AX);
                         e.mov_cpu_imm32(off().lfo, is_logic ? 1u : (it.alu == AAdd ? 2u : 3u));
                         ctx.lf_pending = true;
+                        // emit_store_checked takes the value in R_8; the ALU
+                        // result sits in R_AX (R_8 still holds the load's
+                        // physical address and would be stored verbatim).
+                        e.mov_rr32(R_8, R_AX);
                         emit_store_checked(ctx, it.eip + en.len);
                     } else {
                         // reg <- mem: a in reg, b loaded
@@ -904,8 +919,15 @@ JitUnit* CpuJit::compile(u32 slot) {
                         ctx.lf_pending = true;
                     }
                 } else {
-                    e.mov_rr32(R_AX, HR[en.mrm[0].rm]);
-                    e.mov_rr32(R_DX, HR[en.mrm[0].reg_field]);
+                    // a (the minuend for sub/cmp) is rm for rm-dest forms and
+                    // reg for reg-dest forms.
+                    if (rm_dest) {
+                        e.mov_rr32(R_AX, HR[en.mrm[0].rm]);
+                        e.mov_rr32(R_DX, HR[en.mrm[0].reg_field]);
+                    } else {
+                        e.mov_rr32(R_AX, HR[en.mrm[0].reg_field]);
+                        e.mov_rr32(R_DX, HR[en.mrm[0].rm]);
+                    }
                     e.mov_cpu_r32(off().lfa, R_AX);
                     e.mov_cpu_r32(off().lfb, R_DX);
                     e.alu_rr(it.alu, R_AX, R_DX);
@@ -920,19 +942,32 @@ JitUnit* CpuJit::compile(u32 slot) {
                 // (lf_op already stored by the sequence above; the call's
                 // lf_op argument is unused there)
             } else {
-                // eager flags through the helper
+                // eager flags through the helper.  Operand order follows the
+                // architecturally defined subtraction direction: a (minuend)
+                // is rm for rm-dest forms, reg for reg-dest forms.
+                const bool mem_rm = mem_op && rm_dest;  // ALU [mem], reg
+                const bool mem_reg = mem_op && !rm_dest; // ALU reg, [mem]
                 if (ctx.lf_pending) {
                     emit_call(e, reinterpret_cast<void*>(&jit_sync));
                     ctx.lf_pending = false;
                 }
-                if (mem_op) {
+                if (mem_rm) {
                     emit_ea(ctx, en);
-                    emit_inline_load(ctx);      // a in R_AX
+                    emit_inline_load(ctx);      // a = [mem] in R_AX
                     e.mov_rr32(R_DX, R_AX);     // a -> arg1
-                    e.mov_rr32(R_8, HR[en.mrm[0].reg_field]);
+                    e.mov_rr32(R_8, HR[en.mrm[0].reg_field]); // b -> arg2
+                } else if (mem_reg) {
+                    emit_ea(ctx, en);
+                    emit_inline_load(ctx);      // b = [mem] in R_AX
+                    e.mov_rr32(R_9, R_AX);      // b -> scratch
+                    e.mov_rr32(R_DX, HR[en.mrm[0].reg_field]); // a -> arg1
+                    e.mov_rr32(R_8, R_9);       // b -> arg2
+                } else if (rm_dest) {
+                    e.mov_rr32(R_DX, HR[en.mrm[0].rm]);       // a = rm
+                    e.mov_rr32(R_8, HR[en.mrm[0].reg_field]); // b = reg
                 } else {
-                    e.mov_rr32(R_DX, HR[en.mrm[0].rm]);
-                    e.mov_rr32(R_8, HR[en.mrm[0].reg_field]);
+                    e.mov_rr32(R_DX, HR[en.mrm[0].reg_field]); // a = reg
+                    e.mov_rr32(R_8, HR[en.mrm[0].rm]);         // b = rm
                 }
                 if (it.alu != ACmp) {
                     // result into R_AX, write back, then the helper sets
@@ -941,10 +976,14 @@ JitUnit* CpuJit::compile(u32 slot) {
                     // skipping the writeback loses the result entirely.
                     e.mov_rr32(R_AX, R_DX); // a
                     e.alu_rr(it.alu, R_AX, R_8);
-                    if (mem_op) {
+                    if (mem_rm) {
                         emit_ea(ctx, en);
                         e.mov_rr32(R_8, R_AX);
                         emit_store_checked(ctx, it.eip + en.len);
+                        // restore b: the flags helper below reads it from R_8
+                        e.mov_rr32(R_8, HR[en.mrm[0].reg_field]);
+                    } else if (mem_reg) {
+                        e.mov_rr32(HR[en.mrm[0].reg_field], R_AX);
                     } else if (rm_dest) {
                         e.mov_rr32(HR[en.mrm[0].rm], R_AX);
                     } else {
@@ -1043,9 +1082,11 @@ JitUnit* CpuJit::compile(u32 slot) {
                 if (ctx.lf_pending) {
                     emit_call(e, reinterpret_cast<void*>(&jit_sync));
                 }
+                // sync_flags derives INC/DEC OF and AF from the pre-increment
+                // value, so the slots must capture it before the update.
+                e.mov_cpu_r32(off().lfa, HR[g]);
                 e.incdec_r32(HR[g], inc);
                 e.mov_cpu_r32(off().lfr, HR[g]);
-                e.mov_cpu_imm32(off().lfa, 0u);
                 e.mov_cpu_imm32(off().lfo, inc ? 4u : 5u);
                 ctx.lf_pending = true;
                 emit_jcc_fused(ctx, k);
@@ -1098,16 +1139,15 @@ JitUnit* CpuJit::compile(u32 slot) {
             const u32 after = it.eip + en.len;
             const u32 rel = en.bytes[en.len - 1];
             const u32 target = after + u32(i32(i8(u8(rel))));
-            i32 internal = -1;
-            for (u32 m = 0; m < ctx.n; ++m)
-                if (ctx.items[m].eip == target) {
-                    internal = i32(m);
-                    break;
-                }
-            if (internal >= 0) {
+            const bool internal = false; // TEMP: internal jump chaining disabled (jump-target validation)
+            if (internal) {
                 ctx.jfix.emplace_back(e.jcc_rel32(5, 0), u32(internal));
             } else {
-                const u32 jp = e.jcc_rel32(5, 0);
+                // R_AX holds the decision (1 = take).  je skips the target
+                // path when the decision is 0, falling into `mov [eip],
+                // target; jmp restore` would transfer control on a NOT-taken
+                // branch.  r==1 falls through to the target path.
+                const u32 jp = e.jcc_rel32(4, 0);
                 e.mov_cpu_imm32(off().eip, target);
                 ctx.esc.push_back(e.jmp_rel32(0));
                 const i32 rel = i32(e.pos()) - i32(jp + 4);
@@ -1121,13 +1161,8 @@ JitUnit* CpuJit::compile(u32 slot) {
             const u32 target = en.opcode == 0xEB
                 ? after + u32(i32(i8(en.bytes[en.len - 1])))
                 : after + en.imm[0];
-            i32 internal = -1;
-            for (u32 m = 0; m < ctx.n; ++m)
-                if (ctx.items[m].eip == target) {
-                    internal = i32(m);
-                    break;
-                }
-            if (internal >= 0) {
+            const bool internal = false; // TEMP: internal jump chaining disabled (jump-target validation)
+            if (internal) {
                 ctx.jfix.emplace_back(e.jmp_rel32(0), u32(internal));
             } else {
                 ctx.escape_eip(target);

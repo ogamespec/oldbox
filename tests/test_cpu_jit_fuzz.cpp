@@ -14,6 +14,7 @@
 #include "tests/test.hpp"
 #include "tests/cpu_harness.hpp"
 #include "cpu_jit.hpp"
+#include <array>
 #include <random>
 #include <vector>
 // Crash diagnosis needs the SEH filter types; keep macro collisions out.
@@ -41,6 +42,10 @@ struct RefState {
     u32 eflags = 0;
     u64 instructions = 0;
     u8 stop = 0; // bit0 halted, bit1 shutdown
+    // Pending lazy-flag slots captured BEFORE the snapshot materialized them
+    // (diagnostic for flag divergence reports).
+    u8 lf_op = 0;
+    u32 lf_a = 0, lf_b = 0, lf_r = 0;
 
     bool same_arch(const RefState& o) const {
         if (eip != o.eip || eflags != o.eflags || stop != o.stop) return false;
@@ -53,6 +58,7 @@ struct RefState {
 RefState snap(CpuHarness& h) {
     // Lazy flags may be pending (INC/DEC keep CF in EFLAGS but SZP/AF/OF
     // wait in the lazy slots); a snapshot must see materialized EFLAGS.
+    const auto lf = h.cpu.lf_debug();
     h.cpu.finalize_flags();
     RefState s;
     s.eip = h.cpu.state().eip;
@@ -60,6 +66,10 @@ RefState snap(CpuHarness& h) {
     s.eflags = h.cpu.state().eflags & 0xfd5u; // CF PF AF ZF SF TF IF DF OF
     s.instructions = h.cpu.state().instructions;
     s.stop = u8((h.cpu.halted() ? 1 : 0) | (h.cpu.state().shutdown ? 2 : 0));
+    s.lf_op = lf.op;
+    s.lf_a = lf.a;
+    s.lf_b = lf.b;
+    s.lf_r = lf.r;
     return s;
 }
 
@@ -234,6 +244,7 @@ TEST(jit_fuzz_matches_interpreter) {
         std::mt19937 rng(seed);
 
         bool tested = false;
+        bool js_mem_check = true; // diagnostic: one-shot memory compare per attempt
         for (int attempt = 0; attempt < 4 && !tested; ++attempt) {
             const std::vector<u8> prog = make_program(rng);
             constexpr u32 kCodeBase = 0x1000;
@@ -245,12 +256,29 @@ TEST(jit_fuzz_matches_interpreter) {
             CpuHarness hi;
             setup(hi, prog);
             hi.cpu.set_jit_enabled(false);
+            // Both phases must start from IDENTICAL memory: setup()'s
+            // enter_flat_protected() leaves descriptor tables in low RAM, and
+            // the JIT phase wipes RAM before rewriting the program.  Give the
+            // reference the same zeroed baseline (the flat segments are cached
+            // in the CPU state, so the wiped tables are no longer needed).
+            constexpr u32 kDataArea = 0x4000;
+            std::memset(hi.bus.ram_data(), 0, hi.bus.ram_size());
+            for (u32 i = 0; i < prog.size(); ++i) hi.bus.write8(0x1000 + i, prog[i]);
+            for (u32 i = 0; i < 64; ++i) hi.bus.write32(kDataArea + i * 4, 0x01020304 + i);
             std::vector<RefState> ref;
+            std::vector<std::array<u8, 256>> ref_mem; // diagnostic: low RAM per count
+            auto capture_mem = [&] {
+                std::array<u8, 256> m;
+                for (u32 a = 0; a < m.size(); ++a) m[a] = hi.bus.read8(a);
+                ref_mem.push_back(m);
+            };
+            capture_mem(); // count 0
             ref.push_back(snap(hi)); // count 0: the initial state
             hi.cpu.set_ins_stop(1);
             bool ref_done = false; // reached halted/shutdown
             for (u32 k = 1; k <= kInsMax; ++k) {
                 hi.cpu.step();
+                capture_mem();
                 ref.push_back(snap(hi));
                 if (hi.cpu.halted() || hi.cpu.state().shutdown) {
                     ref_done = true;
@@ -281,7 +309,6 @@ TEST(jit_fuzz_matches_interpreter) {
                     std::fflush(stderr);
             std::memset(hj.bus.ram_data(), 0, hj.bus.ram_size());
             for (u32 i = 0; i < prog.size(); ++i) hj.bus.write8(kCodeBase + i, prog[i]);
-            constexpr u32 kDataArea = 0x4000;
             for (u32 i = 0; i < 64; ++i) hj.bus.write32(kDataArea + i * 4, 0x01020304 + i);
             std::vector<RefState> jsteps;
             hj.cpu.set_ins_stop(1);
@@ -294,6 +321,25 @@ TEST(jit_fuzz_matches_interpreter) {
                 hj.cpu.step();
                 jsteps.push_back(snap(hj));
                 if (hj.cpu.halted() || hj.cpu.state().shutdown) break;
+                // Diagnostic (seed triage): catch a memory divergence at the
+                // exact checkpoint where it first appears.
+                if (js_mem_check) {
+                    const u64 c = jsteps.back().instructions;
+                    if (c < ref_mem.size()) {
+                        for (u32 a = 0; a < 0x100; ++a) {
+                            if (ref_mem[size_t(c)][a] != hj.bus.read8(a)) {
+                                std::fprintf(stderr,
+                                             "MEM-DIVERGE seed=%u count=%llu addr=%03x int=%02x jit=%02x "
+                                             "eip=%08x\n",
+                                             seed, (unsigned long long)c, a, ref_mem[size_t(c)][a],
+                                             hj.bus.read8(a), hj.cpu.state().eip);
+                                std::fflush(stderr);
+                                js_mem_check = false;
+                                break;
+                            }
+                        }
+                    }
+                }
                 // Step to the next unit boundary: the dispatcher stops at the
                 // first unit end past the marker, so checkpoints sample the
                 // stream at unit granularity.
@@ -341,9 +387,19 @@ TEST(jit_fuzz_matches_interpreter) {
                     std::fprintf(stderr, "\nJIT-MEM:");
                     for (int j = 0; j < 64; ++j)
                         std::fprintf(stderr, " %02x", hj.bus.read8(0x1000 + j));
+                    std::fprintf(stderr, "\nINT-LOW:");
+                    for (int j = 0; j < 128; ++j)
+                        std::fprintf(stderr, " %02x", hi.bus.read8(j));
+                    std::fprintf(stderr, "\nJIT-LOW:");
+                    for (int j = 0; j < 128; ++j)
+                        std::fprintf(stderr, " %02x", hj.bus.read8(j));
                     std::fprintf(stderr, "\n");
                     std::fprintf(stderr, "JIT-TRAJECTORY: %s\n", jtraj.c_str());
                     std::fprintf(stderr, "INT-TRAJECTORY: %s\n", itraj.c_str());
+                    std::fprintf(stderr, "INT-LF: op=%u a=%08x b=%08x r=%08x\n",
+                                 ref[c].lf_op, ref[c].lf_a, ref[c].lf_b, ref[c].lf_r);
+                    std::fprintf(stderr, "JIT-LF: op=%u a=%08x b=%08x r=%08x\n",
+                                 js.lf_op, js.lf_a, js.lf_b, js.lf_r);
                     fail(__FILE__, __LINE__,
                          std::format("fuzz seed={} attempt={} count={} diverged: "
                                      "int(eip={:08x} {} efl={:08x} stop={}) "
