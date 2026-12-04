@@ -151,6 +151,59 @@ TEST(machine_populates_award_primary_master_cmos) {
     CHECK_EQ(machine.cmos(0x2d), machine.ata().hdd_spt());
 }
 
+TEST(apm_command_port_b2_asserts_smi_and_rsm_returns) {
+    // Windows 95 first boot stalls when the PIIX4 SMI# output never reaches
+    // the CPU: its APM handler writes the APM command to port B2h (GLBSTS
+    // APM_STS) and the Award BIOS then waits inside its PM state machine for
+    // the SMM handler to signal completion.  With the PIIX4 -> CPU SMI wire
+    // missing, SMM could never run and the wait never finished.  This test
+    // programs the SMI path exactly like Award POST does and checks that the
+    // CPU takes the SMI, executes the handler at SMBASE+8000h, saves its
+    // state at SMBASE and RSM returns it.
+    SystemConfig cfg;
+    cfg.headless = true;
+    cfg.no_sdl_audio = true;
+    cfg.audio.enabled = false;
+    cfg.video.voodoo_enabled = false;
+    Machine machine(cfg);
+    machine.reset();
+
+    // The PM function lives at bus 0, device 7, function 3 (CF8 BDF bits:
+    // enable | bus | dev<<11 | fn<<8 | offset).  Award POST arms the APM
+    // command monitor with DEVACTB.APMC_EN (58h, bit 25, datasheet 7.1.16)
+    // and maps the PM register block via PMBA + PMREGMISC.PMIOSE.
+    machine.bus().io_write32(0xcf8, 0x80003b40u);
+    machine.bus().io_write32(0xcfc, 0x00004000u); // PMBA = 4000h
+    machine.bus().io_write32(0xcf8, 0x80003b80u);
+    machine.bus().io_write8(0xcfc, 0x01);         // PMREGMISC.PMIOSE
+    machine.bus().io_write32(0xcf8, 0x80003b58u);
+    machine.bus().io_write32(0xcfc, 1u << 25);    // APMC_EN
+    machine.bus().io_write32(0xcf8, 0x80003b58u);
+    CHECK_EQ(machine.bus().io_read32(0xcfc) & (1u << 25), 1u << 25);
+    // GLBCTL (PMBASE+28h): SMI_EN (bit 0) + EOS (bit 16, datasheet 7.2.13).
+    machine.bus().io_write32(0x4028, (1u << 0) | (1u << 16));
+
+    // SMM handler at SMBASE+8000h: store a marker relative to CS (the SMM
+    // code base, SMBASE), then RSM.  2E 66 C7 06 is "mov dword cs:[disp16],
+    // imm32" in the 16-bit SMM environment; the store lands at physical
+    // SMBASE+4000h = 34000h, far from the POST scratch RAM.
+    const u8 handler[] = {0x2e, 0x66, 0xc7, 0x06, 0x00, 0x40,
+                          0x78, 0x56, 0x34, 0x12, 0x0f, 0xaa};
+    for (unsigned i = 0; i < sizeof(handler); ++i)
+        machine.bus().write8(0x30000u + 0x8000u + i, handler[i]);
+
+    machine.bus().io_write8(0xb2, 0x60);          // APM command -> APM_STS
+    CHECK(machine.bus().io_read8(0x4018) & 0x20); // GLBSTS.APM_STS is set
+    machine.run_slice(0.001);
+    // enter_smm saved the interrupted state at SMBASE (revision identifier
+    // at SMBASE+7EFCh), the handler stored the marker and RSM returned the
+    // CPU to the interrupted reset context.
+    CHECK_EQ(machine.bus().read32(0x34000u), 0x12345678u);
+    CHECK_EQ(machine.bus().read32(0x30000u + 0x7efcu), 0x00020001u);
+    CHECK(!machine.cpu().state().smm);
+    CHECK_EQ(machine.cpu().state().seg[1].selector, 0xf000u);
+}
+
 TEST(machine_key_event_maps_sdl_arrows_and_alt) {
     const std::string bios = find_asset("assets/bios/EP-ZXA.bin");
     if (bios.empty()) {

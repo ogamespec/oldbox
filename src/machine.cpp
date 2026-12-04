@@ -66,6 +66,14 @@ Machine::Machine(SystemConfig cfg)
     piix4_.pit().set_cycle_source([this]() { return cpu_.state().cycles; });
     cpu_.set_interrupt_ack([this]() { return piix4_.pic().acknowledge(); });
     piix4_.pic().set_pending_callback([this](bool line) { cpu_.set_irq_line(line); });
+    // The PIIX4 SMI# output drives the CPU's SMI input (SMI assertion
+    // semantics are edge-like: refresh_smi() invokes this once per pending
+    // event and clears the internal asserted flag).  Without this wire SMM
+    // can never run: the Award APM handler writes an APM command to port
+    // B2h and waits for its SMM handler to signal completion, so any guest
+    // that uses APM (Windows 95 first boot) stalls forever inside the BIOS
+    // wait loop.
+    piix4_.set_smi_callback([this]() { cpu_.request_smi(); });
     bus_.set_io_observer([this](u16 port, bool write, u8 value) {
         piix4_.notify_io(port, write, value);
     });
