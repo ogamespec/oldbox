@@ -415,6 +415,7 @@ CpuJit::Offsets CpuJit::offsets() {
         u32(offsetof(Cpu, lf_b_)),
         u32(offsetof(Cpu, lf_r_)),
         u32(offsetof(Cpu, lf_size_)),
+        u32(offsetof(Cpu, state_) + offsetof(CpuState, seg) + offsetof(Segment, base)),
     };
 }
 
@@ -445,7 +446,7 @@ bool shape_of(const DecodeCacheEntry& en, u32& kind, u32& alu, bool& ends_unit) 
                         [&] {
                             const auto& m = en.mrm[0];
                             return m.addr_size == 4 && !m.esp_base &&
-                                   unsigned(m.segment) == unsigned(SegReg::ds);
+                                   unsigned(m.segment) != unsigned(SegReg::cs);
                         }();
 
     if (en.prefixes == 0x0003u && en.opcode_ofs == 0 && mrm_ok && en.page_count == 1) {
@@ -592,6 +593,12 @@ __declspec(noinline) bool CpuJit::call_trapped(Cpu* c, JitUnit* u) {
 #endif
 }
 
+// One word capturing everything the native memory ops assume about a data
+// segment: expand-up, present, writable-or-readable, valid, 4G-ish limit.
+[[nodiscard]] u32 seg_shape_word(const Segment& sg) {
+    return (u32(sg.access) << 2) | (sg.valid ? 2u : 0u) | (sg.limit >= 0xfffffffcu ? 1u : 0u);
+}
+
 bool JitUnit::valid(Cpu& cpu) const {
     if (cpu.state().eip != eip_start) return false;
     const auto& e0 = cpu.dcache_entry(first_slot);
@@ -599,6 +606,10 @@ bool JitUnit::valid(Cpu& cpu) const {
     if (e0.gen0 != cpu.page_gen_pub(e0.phys0)) return false;
     for (u32 i = 0; i < n_pages; ++i)
         if (cpu.page_gen_pub(pages[i] << 12) != gens[i]) return false;
+    for (u32 i = 0; i < 6; ++i) {
+        if (i == unsigned(SegReg::cs)) continue;
+        if (seg_shape_word(cpu.state().seg[i]) != seg_shape[i]) return false;
+    }
     return true;
 }
 
@@ -618,6 +629,7 @@ struct CpuJit::Ctx {
     };
     Item items[64] = {};
     u32 n = 0;
+    u32 seg_shape[6] = {};
     std::vector<u32> label;                // item index -> host offset
     std::vector<std::pair<u32, u32>> jfix; // (rel32 pos, item index)
     std::vector<u32> esc;                  // rel32 positions -> epilogue
@@ -650,7 +662,8 @@ struct CpuJit::Ctx {
     }
 };
 
-// guest EA of a memory operand into R_10
+// guest EA of a memory operand into R_10 (offset + segment base; the unit's
+// shape validation guarantees the limit check is vacuous)
 void emit_ea(CpuJit::Ctx& ctx, const DecodeCacheEntry& en) {
     const auto& t = en.mrm[0];
     if (t.base_reg == 0xffu && t.index_reg == 0xffu) {
@@ -661,6 +674,8 @@ void emit_ea(CpuJit::Ctx& ctx, const DecodeCacheEntry& en) {
         ctx.e.lea_r32_ea(R_10, HR[t.base_reg],
                          t.index_reg == 0xffu ? 0xffu : HR[t.index_reg], t.scale, t.disp);
     }
+    ctx.e.mov_r32_cpu(off().seg_base + unsigned(t.segment) * sizeof(Segment), R_CX);
+    ctx.e.alu_rr(AAdd, R_10, R_CX);
 }
 
 // cmp byte [base + index], 0
@@ -837,12 +852,25 @@ JitUnit* CpuJit::compile(u32 slot) {
             idx = next;
         }
     }
-    if (ctx.n < 3) { ++g_jit_bail_short; return nullptr; }
+    // Accept any unit length: with int-heavy guest code the chains break
+    // into 1-2 instructions, and a 1-item native unit (~35 ns with prologue,
+    // dispatch and writeback) still beats the ~51 ns decode-cache hit path.
+    // The dcache_hot_ >= 64 gate keeps compilation off cold entries.
     ctx.paging = (c.state().cr0 & 0x80000000u) != 0;
     if (!c.state().a20) { ++g_jit_bail_env; return nullptr; }
-    for (const SegReg s : {SegReg::ds, SegReg::es, SegReg::ss}) {
-        const Segment& sg = c.state().seg[unsigned(s)];
-        if (sg.base != 0 || sg.limit < 0xfffffffcu) { ++g_jit_bail_seg; return nullptr; }
+    // The native memory ops assume every data segment is in the flat-model
+    // shape (expand-up, writable-or-readable per its type, present, 4G-ish
+    // limit), so the inline accesses need no segment-limit checks.  Any base
+    // works: emit_ea adds the segment base.  The shape word goes into the
+    // unit and is re-validated on dispatch.
+    // CS (i = 1) is exempt: it is a code segment and plays no role in data
+    // EAs (cs:-overridden data accesses stay on the helper path).
+    for (u32 i = 0; i < 6; ++i) {
+        if (i == unsigned(SegReg::cs)) continue;
+        const Segment& sg = c.state().seg[i];
+        const bool flat = (sg.access & 0x1eu) == 0x12u && sg.valid && sg.limit >= 0xfffffffcu;
+        if (!flat) { ++g_jit_bail_seg; return nullptr; }
+        ctx.seg_shape[i] = seg_shape_word(sg);
     }
 
     // ---- prologue ----
@@ -1285,6 +1313,7 @@ JitUnit* CpuJit::compile(u32 slot) {
         }
     }
     u->n_pages = np;
+    for (u32 i = 0; i < 6; ++i) u->seg_shape[i] = ctx.seg_shape[i];
 #ifdef _WIN32
     // Unwind info for the fixed prologue: 8 nonvolatile pushes (r15, rbx,
     // rbp, rsi, rdi, r12, r13, r14) then sub rsp,0x28.  Without this the OS

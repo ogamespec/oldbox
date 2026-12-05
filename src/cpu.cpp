@@ -493,6 +493,12 @@ void Cpu::run_block() {
     u64 key2 = 0;
     u32 cur_page = 0xffffffffu;
     u32 budget = kMaxBlockInstructions;
+    bool jit_cold = false; // a JIT dispatch miss: retry the dispatcher after 8 instructions
+    // Function scope: the interpreter loop re-enters the JIT dispatch via the
+    // JitDispatch label (a compile attempt may have produced a unit for the
+    // current eip), so these cannot live inside the dispatch block.
+    bool ran_any = false;
+    const u64 ins_at_dispatch = state_.instructions;
     block_watch_count_ = 0;
     block_watch_hit_ = false;
     clear_stop(kStopWatch);
@@ -536,8 +542,7 @@ void Cpu::run_block() {
         // anchor itself, so a unit that made no progress cannot wedge the
         // dispatcher (the interpreter executes at least one instruction).
         if (jit_enabled_ && jit_) {
-            bool ran_any = false;
-            const u64 ins_at_dispatch = state_.instructions;
+JitDispatch:
             for (;;) {
                 // budget: same 1024-instruction limit as the interpretive loop
                 if (state_.instructions - ins_at_dispatch >= 1024u) break;
@@ -550,6 +555,11 @@ void Cpu::run_block() {
                         dcache_hot_[idx] = 0;
                         jit_->compile(idx);
                     }
+                    // Only 8 interpreted instructions before the dispatcher
+                    // retries: units whose entry the flow passes through must
+                    // be picked up promptly, not after 1024 interpreted ones.
+                    budget = 8;
+                    jit_cold = true;
                     break;
                 }
                 sync_flags();
@@ -558,7 +568,7 @@ void Cpu::run_block() {
                 if (std::getenv("OLDBOX_JIT_TRACE"))
                     std::fprintf(stderr, "jit run slot=%u eip=%08x end=%08x\n",
                                  u->first_slot, u->eip_start, u->eip_end);
-                if (tick_check()) break; // tick boundary: interpreter handles
+                if (tick_check()) { budget = 8; jit_cold = true; break; } // tick boundary: interpreter handles
                 if (!jit_->call_trapped(this, u)) {
                     // The generated code faulted: drop the unit, rewind to
                     // the anchor and let the interpreter re-execute it.
@@ -567,6 +577,8 @@ void Cpu::run_block() {
                     jit_->drop(u->first_slot);
                     state_.eip = u->eip_start;
                     state_.cycles += 1;
+                    budget = 8;
+                    jit_cold = true;
                     break;
                 }
                 // The unit keeps the exact per-instruction model itself.
@@ -585,6 +597,8 @@ void Cpu::run_block() {
                 const DecodeCacheEntry& e2 = dcache_[next_idx];
                 if (e2.len == 0 || e2.phys0 != phys || e2.cr3 != decode_cr3() ||
                     e2.key2 != k2 || e2.gen0 != page_gen(e2.phys0)) {
+                    budget = 8;
+                    jit_cold = true;
                     break;
                 }
                 idx = next_idx;
@@ -641,6 +655,10 @@ void Cpu::run_block() {
             pc_ring_[pc_ring_pos_++ & 63u] = (u32(state_.seg[1].selector) << 16) | (instr_start & 0xffffu);
         }
         const u64 t1 = t0 ? __rdtsc() : 0;
+        if (std::getenv("OLDBOX_BLK_TRACE"))
+            std::fprintf(stderr, "blk ins=%llu eip=%04x->%04x tag=%u op=%02x idx=%u budget=%u\n",
+                         (unsigned long long)state_.instructions, instr_start, state_.eip,
+                         e_tag, e.opcode, idx, budget);
         try {
             if (e_tag) dcache_lean_execute(e);
             else execute_one();
@@ -689,7 +707,23 @@ void Cpu::run_block() {
             g_block_stats.ph_b += t2 - t1;
             g_block_stats.ph_c += __rdtsc() - t2;
         }
-        if (--budget == 0) { ++g_block_stats.br_budget; break; }
+        if (--budget == 0) {
+            ++g_block_stats.br_budget;
+            if (jit_cold && jit_enabled_ && jit_) {
+                // EIP already names the next instruction (the arm advanced it
+                // past the one just executed, and a taken jcc rewrote it to
+                // its target), while idx still names the executed slot.
+                // Re-resolve the chain position from EIP before handing
+                // control to the dispatcher, or the next dispatch executes
+                // the wrong decode.
+                opcode_ip_ = state_.eip;
+                idx = block_enter(state_.eip);
+                cur_page = ~0u;
+                block_watch_count_ = 0;
+                if (idx != kNoDcacheLink) goto JitDispatch;
+            }
+            break;
+        }
         // --- gates: anything that needs the full step() machinery ----------
         // dr7 and mode cannot change while falling through a block (MOV DR,
         // LMSW and the CR writes are chain-breaking; protected-mode POPF

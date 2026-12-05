@@ -19,6 +19,10 @@ struct JitUnit {
     u32 n_pages = 0;
     std::array<u32, 4> pages{};
     std::array<u32, 4> gens{};
+    // Flat-model shape word of each data segment at compile time (packed
+    // access/valid/limit-full); the native memory ops assume it.  The
+    // dispatcher re-validates so a segment reload recompiles the unit.
+    std::array<u32, 6> seg_shape{};
 
     // Entry validation: the unit's code pages must be untouched and the first
     // entry must still be the one it was compiled from.
@@ -41,7 +45,10 @@ public:
     void drop(u32 slot) { units_[slot] = nullptr; }
     void reset();
     [[nodiscard]] u64 compiled() const { return n_units_; }
-    [[nodiscard]] bool full() const { return n_units_ >= 4096u; }
+    // Short 1-2 item units are common now, and the hot set of a long run
+    // (boot phases + a workload) easily exceeds the old 4096-unit cap; the
+    // units_ table is dcache_slots_ entries, so allow filling it.
+    [[nodiscard]] bool full() const { return n_units_ >= 16384u; }
     // Crash diagnosis: the code arena range (code lives at code_..code_+used_).
     [[nodiscard]] const u8* code_base() const { return code_; }
     [[nodiscard]] std::size_t code_used() const { return used_; }
@@ -52,6 +59,7 @@ public:
     // Cpu member offsets for the generated code (friend access).
     struct Offsets {
         u32 gpr, eip, cyc, ins, tag, phy, flg, ram, rpg, rsz, tck, irq, stp, prf, lfo, lfa, lfb, lfr, lfs;
+        u32 seg_base; // state_.seg[0].base; stride = sizeof(Segment)
     };
     static Offsets offsets();
 
