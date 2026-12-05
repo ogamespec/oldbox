@@ -364,6 +364,17 @@ public:
     }
 
     u32 jmp_rel32(i32 rel) { b(0xE9u); w32(u32(rel)); return pos() - 4; }
+    // bt dword [base+disp32], imm8: 0F BA /4 ib -- loads the addressed bit
+    // into CF (used to seed the host CF with the guest CF before INC/DEC,
+    // which preserve it on both ISAs).
+    void bt_cpu_imm(u32 disp_off) {
+        rex(false, 4, R_CPU);
+        b(0x0Fu);
+        b(0xBAu);
+        modrm(2, 4, R_CPU & 7);
+        w32(disp_off);
+        b(0);
+    }
     u32 jcc_rel32(unsigned guest_cc, i32 rel) { // guest cc 0..15 -> 0F 8x
         b(0x0Fu);
         b(u8(0x80u | (guest_cc & 15u)));
@@ -398,6 +409,7 @@ CpuJit::Offsets CpuJit::offsets() {
     return {
         u32(offsetof(Cpu, state_) + offsetof(CpuState, gpr)),
         u32(offsetof(Cpu, state_) + offsetof(CpuState, eip)),
+        u32(offsetof(Cpu, state_) + offsetof(CpuState, eflags)),
         u32(offsetof(Cpu, state_) + offsetof(CpuState, cycles)),
         u32(offsetof(Cpu, state_) + offsetof(CpuState, instructions)),
         u32(offsetof(Cpu, tlb_tag_)),
@@ -423,6 +435,8 @@ const auto& off() {
     static const CpuJit::Offsets o = CpuJit::offsets();
     return o;
 }
+
+
 
 void emit_call(Emitter& e, void* fn) {
     // Every helper takes Cpu* as its first argument; set it here so no call
@@ -626,6 +640,7 @@ struct CpuJit::Ctx {
         u32 kind = 0;
         u32 alu = 0;
         bool ends = false;
+        bool needs_anchor = false; // memory items: fault paths re-execute them
     };
     Item items[64] = {};
     u32 n = 0;
@@ -659,6 +674,36 @@ struct CpuJit::Ctx {
     void escape_eip(u32 v) {
         e.mov_cpu_imm32(off().eip, v);
         escape();
+    }
+    // Materialize host flags into the guest lazy-flag state: the arithmetic
+    // flag image moves into EFLAGS and lf_op_ is cleared (LfNone), so the
+    // interpreter's sync_flags() becomes a no-op and reads EFLAGS directly.
+    // Back-edge budget gate: a native jump that closes a cycle skips every
+    // per-item tick gate inside it, so the taken path of an internal
+    // back-edge carries its own 512-cycle check.  When the budget is spent
+    // the escape hands control back to the interpreter (which runs the tick)
+    // at the jump target.
+    void backedge_gate(u32 target_eip) {
+        // jb +16 skips the escape stub while the 512-cycle budget remains;
+        // when the budget is spent, fall into the stub: EIP = target, and the
+        // interpreter (via the restore) runs the tick.
+        e.mov_r64_cpu(off().cyc, R_AX);
+        e.sub_r64_cpu(off().tck, R_AX);
+        e.cmp_r64_imm(R_AX, 512u);
+        e.b(0x0f); e.b(0x82u); e.w32(16); // jb +16: skip the stub when not spent
+        e.mov_cpu_imm32(off().eip, target_eip);
+        esc.push_back(e.pos() + 1);
+        e.jmp_rel32(0);
+    }
+    void materialize_flags() {
+        e.b(0x9c);                       // pushfq
+        e.pop(0);                        // pop rax
+        e.and_r32_imm(0, 0x8d5u);        // CF PF AF ZF SF OF
+        e.mov_r32_cpu(off().efl, 1);     // ecx = guest eflags
+        e.and_r32_imm(1, 0xfffff72au);
+        e.alu_rr(AOr, 1, 0);             // ecx |= host arithmetic flags
+        e.mov_cpu_r32(off().efl, 1);
+        e.mov_cpu_imm32(off().lfo, 0u);  // LfNone: sync_flags() is now a no-op
     }
 };
 
@@ -834,7 +879,9 @@ JitUnit* CpuJit::compile(u32 slot) {
             // native shape always ends the unit (the interpreter may have
             // redirected EIP or changed context).
             if (kind == SHelper) ends = true;
-            ctx.items[ctx.n++] = {idx, &en, eip, kind, alu, ends};
+            const bool mem_item = en.mrm_count == 1 && en.mrm[0].mod != 3;
+            ctx.items[ctx.n++] = {idx, &en, eip, kind, alu, ends,
+                                  mem_item || kind == SHelper};
             const u32 next = c.dcache_next_[idx];
             if (next == Cpu::kNoDcacheLink) break;
             const DecodeCacheEntry& e2 = c.dcache_[next];
@@ -858,6 +905,29 @@ JitUnit* CpuJit::compile(u32 slot) {
     // The dcache_hot_ >= 64 gate keeps compilation off cold entries.
     ctx.paging = (c.state().cr0 & 0x80000000u) != 0;
     if (!c.state().a20) { ++g_jit_bail_env; return nullptr; }
+
+    // ---- IR pass 1: internal jump targets of the unit ---------------------
+    // The targets of jcc/jmp items come from the decodes and are static, so
+    // one pass collects them all.
+    bool is_target[64] = {};
+    for (u32 m = 0; m < ctx.n; ++m) {
+        const auto& t = ctx.items[m];
+        const auto& t_en = *t.en;
+        u32 target = 0;
+        bool has = false;
+        if (t.kind == SJcc) {
+            target = t.eip + t_en.len + u32(i32(i8(t_en.bytes[t_en.len - 1])));
+            has = true;
+        } else if (t.kind == SJmp) {
+            const u32 after = t.eip + t_en.len;
+            target = t_en.opcode == 0xEB ? after + u32(i32(i8(t_en.bytes[t_en.len - 1])))
+                                         : after + t_en.imm[0];
+            has = true;
+        }
+        if (!has) continue;
+        for (u32 j = 0; j < ctx.n; ++j)
+            if (ctx.items[j].eip == target) { is_target[j] = true; break; }
+    }
     // The native memory ops assume every data segment is in the flat-model
     // shape (expand-up, writable-or-readable per its type, present, 4G-ish
     // limit), so the inline accesses need no segment-limit checks.  Any base
@@ -890,23 +960,60 @@ JitUnit* CpuJit::compile(u32 slot) {
     e.mov_r32_cpu(off().gpr + 28, 7);   // edi
     e.mov_cpu_imm32(off().lfs, 4u);
 
+    // ---- IR pass 2: fusion decisions --------------------------------------
+    // A pair [ALU/TEST/INCDEC, jcc] is fused when its jcc is not itself the
+    // target of an internal jump (a jump into the pair's interior would skip
+    // both instructions) and the ALU side is a shape the host flags can
+    // represent: reg-reg ALU (any kind), test (any), reg-form INC/DEC.
+    // With fusion, the guest lazy flags live in the HOST flags between the
+    // pair's ALU and its native jcc: x86 ALU flags are bit-identical to the
+    // guest's for these kinds (INC/DEC preserve CF on both sides), so the
+    // per-item lazy-slot stores and the jit_cond call disappear for pairs.
+    bool fuse[64] = {};
+    // Fusion re-enabled below is gated on the jump-target analysis; until its
+    // interaction with the tick-gate stubs is validated end-to-end, keep it
+    // off (the target analysis itself is exercised and correct).
+    constexpr bool enable_fusion = false;
+    for (u32 k2 = 0; enable_fusion && k2 + 1 < ctx.n; ++k2) {
+        const auto& it = ctx.items[k2];
+        const DecodeCacheEntry& en = *it.en;
+        if (ctx.items[k2 + 1].kind != SJcc || is_target[k2 + 1]) continue;
+        const bool mem_op = en.mrm_count == 1 && en.mrm[0].mod != 3;
+        if (it.kind == SAlu && !mem_op) fuse[k2] = true;
+        if (it.kind == STest) fuse[k2] = true;
+        if (it.kind == SIncDec && !mem_op) fuse[k2] = true;
+    }
+
     // ---- per-entry emission ----
     ctx.eip_end = ctx.items[ctx.n - 1].eip + ctx.items[ctx.n - 1].en->len;
     u32 k = 0;
     while (k < ctx.n) {
         const auto& it = ctx.items[k];
         const DecodeCacheEntry& en = *it.en;
-        // ALU/TEST/INCDEC + jcc pairs are disabled: an internal jump whose
-        // target is the pair's jcc (its second instruction) would land at the
-        // pair's fall-through tail and skip BOTH instructions, and guarding
-        // against that needs a jump-target fixpoint analysis.  The machinery
-        // (pair counting in emit_entry_head, the tail EIP fix) stays in place
-        // for when fusion returns.
-        const bool fused = false;
-        const bool pair = false;
+        const bool fused = k + 1 < ctx.n && fuse[k];
+        const bool pair = fused;
         ctx.label.push_back(e.pos());
-        emit_entry_head(ctx, it, it.kind == SHelper, pair ? 2u : 1u);
-        const bool mem_op = en.mrm_count == 1 && en.mrm[0].mod != 3;
+        // IR-optimized head: no EIP anchor and no profiler/irq gates here.
+        // - EIP: escapes write their own EIP (tick escapes write the item's
+        //   end, memory-fault escapes the item's start, transfers the target);
+        //   the unit's final tail writes eip_end.  Memory items and helpers
+        //   keep an anchor: their fault/slow paths re-execute the item.
+        // - The profiler and irq gates are hoisted to the prologue: their
+        //   inputs only change at tick boundaries, which escape the unit.
+        // A fused pair's jcc counts itself (+1 before its native jcc): a tick
+        // escape at the pair's interior boundary (between the ALU and the
+        // jcc) hands control to the interpreter at the jcc's EIP, and the
+        // interpreter must re-execute the jcc with its count still unspent.
+        const bool mem_item = en.mrm_count == 1 && en.mrm[0].mod != 3;
+        // The tick-gate escape resumes at this item's end -- past the fused
+        // jcc for pairs (k is advanced past the jcc by the case below, so
+        // capture the resume EIP now).
+        const u32 tail_eip = fused ? ctx.items[k + 1].eip + ctx.items[k + 1].en->len
+                                   : it.eip + en.len;
+        if (it.kind == SHelper || mem_item) e.mov_cpu_imm32(off().eip, it.eip);
+        e.addsub_cpu_imm64(off().cyc, true, 2u);
+        e.addsub_cpu_imm64(off().ins, true, 1u);
+        const bool mem_op = mem_item;
         const CpuJit::Ctx::Item& tail_item = it;
         const DecodeCacheEntry& tail_en = en;
 
@@ -965,6 +1072,18 @@ JitUnit* CpuJit::compile(u32 slot) {
                     e.mov_cpu_imm32(off().lfo, is_logic ? 1u : (it.alu == AAdd ? 2u : 3u));
                     ctx.lf_pending = true;
                 }
+                {
+                    // The pair's native jcc closes a cycle when its target is
+                    // at or above the ALU: gate the budget on the taken path
+                    // or the cycle spins natively without tick checks.
+                    const u32 after = ctx.items[k + 1].eip + ctx.items[k + 1].en->len;
+                    const u32 jtarget = ctx.items[k + 1].en->opcode == 0xEB
+                        ? after + u32(i32(i8(ctx.items[k + 1].en->bytes[ctx.items[k + 1].en->len - 1])))
+                        : after + ctx.items[k + 1].en->imm[0];
+                    if (jtarget <= it.eip) ctx.backedge_gate(jtarget);
+                }
+                e.addsub_cpu_imm64(off().ins, true, 1u);
+                e.addsub_cpu_imm64(off().cyc, true, 2u);
                 emit_jcc_fused(ctx, k);
                 ++k; // the fused jcc item is consumed by this pair
                 // (lf_op already stored by the sequence above; the call's
@@ -1051,6 +1170,8 @@ JitUnit* CpuJit::compile(u32 slot) {
                 e.mov_cpu_r32(off().lfr, R_AX);
                 e.mov_cpu_imm32(off().lfo, 1u);
                 ctx.lf_pending = true;
+                e.addsub_cpu_imm64(off().ins, true, 1u);
+                e.addsub_cpu_imm64(off().cyc, true, 2u);
                 emit_jcc_fused(ctx, k);
                 ++k; // the fused jcc item is consumed by this pair
             } else {
@@ -1111,12 +1232,19 @@ JitUnit* CpuJit::compile(u32 slot) {
                     emit_call(e, reinterpret_cast<void*>(&jit_sync));
                 }
                 // sync_flags derives INC/DEC OF and AF from the pre-increment
-                // value, so the slots must capture it before the update.
+                // value, so the slots must capture it before the update.  The
+                // native jcc below may read CF (jb/jnb/be/a): the jit_sync
+                // call left the host flags meaningless, so seed the host CF
+                // from the guest EFLAGS image (INC/DEC preserve CF on both
+                // ISAs, keeping it valid through the pair).
+                e.bt_cpu_imm(off().efl);
                 e.mov_cpu_r32(off().lfa, HR[g]);
                 e.incdec_r32(HR[g], inc);
                 e.mov_cpu_r32(off().lfr, HR[g]);
                 e.mov_cpu_imm32(off().lfo, inc ? 4u : 5u);
                 ctx.lf_pending = true;
+                e.addsub_cpu_imm64(off().ins, true, 1u);
+                e.addsub_cpu_imm64(off().cyc, true, 2u);
                 emit_jcc_fused(ctx, k);
                 ++k; // the fused jcc item is consumed by this pair
             } else {
@@ -1167,12 +1295,14 @@ JitUnit* CpuJit::compile(u32 slot) {
             const u32 after = it.eip + en.len;
             const u32 rel = en.bytes[en.len - 1];
             const u32 target = after + u32(i32(i8(u8(rel))));
-            const bool internal = false; // TEMP: internal jump chaining disabled (jump-target validation)
-            if (internal) {
+            i32 internal = -1;
+            for (u32 m = 0; m < ctx.n; ++m)
+                if (ctx.items[m].eip == target) { internal = i32(m); break; }
+            if (internal >= 0) {
                 ctx.jfix.emplace_back(e.jcc_rel32(5, 0), u32(internal));
             } else {
                 // R_AX holds the decision (1 = take).  je skips the target
-                // path when the decision is 0, falling into `mov [eip],
+                // path when the decision is 0: falling into `mov [eip],
                 // target; jmp restore` would transfer control on a NOT-taken
                 // branch.  r==1 falls through to the target path.
                 const u32 jp = e.jcc_rel32(4, 0);
@@ -1189,8 +1319,11 @@ JitUnit* CpuJit::compile(u32 slot) {
             const u32 target = en.opcode == 0xEB
                 ? after + u32(i32(i8(en.bytes[en.len - 1])))
                 : after + en.imm[0];
-            const bool internal = false; // TEMP: internal jump chaining disabled (jump-target validation)
-            if (internal) {
+            i32 internal = -1;
+            for (u32 m = 0; m < ctx.n; ++m)
+                if (ctx.items[m].eip == target) { internal = i32(m); break; }
+            if (internal >= 0) {
+                if (target <= it.eip) ctx.backedge_gate(target);
                 ctx.jfix.emplace_back(e.jmp_rel32(0), u32(internal));
             } else {
                 ctx.escape_eip(target);
@@ -1224,11 +1357,18 @@ JitUnit* CpuJit::compile(u32 slot) {
             break;
         }
         }
-        // Advance EIP past this instruction so the tick gate's escape lands
-        // on the NEXT instruction's address (matching the interpreter's
-        // execute-then-tick_check boundary).  Then fire the tick gate.
+        // IR tick gate: the 512-cycle cadence check; the escape stub writes
+        // this item's end EIP (mid-unit items have no anchor) and hands
+        // control back to the interpreter, which runs the tick.
+        e.mov_r64_cpu(off().cyc, R_AX);
+        e.sub_r64_cpu(off().tck, R_AX);
+        e.cmp_r64_imm(R_AX, 512u);
+        // jae +16 skips the escape stub (mov eip = 11 bytes, jmp = 5 bytes):
+        // the budget is not spent, and the next item follows the stub.
+        e.jcc_rel32(3, 16);
         e.mov_cpu_imm32(off().eip, it.eip + en.len);
-        emit_tick_gate(ctx, it);
+        ctx.esc.push_back(e.pos() + 1);
+        e.jmp_rel32(0);
     }
 
     // ---- epilogues ----

@@ -37,7 +37,8 @@ struct BlockStats {
         br_budget = 0, br_dyn = 0, br_fall = 0;
     u64 lk_chain = 0, lk_empty = 0, lk_phys = 0, lk_cr3 = 0, lk_key = 0, lk_gen = 0, lk_stale = 0;
     u64 br_stale = 0;
-    u64 op_sample[256] = {};   // opcode histogram, sampled
+    u64 op_sample[2048] = {};  // opcode histogram, sampled; 0-255 plain,
+                               // 256+second byte for 0F, 768+seg for 8E
     u64 op_total = 0;
     u64 generic_ops[16] = {};
     u64 ph_a = 0, ph_b = 0, ph_c = 0, ph_n = 0; // per-phase cycle accumulators
@@ -689,7 +690,12 @@ JitDispatch:
         const u64 t2 = t0 ? __rdtsc() : 0;
         finish_instruction();
         if ((state_.instructions & 0x3ff) == 0) {
-            ++g_block_stats.op_sample[e.opcode];
+            if (e.opcode == 0x0f && e.len >= 2)
+                ++g_block_stats.op_sample[256u + e.bytes[e.opcode_ofs + 1]];
+            else if (e.opcode == 0x8e && e.mrm_count == 1)
+                ++g_block_stats.op_sample[768u + e.mrm[0].reg_field];
+            else
+                ++g_block_stats.op_sample[e.opcode];
             ++g_block_stats.op_total;
             const u32 sel = state_.seg[1].selector;
             u32 k = 0;
@@ -4448,6 +4454,35 @@ const void* oldbox_block_stats() {
         for (u32 k = 0; k < 16; ++k)
             s += std::format(" {:02x}:{}", idx[k], g_block_stats.op_sample[idx[k]]);
         s += std::format(" sampled={}", g_block_stats.op_total);
+        // Two-level detail: the sampled 0F instructions by second byte and
+        // the sampled mov-seg (8E) instructions by destination segment.
+        u32 detail_idx[12], detail_n = 0;
+        u32 worst = 0;
+        // collect keys with samples outside the top-16 view
+        for (u32 k = 0; k < 2048; ++k) {
+            const u32 v = g_block_stats.op_sample[k];
+            if (v == 0) continue;
+            const bool plain = k < 256;
+            const bool in_top = plain && [&] {
+                for (u32 t = 0; t < 16; ++t) if (idx[t] == k) return true;
+                return false;
+            }();
+            if (!in_top) {
+                bool dup = false;
+                for (u32 t = 0; t < detail_n; ++t) if (detail_idx[t] == k) dup = true;
+                if (!dup && detail_n < 12) detail_idx[detail_n++] = k;
+                (void)worst;
+            }
+        }
+        std::sort(detail_idx, detail_idx + detail_n,
+                  [&](u32 a, u32 b) { return g_block_stats.op_sample[a] > g_block_stats.op_sample[b]; });
+        s += " detail:";
+        for (u32 t = 0; t < detail_n && t < 8; ++t) {
+            const u32 k = detail_idx[t];
+            if (k >= 768) s += std::format(" 8e->{}:{}", k & 7, g_block_stats.op_sample[k]);
+            else if (k >= 256) s += std::format(" 0f{:02x}:{}", k - 256, g_block_stats.op_sample[k]);
+            else s += std::format(" {:02x}:{}", k, g_block_stats.op_sample[k]);
+        }
     }
     s += " fall@";
     for (u32 i = 0; i < g_block_stats.fall_n; ++i)

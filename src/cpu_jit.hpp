@@ -58,7 +58,7 @@ public:
 
     // Cpu member offsets for the generated code (friend access).
     struct Offsets {
-        u32 gpr, eip, cyc, ins, tag, phy, flg, ram, rpg, rsz, tck, irq, stp, prf, lfo, lfa, lfb, lfr, lfs;
+        u32 gpr, eip, efl, cyc, ins, tag, phy, flg, ram, rpg, rsz, tck, irq, stp, prf, lfo, lfa, lfb, lfr, lfs;
         u32 seg_base; // state_.seg[0].base; stride = sizeof(Segment)
     };
     static Offsets offsets();
