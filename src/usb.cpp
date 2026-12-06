@@ -407,7 +407,7 @@ void Uhci::io_write16(u16 port, u16 value) {
         }
         if (greset) {
             reset_root_hub();
-            command_ &= u16(~0x0004u);
+            command_ &= u16(~u16(0x0004));
         }
         running_ = (command_ & 0x0001u) != 0;
         if (running_) status_ &= u16(~kStsHalted);

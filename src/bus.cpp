@@ -40,7 +40,7 @@ Bus::Bus(u32 ram_size) : ram_size_(ram_size), ram_(ram_size, 0), ram_pages_(6553
 Bus::~Bus() = default;
 
 void Bus::reset() {
-    std::fill(ram_.begin(), ram_.end(), 0);
+    std::fill(ram_.begin(), ram_.end(), u8(0));
     set_a20(true);
     last_port80_ = 0;
     port80_history_.clear();

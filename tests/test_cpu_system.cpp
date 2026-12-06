@@ -922,7 +922,7 @@ TEST(system_machine_check_architecture) {
     CHECK_EQ(h.state().eip, 0x3000u);
     CHECK(h.cpu.mcg_status() & 0x4u); // MCIP
     h.run(6);
-    CHECK_EQ(h.bus.read32(0x5000), u32(status));
+    CHECK_EQ(h.bus.read32(0x5000), u32(status & 0xffffffffu));
     CHECK_EQ(h.cpu.mc_status(1), status);
 
     CpuHarness g;

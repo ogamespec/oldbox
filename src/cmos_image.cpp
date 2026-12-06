@@ -23,7 +23,7 @@ bool load_cmos_image(const std::string& path, Rtc& rtc) {
         // compatible and restore the extended bank as erased.
         std::array<u8, Rtc::kNvramBytes> full{};
         std::copy(data.begin(), data.end(), full.begin());
-        std::fill(full.begin() + Rtc::kBankBytes, full.end(), 0xff);
+        std::fill(full.begin() + Rtc::kBankBytes, full.end(), u8(0xff));
         if (!rtc.load_nvram(full)) return false;
         logf(LogLevel::info, "cmos", "loaded 128-byte CMOS image {}", path);
         return true;

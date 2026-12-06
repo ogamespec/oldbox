@@ -28,7 +28,7 @@ static void install_tss(CpuHarness& h, u16 limit = 0x67, u16 io_base = 0) {
     h.bus.write16(0x52a, 0x2000);
     h.bus.write8(0x52c, 0x00);
     h.bus.write8(0x52d, 0x89); // 32-bit available TSS, present
-    h.bus.write8(0x52e, u8((limit >> 16) & 0x0f));
+    h.bus.write8(0x52e, u8((u32(limit) >> 16) & 0x0f));
     h.bus.write8(0x52f, 0x00);
     h.state().gdtr_limit = 0x2f;
     h.bus.write32(0x2004, 0x9000); // ESP0

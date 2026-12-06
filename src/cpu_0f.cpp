@@ -619,8 +619,8 @@ void Cpu::execute_0f() {
             const i64 bv = (i64(b) >> (i * unit * 8)) & lane_mask;
             const i64 as = (av & (i64(1) << (unit * 8 - 1))) ? av - (i64(1) << (unit * 8)) : av;
             const i64 bs = (bv & (i64(1) << (unit * 8 - 1))) ? bv - (i64(1) << (unit * 8)) : bv;
-            const u64 packed_a = out_unit == 1 ? u64(sat_s8(i16(as))) : u64(sat_s16(as));
-            const u64 packed_b = out_unit == 1 ? u64(sat_s8(i16(bs))) : u64(sat_s16(bs));
+            const u64 packed_a = out_unit == 1 ? u64(sat_s8(i16(as))) : u64(sat_s16(i32(as)));
+            const u64 packed_b = out_unit == 1 ? u64(sat_s8(i16(bs))) : u64(sat_s16(i32(bs)));
             r |= packed_a << (i * out_unit * 8);
             // The second operand is packed after the first: a dword->word
             // pack has only two source lanes per operand, so B starts at word

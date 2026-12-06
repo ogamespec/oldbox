@@ -15,6 +15,11 @@ option(OLDBOX_FETCH_SDL "Fetch SDL3 when no system package is found" ON)
 function(oldbox_warnings target)
     if(MSVC)
         target_compile_options(${target} PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus /bigobj)
+        # The emulator deliberately uses the portable CRT functions (getenv,
+        # sscanf, fopen, localtime) on every platform.  MSVC's _CRT_SECURE
+        # deprecation is about optional bounds-checked replacements, not about
+        # a defect in this code, so keep it out of the /W4 warning stream.
+        target_compile_definitions(${target} PRIVATE _CRT_SECURE_NO_WARNINGS)
         # The emulator keeps a few large tables; the default Windows stack is
         # only 1 MiB, which is too tight for a stack-allocated Machine.
         target_link_options(${target} PRIVATE /STACK:8388608)

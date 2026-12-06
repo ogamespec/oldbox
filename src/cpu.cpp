@@ -921,7 +921,7 @@ void Cpu::do_far_transfer(u16 sel, u32 off, bool call, int size) {
 void Cpu::do_far_jump(u16 sel, u32 off) { do_far_transfer(sel, off, false, opsize()); }
 void Cpu::do_far_call(u16 sel, u32 off, int size) { do_far_transfer(sel, off, true, size); }
 
-void Cpu::do_call_gate(u16 gate_selector, const Descriptor& gate, u32 offset, bool call, int size) {
+void Cpu::do_call_gate(u16 gate_selector, const Descriptor& gate, u32 /*offset*/, bool call, int /*size*/) {
     const int old_cpl = cpl();
     const int gate_dpl = (gate.access >> 5) & 3;
     if (gate_dpl < old_cpl || gate_dpl < (gate_selector & 3)) exception_gp(gate_selector & ~3u);
@@ -1546,7 +1546,7 @@ void Cpu::handle_exception(int vector, u32 error, bool has_error) {
     last_exception_vector_ = vector;
     last_exception_error_ = error;
     if (exception_hook_)
-        exception_hook_(vector, error, state_.seg[unsigned(SegReg::cs)].selector, opcode_ip_, last_opcode_);
+        exception_hook_(vector, error, state_.seg[unsigned(SegReg::cs)].selector, opcode_ip_, u16(last_opcode_));
     logf(LogLevel::debug, "cpu", "exception {} err={} at {:04x}:{:08x} op={:04x}", vector, error,
          state_.seg[unsigned(SegReg::cs)].selector, opcode_ip_, last_opcode_);
     state_.eip = opcode_ip_;
@@ -2077,7 +2077,7 @@ void Cpu::execute_one() {
     case 0xce: if (get_flag(OF)) { trace_control("INTO", 0, stack_pointer()); software_interrupt(4); } break;
     case 0xcf: trace_control("IRET", read_mem(stack_pointer(), opsize(), SegReg::ss), stack_pointer()); do_iret(opsize()); break;
     case 0xd4: { const u8 base = u8(fetch8()); if (base == 0) { raise_exception(0); } const u8 al = reg8(0); const u16 quot = u16(al) / base; const u16 rem = u16(al) % base; set_reg16(0, u16(quot * 0x100 + rem)); set_szp(u8(rem), 1); break; }
-    case 0xd5: { const u8 base = u8(fetch8()); const u16 ax = reg16(0); set_reg16(0, u16(((ax >> 8) * base + (ax & 0xff)) & 0xff)); set_szp(reg8(0), 1); break; }
+    case 0xd5: { const u8 base = u8(fetch8()); const u16 ax = u16(reg16(0)); set_reg16(0, u16(((ax >> 8) * base + (ax & 0xff)) & 0xff)); set_szp(reg8(0), 1); break; }
     case 0xd6: set_reg8(0, get_flag(CF) ? 0xff : 0); break;
     case 0xd7: { const u8 al = reg8(0); const u32 off = ((addrsize32_ ? state_.gpr[3] : reg16(3)) + al) & (addrsize32_ ? 0xffffffffu : 0xffffu); set_reg8(0, u8(read_mem(off, 1, seg_override_.value_or(SegReg::ds)))); break; }
     case 0xd8: case 0xd9: case 0xda: case 0xdb: case 0xdc: case 0xdd: case 0xde: case 0xdf: execute_x87(op); break;
@@ -2091,12 +2091,12 @@ void Cpu::execute_one() {
     case 0xe4: { const u16 p = fetch8(); check_io_privilege(p, 1); set_reg8(0, bus_.io_read8(p)); cycles_ += 24; break; }
     case 0xe5: { const u16 port = fetch8(); const int sz = opsize32_ ? 4 : 2; check_io_privilege(port, u32(sz)); if (sz == 4) set_reg(0, bus_.io_read32(port)); else set_reg16(0, bus_.io_read16(port)); cycles_ += 16 + 8 * sz; break; }
     case 0xe6: { const u16 p = fetch8(); check_io_privilege(p, 1); bus_.io_write8(p, reg8(0)); cycles_ += 24; break; }
-    case 0xe7: { const u16 port = fetch8(); const int sz = opsize32_ ? 4 : 2; check_io_privilege(port, u32(sz)); if (sz == 4) bus_.io_write32(port, state_.gpr[0]); else bus_.io_write16(port, reg16(0)); cycles_ += 16 + 8 * sz; break; }
+    case 0xe7: { const u16 port = fetch8(); const int sz = opsize32_ ? 4 : 2; check_io_privilege(port, u32(sz)); if (sz == 4) bus_.io_write32(port, state_.gpr[0]); else bus_.io_write16(port, u16(reg16(0))); cycles_ += 16 + 8 * sz; break; }
     case 0xe8: { const i32 rel = fetch_simm(); const u32 target = near_ip(state_.eip + u32(rel)); trace_control("CALL", target, stack_pointer()); push_value(state_.eip, opsize()); state_.eip = target; break; }
     case 0xe9: { const i32 rel = fetch_simm(); const u32 target = near_ip(state_.eip + u32(rel)); trace_control("JMP", target); state_.eip = target; break; }
     case 0xea: { const u32 off = fetch_imm(); const u16 sel = u16(fetch16()); trace_control("JMPF", off); do_far_jump(sel, off); break; }
     case 0xeb: { const i8 rel = i8(fetch8()); const u32 target = near_ip(state_.eip + u32(i32(rel))); trace_control("JMP", target); state_.eip = target; break; }
-    case 0xec: set_reg8(0, ioport_read(1)); break;
+    case 0xec: set_reg8(0, u8(ioport_read(1))); break;
     case 0xed: if (opsize32_) set_reg(0, ioport_read(4)); else set_reg16(0, u16(ioport_read(2))); break;
     case 0xee: ioport_write(1, reg8(0)); break;
     case 0xef: if (opsize32_) ioport_write(4, state_.gpr[0]); else ioport_write(2, reg16(0)); break;
@@ -2282,7 +2282,7 @@ void Cpu::execute_grp3(u8 opcode) {
     }
     case 6: { // DIV
         if (a == 0) { raise_exception(0); }
-        if (size == 1) { const u16 dividend = reg16(0); const u16 q = dividend / (a & 0xffu); const u16 rem = dividend % (a & 0xffu); if (q > 0xff) raise_exception(0); set_reg8(0, u8(q)); set_reg8(4, u8(rem)); }
+        if (size == 1) { const u16 dividend = u16(reg16(0)); const u16 q = dividend / (a & 0xffu); const u16 rem = dividend % (a & 0xffu); if (q > 0xff) raise_exception(0); set_reg8(0, u8(q)); set_reg8(4, u8(rem)); }
         else if (size == 2) { const u32 dividend = (u32(reg16(2)) << 16) | reg16(0); const u32 q = dividend / (a & 0xffffu); const u32 rem = dividend % (a & 0xffffu); if (q > 0xffff) raise_exception(0); set_reg16(0, u16(q)); set_reg16(2, u16(rem)); }
         else { const u64 dividend = (u64(state_.gpr[2]) << 32) | state_.gpr[0]; const u64 q = dividend / a; if (q > 0xffffffffull) raise_exception(0); const u64 rem = dividend % a; state_.gpr[0] = u32(q); state_.gpr[2] = u32(rem); }
         break;

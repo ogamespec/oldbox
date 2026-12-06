@@ -2265,7 +2265,7 @@ void AtaController::atapi_execute(Channel& ch, int drv) {
             start = u32(d.cd_play.pos / 588.0);
         }
         const bool end_leadout = p[6] == 0xFF && p[7] == 0xFF && p[8] == 0xFF;
-        const u32 end = end_leadout ? d.sectors : to_lba(p[6], p[7], p[8]);
+        const u32 end = end_leadout ? u32(d.sectors) : to_lba(p[6], p[7], p[8]);
         const u32 length = end > start ? end - start : 0;
         if (!cd_play(d, start, length))
             atapi_error(ch, drv, 0x05, 0x64, 0x00);

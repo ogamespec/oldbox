@@ -1690,7 +1690,7 @@ TEST(s3_ramdac_mode12_packed_24bpp) {
     f.crtc(0x67, 0x00);
     f.crtc(0x01, 239);                 // 240 character clocks -> 640 pixels
     f.crtc(0x13, 240);                 // 1920 bytes per line
-    f.crtc(0x12, 479);
+    f.crtc(0x12, 0xDF);                // 479 & 0xff; bit 8 lives in CR07
     f.crtc(0x07, 0x1E);
     CHECK_EQ(f.s3.width(), 640);
     CHECK_EQ(f.s3.height(), 480);

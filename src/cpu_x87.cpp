@@ -321,8 +321,8 @@ void Cpu::execute_x87(u8 opcode) {
                 const long double x = st0();
                 if (x == 0.0L) fs |= 0x0004u; // #Z
                 int e = 0;
-                const long double m = std::frexp(x, &e);
-                const long double sig = std::isfinite(x) ? std::ldexp(m, 1) : x;
+                const long double mant = std::frexp(x, &e);
+                const long double sig = std::isfinite(x) ? std::ldexp(mant, 1) : x;
                 const long double exp = std::isfinite(x) ? static_cast<long double>(e - 1)
                                                          : (std::isnan(x) ? x : -INFINITY);
                 fpu_set_st(0, exp);
@@ -564,7 +564,7 @@ void Cpu::execute_x87(u8 opcode) {
             case 2: store_i16(m.offset, m.segment, false); break;
             case 3: store_i16(m.offset, m.segment, true); break;
             case 4: { u8 b[10]{}; for (int i = 0; i < 10; ++i) b[i] = u8(read_mem(m.offset + u32(i), 1, m.segment)); fpu_push(from_bcd80(b)); break; }
-            case 5: { const u64 v = u64(read_mem(m.offset, 4, m.segment)) | (u64(read_mem(m.offset + 4, 4, m.segment)) << 32); fpu_push(i64(v)); break; }
+            case 5: { const u64 v = u64(read_mem(m.offset, 4, m.segment)) | (u64(read_mem(m.offset + 4, 4, m.segment)) << 32); fpu_push(static_cast<long double>(i64(v))); break; }
             case 6: { u8 b[10]; to_bcd80(st0(), b); for (int i = 0; i < 10; ++i) write_mem(m.offset + u32(i), b[i], 1, m.segment); pop(); break; }
             case 7: { const i64 v = round_to_int(st0()); write_mem(m.offset, u32(v), 4, m.segment); write_mem(m.offset + 4, u32(u64(v) >> 32), 4, m.segment); pop(); break; }
             default: break;

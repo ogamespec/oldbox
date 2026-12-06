@@ -56,7 +56,7 @@ void Flash::exit_id_mode() {
 }
 
 void Flash::chip_erase() {
-    std::fill(data_.begin(), data_.end(), 0xff);
+    std::fill(data_.begin(), data_.end(), u8(0xff));
     dirty_ = true;
     erase_unlock_ = 0;
 }

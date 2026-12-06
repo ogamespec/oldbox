@@ -759,7 +759,7 @@ TEST(cpu_shrd_shld_imm8_and_memory) {
 
 // CWDE (98h) and CDQ (99h): the sign extensions used by the loader.
 TEST(cpu_cwde_cdq_sign_extension) {
-    for (u16 ax : {0x0000u, 0x0001u, 0x7FFFu, 0x8000u, 0xFFFFu, 0x1234u}) {
+    for (u16 ax : std::initializer_list<u16>{0x0000u, 0x0001u, 0x7FFFu, 0x8000u, 0xFFFFu, 0x1234u}) {
         CpuHarness h;
         h.set_r16(0, ax);
         h.emit(0x98); // cwde
@@ -908,7 +908,7 @@ TEST(cpu_shift_rotate_flags) {
 }
 
 TEST(cpu_enter_levels) {
-    for (u8 level : {0u, 1u, 2u, 3u}) {
+    for (u8 level : std::initializer_list<u8>{0u, 1u, 2u, 3u}) {
         CpuHarness h;
         h.set_r(5, 0x8000); // BP
         h.set_r(4, 0x8000); // SP

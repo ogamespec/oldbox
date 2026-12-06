@@ -244,7 +244,7 @@ u8 Lm78::fan_count(int fan) const {
 
     // FAN1 uses bits <5:4>, FAN2 bits <7:6>; FAN3 is fixed at divide-by-2.
     const u32 div_bits = (fan == 2) ? 1u : ((regs_[0x47] >> (fan == 0 ? 4 : 6)) & 0x03u);
-    const u64 divisor = u64(1u << div_bits);
+    const u64 divisor = u64(1ull << div_bits);
     const u64 count = 1'350'000ull / (u64(rpm) * divisor);
     return u8(std::min<u64>(count, 255ull));
 }

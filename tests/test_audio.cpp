@@ -234,7 +234,7 @@ TEST(audio_emu8000_hwcf3_enables_output) {
     // HWCF3 bit 2 gates the audio output.
     rig.card.io_write16(u16(kSb + 0xc02), u16(31 | (1u << 5)));
     rig.card.io_write16(u16(kSb + 0x800), 0x0000);
-    std::fill(buffer.begin(), buffer.end(), 0);
+    std::fill(buffer.begin(), buffer.end(), i16(0));
     emu.render(buffer.data(), 1024, 44100);
     // One sample may still sit in the resampler ring from before the write.
     int muted_peak = 0;
@@ -244,7 +244,7 @@ TEST(audio_emu8000_hwcf3_enables_output) {
 
     rig.card.io_write16(u16(kSb + 0xc02), u16(31 | (1u << 5)));
     rig.card.io_write16(u16(kSb + 0x800), 0x0004);
-    std::fill(buffer.begin(), buffer.end(), 0);
+    std::fill(buffer.begin(), buffer.end(), i16(0));
     emu.render(buffer.data(), 1024, 44100);
     CHECK(peak(buffer) > 0);
 }
@@ -839,7 +839,7 @@ TEST(audio_opl3_opl2_mode_ignores_secondary_bank) {
 
     // Enabling OPL3 later does not retroactively apply the ignored writes.
     opl_write(opl, true, 0x05, 0x01);
-    std::fill(buffer.begin(), buffer.end(), 0);
+    std::fill(buffer.begin(), buffer.end(), i16(0));
     opl.render(buffer.data(), 4096);
     CHECK_EQ(peak(buffer), 0);
 }
@@ -931,7 +931,7 @@ TEST(audio_opl3_four_operator_key_on_is_base_only) {
     CHECK_EQ(peak(buffer), 0);
 
     opl_write(opl, false, 0xb0, 0x32); // base key-on keys all four
-    std::fill(buffer.begin(), buffer.end(), 0);
+    std::fill(buffer.begin(), buffer.end(), i16(0));
     opl.render(buffer.data(), 4096);
     CHECK(peak(buffer) > 100);
 }
@@ -963,7 +963,7 @@ TEST(audio_opl3_rhythm_has_all_five_sounds) {
 
         // Clearing RYT restores melodic channel routing (KON remains off).
         opl_write(opl, false, 0xbd, u8(1u << bit));
-        std::fill(buffer.begin(), buffer.end(), 0);
+        std::fill(buffer.begin(), buffer.end(), i16(0));
         opl.render(buffer.data(), 8192);
         CHECK_EQ(peak(buffer), 0);
     }

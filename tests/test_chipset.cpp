@@ -691,7 +691,7 @@ TEST(rtc_nvram_round_trip_restores_settings_time_and_extended_bank) {
     // A blank image must not install 0xFF into the clock, but the
     // general-purpose settings are still restored.
     auto blank = image;
-    std::fill(blank.begin(), blank.begin() + 0x0e, 0xff);
+    std::fill(blank.begin(), blank.begin() + 0x0e, u8(0xff));
     RtcRig fallback;
     const auto before = fallback.rtc.time();
     CHECK(fallback.rtc.load_nvram(blank));
@@ -1395,9 +1395,10 @@ TEST(i440bx_config_reset_values) {
 }
 
 TEST(i440bx_drb_row_boundaries) {
-    for (const auto [mb, drb0, drb7] : {
-             std::tuple<u32, u8, u8>{8, 1, 1}, {16, 1, 2}, {24, 1, 3},
-             {64, 2, 8}, {128, 4, 16}, {256, 8, 32}, {512, 16, 64}}) {
+    struct DrbRow { u32 mb; u8 drb0; u8 drb7; };
+    for (const auto& [mb, drb0, drb7] : std::initializer_list<DrbRow>{
+             {8, u8(1), u8(1)}, {16, u8(1), u8(2)}, {24, u8(1), u8(3)},
+             {64, u8(2), u8(8)}, {128, u8(4), u8(16)}, {256, u8(8), u8(32)}, {512, u8(16), u8(64)}}) {
         Bus bus(u64(mb) * megabyte);
         I440BX nb(bus, mb);
         CHECK_EQ(nb.config_read8(0x60), drb0);
@@ -2280,8 +2281,9 @@ TEST(piix4_pm_base_on_function3_and_window) {
     CHECK_EQ(bus.io_read8(0xe804), 0x00u);        // PMCNTRL (SUS_EN reads 0)
     bus.io_write8(0xe804, 0x01);                  // SCI_EN
     CHECK_EQ(bus.io_read8(0xe804), 0x01u);
-    bus.io_write8(0xe804, 0x2001);                // SUS_EN is write-only
-    CHECK_EQ(bus.io_read8(0xe804), 0x01u);
+    bus.io_write8(0xe805, 0x20);                  // SUS_EN (bit 13) is write-only
+    CHECK_EQ(bus.io_read8(0xe805), 0x00u);        // SUS_EN reads 0
+    CHECK_EQ(bus.io_read8(0xe804), 0x01u);        // SCI_EN stays set
     CHECK_EQ(bus.io_read8(0xe802), 0x00u);        // PMEN
     bus.io_write8(0xe802, 0x21);
     CHECK_EQ(bus.io_read8(0xe802), 0x21u);
@@ -2448,7 +2450,7 @@ TEST(piix4_pirq_routing_and_isa_input_masking) {
     piix.set_pirq(0, true);
     CHECK_EQ(piix.pic().irr() & 0x0800, 0x0800u);
     piix.set_pirq(0, false);
-    piix.pic().acknowledge();
+    (void)piix.pic().acknowledge();
     // The routed IRQ's ISA input is masked: a plain ISA assertion is ignored.
     piix.config_write8(0x61, 0x05); // PIRQB# -> IRQ5
     piix.pic().io_write8(0x21, 0x00);
@@ -2573,7 +2575,7 @@ TEST(piix4_device_idle_timer_and_io_trap) {
     bus.io_write32(0xe81c, 0x00000008u); // W1C
     // Device 0 I/O trap: TRP_EN_DEV0, then any 1F0h access sets TRP_STS_DEV0.
     bus.io_write8(0xe82c, 0x02);
-    bus.io_read8(0x1f0);
+    (void)bus.io_read8(0x1f0);
     CHECK_EQ(bus.io_read32(0xe81c) & 0x00010000u, 0x00010000u);
 }
 

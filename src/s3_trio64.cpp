@@ -178,7 +178,7 @@ void S3Trio64::engine_reset() {
 }
 
 void S3Trio64::reset() {
-    std::fill(vram_.begin(), vram_.end(), 0);
+    std::fill(vram_.begin(), vram_.end(), u8(0));
     seq_.fill(0);
     gfx_.fill(0);
     attr_.fill(0);
@@ -1943,7 +1943,7 @@ void S3Trio64::render_frame() {
     }
     attr_burst_render_generation_ = attr_burst_generation_;
     if (!screen_enabled()) {
-        std::fill(frame_.begin(), frame_.end(), 0);
+        std::fill(frame_.begin(), frame_.end(), 0u);
         rendering_ = false;
         dirty_ = attr_burst_next_ != 0;
         return;

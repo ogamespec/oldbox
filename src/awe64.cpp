@@ -751,7 +751,7 @@ void Awe64::read_dma_frame(i16& l, i16& r) {
                     } else {
                         const auto lo = fetch_dma_byte();
                         const auto hi = fetch_dma_byte();
-                        if (lo && hi) raw = u16(*lo) | (u16(*hi) << 8);
+                        if (lo && hi) raw = u16(u16(*lo) | (u16(*hi) << 8));
                     }
                     if (!raw) {
                         out = 0;

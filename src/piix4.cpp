@@ -1546,7 +1546,7 @@ void Piix4::config_write32(u8 off, u32 value) {
     for (int i = 0; i < 4; ++i) config_write8(u8(off + i), u8(value >> (8 * i)));
 }
 
-void Piix4::configure_irqs(const class AudioConfig& audio) {
+void Piix4::configure_irqs(const AudioConfig& audio) {
     // PCI PIRQ routing is programmable; the reference board keeps the derived
     // defaults from the PCI configuration space.
     (void)audio;

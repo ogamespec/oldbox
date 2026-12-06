@@ -251,10 +251,10 @@ void Machine::install_cpu_trace_hook() {
             // --trace-start on; --trace-limit bounds it and stops the machine
             // so that --save-state/--dump-phys capture that exact instant.
             if (emulated_seconds() >= cfg_.access_trace.start) {
-                const u32 limit = cfg_.access_trace.limit;
+                const u64 limit = cfg_.access_trace.limit;
                 if (limit && instr_history_.size() >= limit) {
-                    std::fprintf(stderr, "oldbox: --instr-log reached --trace-limit %u at %.6f s\n",
-                                 limit, emulated_seconds());
+                    std::fprintf(stderr, "oldbox: --instr-log reached --trace-limit %llu at %.6f s\n",
+                                 static_cast<unsigned long long>(limit), emulated_seconds());
                     running_ = false;
                     return;
                 }
@@ -446,7 +446,7 @@ void Machine::map_bios() {
     bus_.map_mmio(0x0c0000, 0x40000, pam_window_.get(), "PAM BIOS shadow");
     if (ram_mb_ > 1)
         bus_.map_ram(0x100000, ram_mb_ * megabyte - 0x100000, bus_.ram_data() + 0x100000);
-    const u32 top = 0x100000000ull - rom_size;
+    const u32 top = u32(0x100000000ull - rom_size);
     if (flash_) bus_.map_mmio(top, rom_size, flash_.get(), "System BIOS flash");
     else bus_.map_rom(top, rom_size, rom_data, "System BIOS ROM");
     // 440BX reset alias: shadow the last 64 KiB at F0000 for the firmware.
