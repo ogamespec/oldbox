@@ -293,7 +293,11 @@ ATAPI-устройством и отвечает `NOT READY / 3Ah`, пока л�
   IDE function 1: IDETIM/SIDETIM/UDMACTL/UDMATIM. Hard reset сохраняет DRAM
   и CMOS, чтобы Award мог пройти тёплый POST после «Save & Exit Setup».
 - S3 Trio64: VGA-плоскости, text 720×400, mode 13h/12h, linear modes,
-  palette/DAC, S3 unlock, packed MMIO 2D engine (fill/blit/line).
+  palette/DAC (запись адреса в 3C7h префетчит ячейку и сдвигает счётчик на
+  latch+1, поэтому палитровый burst Star Control II — `out 3C7,0FFh` и 768
+  байт в 3C9h без единого 3C8h — попадает ровно в entries 000h–0FFh; см.
+  [specs/s3-trio-implementation.md](specs/s3-trio-implementation.md)),
+  S3 unlock, packed MMIO 2D engine (fill/blit/line).
 - Voodoo SST-1: PCI 121a:0001, 16 MiB BAR, регистровый файл, triangle setup,
   edge walking, Z/alpha/chroma/fog/stipple, перспективно-корректные текстуры,
   mip/bilinear, LFB и swapbuffer. Это именно растровый софтверный конвейер,

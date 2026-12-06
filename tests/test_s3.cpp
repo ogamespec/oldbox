@@ -1825,3 +1825,93 @@ TEST(s3_pci_interrupt_pin_reports_inta) {
     // a host-side field.  Windows PnP uses it to route the display IRQ.
     CHECK_EQ(f.s3.config_read8(0x3d), 0x01u);
 }
+
+// Star Control II never writes the DAC Write Index (3C8h): each frame it
+// latches 0xFF through the Read Index port (3C7h) and then streams 768 data
+// bytes through the DAC Data register (3C9h).  Section 14.7 marks the
+// interrupting access "undefined", but the arm write also PREFETCHES the
+// indexed entry (read-sequence step 2), so the internal address counter
+// lands on 0xFF+1 = 000h: the burst starts at entry 000h (black background,
+// white 0FFh) and must not pick up the stale write pointer a BIOS sequence
+// happened to leave behind.  Verified against the game on real hardware
+// (black starfield, entry 0 cleared screen) and its own palette order.
+TEST(s3_dac_3c9_burst_follows_3c7_address_latch) {
+    Fix f;
+    f.dac(0x10, 0x15, 0x15, 0x15);       // a BIOS-style write leaves the pointer on 0x11
+    CHECK_EQ(f.r(0x3C8), 0x11u);
+    f.w(0x3C7, 0xFF);                    // SC2's address load
+    auto stream = [](u32 n) {
+        return std::array<u8, 3>{u8(n & 0x3F), u8((n ^ 0x15) & 0x3F), u8((n * 3) & 0x3F)};
+    };
+    for (u32 n = 0; n < 256; ++n) {
+        const auto rgb = stream(n);      // entry n of the burst = palette entry n
+        f.w(0x3C9, rgb[0]);
+        f.w(0x3C9, rgb[1]);
+        f.w(0x3C9, rgb[2]);
+    }
+    auto pal = [&f](u8 i) {
+        f.w(0x3C7, i);
+        return std::array<u8, 3>{f.r(0x3C9), f.r(0x3C9), f.r(0x3C9)};
+    };
+    CHECK_EQ(f.r(0x3C7), 0x00u);         // the burst executed as a write cycle
+    CHECK_EQ(f.r(0x3C8), 0x00u);         // 256 entries later the counter wrapped to 000h
+    CHECK((pal(0x00) == stream(0)));     // burst entry 0 -> palette entry 0 (black bg)
+    CHECK((pal(0x01) == stream(1)));
+    CHECK((pal(0x02) == stream(2)));
+    CHECK((pal(0x30) == stream(0x30)));
+    CHECK((pal(0xFF) == stream(255)));   // last triple of the burst
+    CHECK((pal(0x10) == stream(0x10)));  // the burst covered every entry
+}
+
+// Arming an address in the middle of the range moves the write counter to
+// latch+1 as well, and a write sequence left half-finished must not swallow
+// the first bytes of the next burst.
+TEST(s3_dac_3c7_latch_resets_data_phase) {
+    Fix f;
+    f.w(0x3C8, 0x20);
+    f.w(0x3C9, 0x2A);                    // red of entry 0x20, green/blue never written
+    f.w(0x3C7, 0x30);                    // latch a new address mid-sequence
+    f.w(0x3C9, 0x01);
+    f.w(0x3C9, 0x02);
+    f.w(0x3C9, 0x03);
+    auto pal = [&f](u8 i) {
+        f.w(0x3C7, i);
+        return std::array<u8, 3>{f.r(0x3C9), f.r(0x3C9), f.r(0x3C9)};
+    };
+    CHECK((pal(0x31) == std::array<u8, 3>{0x01, 0x02, 0x03})); // counter = 30h+1
+    CHECK((pal(0x30) == std::array<u8, 3>{0x30, 0x30, 0x30})); // untouched grey ramp
+    CHECK((pal(0x20) == std::array<u8, 3>{0x2A, 0x20, 0x20})); // power-on grey ramp
+}
+
+// The prefetch moves the counter past the armed entry, but reads still start
+// AT the armed entry: the indexed colour was transferred into the data
+// register by the arm itself (Section 14.7 read-sequence step 2).
+TEST(s3_dac_read_after_3c7_starts_at_armed_entry) {
+    Fix f;
+    f.dac(0x0A, 0x12, 0x24, 0x36);
+    f.dac(0x0B, 0x11, 0x22, 0x33);
+    f.w(0x3C7, 0x0A);
+    CHECK_EQ(f.r(0x3C9), 0x12u);         // red of entry 0Ah, not 0Bh
+    CHECK_EQ(f.r(0x3C9), 0x24u);
+    CHECK_EQ(f.r(0x3C9), 0x36u);
+    CHECK_EQ(f.r(0x3C9), 0x11u);         // auto-increment: next is entry 0Bh
+    CHECK_EQ(f.r(0x3C9), 0x22u);
+    CHECK_EQ(f.r(0x3C9), 0x33u);
+}
+
+// Section 14.7: "Reads from the RAMDAC Write Index at address 3C8H or the DAC
+// status register at address 3C7H do not interfere with read or write cycles
+// and may take place at any time."
+TEST(s3_dac_status_read_does_not_disturb_cycle) {
+    Fix f;
+    f.dac(5, 0x10, 0x20, 0x30);
+    CHECK_EQ(f.r(0x3C7), 0x00u);         // last cycle was a write...
+    CHECK_EQ(f.r(0x3C7), 0x00u);         // ...and polling must not flip the state
+    CHECK_EQ(f.r(0x3C8), 0x06u);         // write pointer survives status reads
+    f.w(0x3C7, 5);
+    CHECK_EQ(f.r(0x3C7), 0x03u);         // a read cycle is in progress
+    CHECK_EQ(f.r(0x3C9), 0x10u);         // red
+    CHECK_EQ(f.r(0x3C7), 0x03u);         // status poll mid-burst
+    CHECK_EQ(f.r(0x3C9), 0x20u);         // green follows red, no restart
+    CHECK_EQ(f.r(0x3C9), 0x30u);         // blue
+}

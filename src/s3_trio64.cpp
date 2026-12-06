@@ -682,13 +682,11 @@ u8 S3Trio64::vga_read(u16 port) {
         return seq_[seq_index_];
     case 0x3C6:
         return dac_mask_;
-    case 0x3C7: {
-        const u8 status = dac_read_mode_ ? 0x03 : 0x00;
-        dac_read_index_ = dac_index_;
-        dac_read_phase_ = 0;
-        dac_read_mode_ = true;
-        return status;
-    }
+    case 0x3C7:
+        // Section 14.7: "Reads from the RAMDAC Write Index at address 3C8H
+        // or the DAC status register at address 3C7H do not interfere with
+        // read or write cycles and may take place at any time."
+        return dac_read_mode_ ? u8(0x03) : u8(0x00);
     case 0x3C8:
         // CR55.2 redirects 3C8h reads to the General Input Port (Section 10.3).
         if (crtc_[0x55] & 0x04) return general_input_;
@@ -756,8 +754,20 @@ void S3Trio64::vga_write(u16 port, u8 value) {
         return;
     case 0x3C7:
         if (dac_writes_locked) return;
+        // Section 14.7: arming the read sequence (step 1) immediately
+        // prefetches the indexed entry into the data register (step 2), so
+        // the internal address counter lands on value+1 and every later data
+        // access - including a write to 3C9h in read mode, which the
+        // datasheet calls "undefined" - carries on from there.  Star
+        // Control II arms 0FFh once per frame and streams the whole palette
+        // through 3C9h without ever touching 3C8h: the burst therefore
+        // starts at entry 000h (black background, white 0FFh), not at the
+        // stale write pointer a BIOS sequence happened to leave behind.
+        // Reads still begin at the armed entry itself.
         dac_read_index_ = value;
+        dac_index_ = u8(value + 1);
         dac_read_phase_ = 0;
+        dac_write_phase_ = 0;
         dac_read_mode_ = true;
         return;
     case 0x3C8:
