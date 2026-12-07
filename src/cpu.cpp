@@ -1267,28 +1267,39 @@ void Cpu::deliver_interrupt(int vector, bool software) {
         }
     }
 
-    if (u32(vector) * 8 + 7 > state_.idtr_limit) { logf(LogLevel::error, "cpu", "IDT limit exceeded for vector {} (limit {:x})", vector, state_.idtr_limit); state_.shutdown = true; return; }
+    // Protected-mode delivery checks in the i386 PRM order (INT pseudo-code,
+    // specs/242691-001, p. 11-219): limit/type -> #GP(vector*8+2+EXT), then
+    // the software DPL check -> #GP(vector*8+2), then the present check ->
+    // #NP(vector*8+2+EXT).  The #NP is a normal fault a guest may handle:
+    // EMM386 runs the DOS task in V86 with IOPL=3 and an IDT that only fills
+    // the vectors it hooks, so every other INT the DOS program issues (for
+    // example INT 16h) faults through an absent gate and its #NP handler
+    // reflects the interrupt through the V86 IVT.  A not-present gate is
+    // therefore not a shutdown condition.
+    const u8 ext = software ? 0u : 1u;
+    if (u32(vector) * 8 + 7 > state_.idtr_limit)
+        throw CpuException{13, u32(vector) * 8 + 2u + ext, true};
     const u32 g = state_.idtr_base + u32(vector) * 8;
     const u8 type = read_linear8_super(g + 5);
-    if (!(type & 0x80)) { logf(LogLevel::error, "cpu", "IDT gate {} not present (type {:02x})", vector, type); state_.shutdown = true; return; }
     const u8 attr = type & 0x1f;
+    const bool gate_type_ok = attr == 0x05 || attr == 0x06 || attr == 0x07 ||
+                              attr == 0x0e || attr == 0x0f;
+    if (!gate_type_ok) throw CpuException{13, u32(vector) * 8 + 2u + ext, true};
+    const u8 dpl = (type >> 5) & 3;
+    if (software && dpl < old_cpl) throw CpuException{13, u32(vector) * 8 + 2u, true};
+    if (!(type & 0x80)) throw CpuException{11, u32(vector) * 8 + 2u + ext, true};
+    const bool is32 = (attr & 0x0f) == 0x0e || (attr & 0x0f) == 0x0f;
+    if (v86 && !is32) throw CpuException{13, 0, true};
     if (attr == 0x05) { // task gate
         const u16 task_sel = u16(read_linear8_super(g + 2) | (u16(read_linear8_super(g + 3)) << 8));
-        const u8 gate_dpl = (type >> 5) & 3;
-        if (software && gate_dpl < old_cpl) throw CpuException{13, u32(task_sel & ~3u), true};
         do_task_switch(task_sel, false, true, false);
         last_delivery_size_ = 4;
         return;
     }
-    const bool is32 = (attr & 0x0f) == 0x0e || (attr & 0x0f) == 0x0f;
-    if (!is32 && !((attr & 0x0f) == 0x06 || (attr & 0x0f) == 0x07)) { logf(LogLevel::error, "cpu", "bad gate type {:02x} for vector {}", attr, vector); state_.shutdown = true; return; }
-    if (v86 && !is32) throw CpuException{13, 0, true};
     u32 off = u32(read_linear8_super(g)) | (u32(read_linear8_super(g + 1)) << 8) |
               (u32(read_linear8_super(g + 6)) << 16) | (u32(read_linear8_super(g + 7)) << 24);
     const u16 sel = u16(read_linear8_super(g + 2) | (u16(read_linear8_super(g + 3)) << 8));
     if (!is32) off &= 0xffffu;
-    const u8 dpl = (type >> 5) & 3;
-    if (software && dpl < old_cpl) throw CpuException{13, u32(sel & ~3u), true};
     if ((sel & ~7u) == 0 || (sel & ~7u) + 7 > ((sel & 4) ? ldt_limit_ : state_.gdtr_limit))
         throw CpuException{13, u32(sel & ~3u), true};
     const Descriptor target = read_descriptor((sel & 4) ? ldt_base_ : state_.gdtr_base, sel);

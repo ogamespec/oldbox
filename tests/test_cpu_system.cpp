@@ -1076,6 +1076,10 @@ TEST(system_smm_blocks_nmi_until_rsm) {
     h.state().eip = 0x8000;
     h.cpu.step(); // rsm
     CHECK(!h.cpu.in_smm());
+    // Delivery needs a present NMI gate (i386 PRM: absent gate -> #NP);
+    // the handler is a HLT so the machine parks after entry.
+    idt_gate(h, 2, 0x08, 0x4000);
     h.cpu.step(); // NMI delivery
     CHECK_EQ(h.cpu.last_interrupt(), 2u);
+    CHECK(!h.state().shutdown);
 }

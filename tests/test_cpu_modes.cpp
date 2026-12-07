@@ -1586,3 +1586,111 @@ TEST(mode_real_interrupt_handler_clears_nt) {
     // so it sits at the highest address: IP, CS, FLAGS).
     CHECK(h.bus.read16(0x7ffe) & NT);
 }
+
+// EMM386 runs the DOS task in V86 with IOPL=3 and an IDT that only fills the
+// vectors it hooks (exceptions, its remapped PIC range, a few DOS vectors).
+// Every other INT the DOS program issues - for example INT 16h - faults
+// through an empty gate, and EMM386's #GP/#NP handler reflects the interrupt
+// through the V86 IVT (i386 PRM, INT pseudo-code, p. 11-219: the type check
+// and IDT-limit check raise #GP((vector*8)+2+EXT), a valid-type not-present
+// gate raises #NP((vector*8)+2+EXT)).  Both are normal faults a guest may
+// handle; neither may shut the machine down.
+TEST(mode_software_int_through_empty_gate_raises_gp_with_vector_code) {
+    CpuHarness h;
+    h.make_flat_gdt();
+    install_tss(h);
+    h.state().idtr_base = 0x600; h.state().idtr_limit = 0x7ff;
+    // Like in EMM386's IDT: the #GP handler (vector 13) exists, gate 0x16 is
+    // all zeros.  The handler parks with HLT.
+    gate(h, 13, 0x08, 0x3000, 0x8e);
+    h.bus.write8(0x3000, 0xf4);
+    enter_v86(h, 0x1000, 0x0070, 0x2000, 0x0800, 3, IF);
+    h.emit(0xcd); h.emit(0x16); // int 16h -> empty gate: #GP(vector*8+2)
+    h.cpu.step(); // the INT faults #GP, which enters the ring-0 handler
+    auto& s = h.cpu.state();
+    CHECK_EQ(int(s.mode), int(CpuMode::protected_mode));
+    CHECK_EQ(h.cpu.last_exception_vector(), 13);
+    CHECK_EQ(h.cpu.last_exception_error(), 22u * 8 + 2u); // vector*8+2, software
+    CHECK_EQ(s.eip, 0x3000u);
+    CHECK(!s.shutdown);
+    // The interrupted V86 image keeps VM.  The handler entered through the
+    // raised #GP, so the frame at ESP carries the error code first: error,
+    // eip, cs, flags, then the 9-dword V86 image - flags at frame[3].
+    CHECK_EQ(h.bus.read32(h.r(4) + 12) & u32(VM), u32(VM));
+}
+
+// A gate descriptor with a valid interrupt/trap-gate type but P=0 raises
+// #NP with the same vector*8+2+EXT code (i386 PRM, INT pseudo-code).
+TEST(mode_int_through_not_present_valid_type_gate_raises_np) {
+    CpuHarness h;
+    h.enter_flat_protected();
+    h.state().idtr_base = 0x600; h.state().idtr_limit = 0x7ff;
+    gate(h, 11, 0x08, 0x3000, 0x8e); // #NP handler: catches the raised fault
+    gate(h, 0x20, 0x08, 0x3000, 0x06); // valid 16-bit interrupt-gate type, P=0
+    h.bus.write8(0x3000, 0xf4);
+    h.emit(0xcd); h.emit(0x20);
+    h.cpu.step();
+    CHECK_EQ(h.cpu.last_exception_vector(), 11);
+    CHECK_EQ(h.cpu.last_exception_error(), 0x20u * 8 + 2u); // software: no EXT
+    CHECK(!h.state().shutdown);
+}
+
+// The remaining delivery checks share the vector*8+2 error-code convention:
+// an IDT limit miss or a non-gate descriptor raises #GP(vector*8+2+EXT), and
+// a software interrupt through a gate with DPL < CPL raises
+// #GP(vector*8+2) (i386 PRM, INT pseudo-code, p. 11-219).
+TEST(mode_idt_limit_type_and_dpl_checks_use_vector_error_codes) {
+    {
+        CpuHarness h;
+        h.enter_flat_protected();
+        // The IDT covers the #GP gate (0x68..0x6f) but not vector 0xE0:
+        // its limit check misses while the raised #GP stays deliverable.
+        h.state().idtr_base = 0x600; h.state().idtr_limit = 0x6f;
+        gate(h, 13, 0x08, 0x3000, 0x8e);
+        h.bus.write8(0x3000, 0xf4);
+        h.emit(0xcd); h.emit(0xe0); // int e0h
+        h.cpu.step();
+        CHECK_EQ(h.cpu.last_exception_vector(), 13);
+        CHECK_EQ(h.cpu.last_exception_error(), 0xe0u * 8 + 2u); // software: no EXT
+        CHECK(!h.state().shutdown);
+    }
+    {
+        CpuHarness h;
+        h.enter_flat_protected();
+        h.state().idtr_base = 0x600; h.state().idtr_limit = 0x7ff;
+        gate(h, 13, 0x08, 0x3000, 0x8e);
+        h.bus.write8(0x3000, 0xf4);
+        gate(h, 0x20, 0x08, 0x3000, 0x8a); // present, type A: not a gate
+        h.emit(0xcd); h.emit(0x20);
+        h.cpu.step();
+        CHECK_EQ(h.cpu.last_exception_vector(), 13);
+        CHECK_EQ(h.cpu.last_exception_error(), 0x20u * 8 + 2u);
+        CHECK(!h.state().shutdown);
+    }
+    {
+        // Ring 3 INT through a DPL0 gate: #GP(vector*8+2), not a selector code.
+        CpuHarness h;
+        h.make_flat_gdt();
+        install_tss(h);
+        h.state().idtr_base = 0x600; h.state().idtr_limit = 0x7ff;
+        gate(h, 13, 0x08, 0x3000, 0x8e);
+        h.bus.write8(0x3000, 0xf4);
+        gate(h, 0x20, 0x08, 0x3000, 0x8e); // DPL0 interrupt gate
+        auto& s = h.cpu.state();
+        s.mode = CpuMode::protected_mode;
+        s.cr0 = 0x60000001;
+        s.seg[1].selector = 0x1b; s.seg[1].base = 0; s.seg[1].limit = 0xffffffff;
+        s.seg[1].flags = 0xc0; s.seg[1].access = 0xfa;
+        s.seg[2] = s.seg[1]; s.seg[2].selector = 0x23; s.seg[2].access = 0xf2;
+        s.seg[3] = s.seg[2]; s.seg[0] = s.seg[2]; s.seg[4] = s.seg[2]; s.seg[5] = s.seg[2];
+        s.eflags = 2u;
+        s.gpr[4] = 0x7000;
+        h.set_eip(0x1000);
+        h.code = 0x1000;
+        h.emit(0xcd); h.emit(0x20);
+        h.cpu.step();
+        CHECK_EQ(h.cpu.last_exception_vector(), 13);
+        CHECK_EQ(h.cpu.last_exception_error(), 0x20u * 8 + 2u);
+        CHECK(!h.state().shutdown);
+    }
+}

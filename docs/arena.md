@@ -36,12 +36,14 @@ be in use» — штатное; JEMM386 сам выбирает свободны
 3E», см. [megafortress.md](megafortress.md)); после исправлений CPU
 (CPL в реальном режиме, очистка NT в обработчиках, IOPL в образе флагов
 V86, call gate/RETF — [dosx-investigation.md](dosx-investigation.md))
-JEMM386 v5.87 загружается и работает. Microsoft EMM386 4.44
-(`download/emm386.ver.4.44.English.zip`) по-прежнему падает при
-загрузке — `IDT gate 22 not present`: кто-то исполняет `INT 16h` в
-защищённом режиме по IDT без гейта 16h. Это открытый пункт
-расследования V86/IDT, для Arena он не блокирующий: игра проверена с
-JEMM386.
+JEMM386 v5.87 загружается и работает. Microsoft EMM386 4.44 тоже
+работает — его прежний фейл `IDT gate 22 not present` оказался дефектом
+самого эмулятора (доставка через пустой IDT-гейт делала shutdown вместо
+`#GP/#NP(vector*8+2+EXT)` по i386 PRM, p. 11-219; разбор в
+[dosx-investigation.md](dosx-investigation.md)), исправлен вместе с
+регрессионными тестами. С EMM386 игре нужен размер пула:
+`DEVICE=EMM386.EXE 3072 RAM` — голый `RAM` даёт 256 КиБ EMS, и
+загрузчик Arena всё ещё печатает `Not enough EMS....`.
 
 ## Мышь и звук
 

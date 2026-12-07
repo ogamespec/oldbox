@@ -84,8 +84,10 @@ C:\MEGA> MEGA
   `freedos-games.img` грузит его всегда — Megafortress с резидентным
   менеджером по-прежнему стартует (EMS ей не нужен, обычной памяти
   хватает), а EMS-играм (The Elder Scrolls: Arena) он требуется — см.
-  [arena.md](arena.md). Microsoft EMM386 4.44 при загрузке падает
-  (`IDT gate 22 not present`) — разбор в [arena.md](arena.md).
+  [arena.md](arena.md). Microsoft EMM386 4.44 тоже загрузился после
+  исправления доставки прерываний через пустой IDT-гейт (shutdown →
+  `#GP/#NP(vector*8+2+EXT)`, i386 PRM p. 11-219) — разбор в
+  [dosx-investigation.md](dosx-investigation.md).
 
 ## Полоса в меню
 

@@ -145,9 +145,27 @@ MS-DOS 7.  HDD-разметка была отдельным блокером, н
 ## EMM386
 
 Проверен вариант с Microsoft EMM386 4.44 (`DEVICE=EMM386.EXE NOEMS`).
-В oldbox он падает ещё до SETUP: `IDT gate 22 not present` и shutdown.
-То есть EMM386-путь сейчас не является обходом и, возможно, указывает на
-ту же проблему V86/IDT, что и DOSX.
+В oldbox он падал ещё до SETUP: `IDT gate 22 not present` и shutdown.
+
+**Решено (декабрь 2026).** Причина — не в EMM386 и не в V86-зеркале,
+а в самой модели CPU: доставку прерывания через **пустой** IDT-гейт
+эмулятор превращал в shutdown. EMM386 4.44 держит IDT, заполненную
+только на перехватываемых векторах (исключения 0-21, ремапнутые PIC
+0x50-0x57/0x70-0x77, хуки 0x21/0x25/0x26/0x2A/0x2F/0x33/0x4B), и
+запускает DOS-задачу в V86 с IOPL=3 — поэтому каждый прочий `INT n`
+(первым случился `INT 16h`, вектор 22) уходит через пустой гейт. По
+i386 PRM (INT pseudo-code, p. 11-219) процессор обязан дать
+`#GP(vector*8+2+EXT)` (не-гейт-тип) или `#NP(vector*8+2+EXT)`
+(валидный тип с P=0), и обработчик EMM386 отражает вектор через V86 IVT.
+Теперь доставка реализована по спецификации (регрессии
+`mode_software_int_through_empty_gate_raises_gp_with_vector_code`,
+`mode_int_through_not_present_valid_type_gate_raises_np`,
+`mode_idt_limit_type_and_dpl_checks_use_vector_error_codes` в
+tests/test_cpu_modes.cpp), EMM386 4.44 загружается — «EMM386
+successfully installed», LIM/EMS 4.0, страница кадра D000 — и Arena
+запускается с ним (пул EMS задавать размером: `DEVICE=EMM386.EXE 3072
+RAM`; голый `RAM` даёт только 256 КиБ, чего игре мало). Детали —
+[arena.md](arena.md).
 
 ## Разбор DOSX.EXE
 
