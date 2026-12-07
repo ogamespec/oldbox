@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 """Rebuild the FreeDOS games floppy (assets/floppy/freedos-games.img).
 
-The image boots FreeDOS 1.2 with HIMEMX (DOS=HIGH) for conventional-memory
-hungry DOS games and loads the oldbox PS/2 mouse driver (MOUSE.COM) from
-AUTOEXEC.BAT, so Megafortress finds a resident INT 33h mouse driver.
-MOUSE.INI selects MouseType=PS2 for Microsoft Mouse Driver 8.20.
+The image boots FreeDOS 1.2 with HIMEMX (DOS=HIGH) and JEMM386 (EMS 3.2+
+from the XMS pool) for conventional- and expanded-memory hungry DOS games
+(The Elder Scrolls: Arena refuses to start without an EMS driver), and
+loads the oldbox PS/2 mouse driver (MOUSE.COM) from AUTOEXEC.BAT, so
+Megafortress finds a resident INT 33h mouse driver.  MOUSE.INI selects
+MouseType=PS2 for Microsoft Mouse Driver 8.20.
 
-KERNEL.SYS, COMMAND.COM, HIMEMX.EXE and FDCONFIG.SYS are taken from the
-existing games image, so the script can be re-run to upgrade the image
-in place; only the driver and the AUTOEXEC.BAT are replaced.
+KERNEL.SYS, COMMAND.COM, HIMEMX.EXE, FDCONFIG.SYS and JEMM386.EXE are
+taken from the existing games image (falling back to assets/floppy/
+JEMM386.EXE for the EMS manager), so the script can be re-run to upgrade
+the image in place; only the driver and the AUTOEXEC.BAT are replaced.
 
 With --cd the same disk also loads QCDROM.SYS + MSCDEX.EXE (taken from
 DOS Drivers.zip), so the ATAPI CD-ROM appears as drive D:.  This variant is
@@ -41,11 +44,25 @@ AUTOEXEC = (
     b"MOUSE.COM\r\n"
 )
 
-FDCONFIG_CD = (
+# JEMM386 provides the INT 67h EMS API out of the XMS pool (arena, and
+# other EMS-hungry games).  Megafortress does not use EMS and still finds
+# enough conventional memory with the manager resident (JEMM386 goes low,
+# the page frame lands in the free D000-E000 upper blocks).
+FDCONFIG = (
     b"DEVICE=HIMEMX.EXE\r\n"
-    b"DOS=HIGH\r\n"
+    b"DOS=HIGH,UMB\r\n"
     b"FILES=40\r\n"
     b"BUFFERS=20\r\n"
+    b"DEVICE=JEMM386.EXE RAM\r\n"
+    b"LASTDRIVE=Z\r\n"
+)
+
+FDCONFIG_CD = (
+    b"DEVICE=HIMEMX.EXE\r\n"
+    b"DOS=HIGH,UMB\r\n"
+    b"FILES=40\r\n"
+    b"BUFFERS=20\r\n"
+    b"DEVICE=JEMM386.EXE RAM\r\n"
     b"DEVICE=QCDROM.SYS /D:OLDBOX /UX\r\n"
     b"LASTDRIVE=Z\r\n"
 )
@@ -94,6 +111,25 @@ def extract_file(img: bytearray, fat: bytearray, root_start: int, root_entries: 
     raise SystemExit(f"{name!r} not found in the games image")
 
 
+def read_optional(img: bytearray, fat: bytearray, root_start: int, root_entries: int,
+                  data_start: int, cluster_bytes: int, name: bytes) -> bytes | None:
+    for i in range(root_entries):
+        entry = root_start + i * 32
+        if img[entry] == 0:
+            return None
+        if bytes(img[entry:entry + 11]) == name:
+            first = u16(img, entry + 26)
+            size = struct.unpack("<I", img[entry + 28:entry + 32])[0]
+            data = bytearray()
+            cluster = first
+            while 2 <= cluster < 0xFF8 and len(data) < size:
+                off = data_start + (cluster - 2) * cluster_bytes
+                data += img[off:off + cluster_bytes]
+                cluster = fat12_get(fat, cluster)
+            return bytes(data[:size])
+    return None
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", type=Path, default=None,
@@ -106,7 +142,8 @@ def main() -> None:
                     help="also add QCDROM.SYS + MSCDEX.EXE, so the ATAPI CD-ROM "
                          "appears as drive D:")
     ap.add_argument("--zip", type=Path, default=Path("DOS Drivers.zip"),
-                    help="archive with qcdrom.sys and mscdex.exe (used by --cd)")
+                    help="archive with qcdrom.sys and mscdex.exe (used by --cd; "
+                         "falling back to download/DOS Drivers.zip)")
     ap.add_argument("--driver", type=Path, default=None,
                     help="INT 33h mouse driver .COM to install (default: MMOUSE.COM in "
                          "the repository root, else the prebuilt assets/floppy/MOUSE.COM, "
@@ -122,7 +159,11 @@ def main() -> None:
     if not source.exists():
         raise SystemExit(f"{source} does not exist; build the base games floppy first")
     if args.cd and not args.zip.exists():
-        raise SystemExit(f"{args.zip} not found; it supplies qcdrom.sys and mscdex.exe")
+        fallback = Path("download/DOS Drivers.zip")
+        if fallback.exists():
+            args.zip = fallback
+        else:
+            raise SystemExit(f"{args.zip} not found; it supplies qcdrom.sys and mscdex.exe")
 
     img = bytearray(source.read_bytes())
     bps, spc, reserved, fats, root_entries, total, fat_size = (
@@ -145,11 +186,22 @@ def main() -> None:
                  b"COMMAND COM", command)
     extract_file(img, fat, root_start, root_entries, data_start, cluster_bytes,
                  b"HIMEMX  EXE", himem)
-    if args.cd:
-        fdconfig.write_bytes(FDCONFIG_CD)
+    # The plain variant used to copy the image-built FDCONFIG.SYS through;
+    # every variant now needs the JEMM386 line, so the file is rewritten here.
+    fdconfig.write_bytes(FDCONFIG_CD if args.cd else FDCONFIG)
+    jemm = work / "JEMM386.EXE"
+    jemm_data = read_optional(img, fat, root_start, root_entries, data_start,
+                              cluster_bytes, b"JEMM386 EXE")
+    if jemm_data is None:
+        jemm_asset = Path("assets/floppy/JEMM386.EXE")
+        if not jemm_asset.exists():
+            raise SystemExit(f"neither the source image nor {jemm_asset} "
+                             f"provide JEMM386.EXE")
+        jemm_data = jemm_asset.read_bytes()
+        print(f"using {jemm_asset} ({len(jemm_data)} bytes)")
     else:
-        extract_file(img, fat, root_start, root_entries, data_start, cluster_bytes,
-                     b"FDCONFIGSYS", fdconfig)
+        print(f"extracted JEMM386.EXE from the source image ({len(jemm_data)} bytes)")
+    jemm.write_bytes(jemm_data)
     autoexec.write_bytes(AUTOEXEC_CD if args.cd else AUTOEXEC)
 
     # The Microsoft-compatible INT 33h driver (the Microsoft mouse driver
@@ -166,7 +218,8 @@ def main() -> None:
         raise SystemExit("no mouse driver found: put MMOUSE.COM in the repository "
                          "root or pass --driver PATH")
 
-    extra = [f"HIMEMX={himem}", f"FDCONFIG={fdconfig}", f"MOUSE={mouse}"]
+    extra = [f"HIMEMX={himem}", f"FDCONFIG={fdconfig}", f"JEMM386={jemm}",
+             f"MOUSE={mouse}"]
     ini_dir = work / "ini"
     ini_dir.mkdir()
     (ini_dir / "MOUSE.INI").write_bytes(MOUSE_INI)
@@ -191,9 +244,10 @@ def main() -> None:
     cmd += ["--dir", str(ini_dir)]
     subprocess.run(cmd, check=True)
 
+    print("boot: A: FreeDOS games + HIMEMX + JEMM386 (EMS) + MOUSE"
+          + (" + QCDROM + MSCDEX" if args.cd else ""))
     if args.cd:
-        print("  boot: A: FreeDOS games + HIMEMX + MOUSE + QCDROM + MSCDEX")
-        print("  CD:   D: (any ATAPI image attached with --cdrom)")
+        print("CD:   D: (any ATAPI image attached with --cdrom)")
 
 
 if __name__ == "__main__":

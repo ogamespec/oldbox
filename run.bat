@@ -38,8 +38,8 @@ echo   [1] Boot BIOS, press Del yourself to enter Setup
 echo   [2] Boot BIOS, Del is pressed automatically -^> Setup
 echo   [3] Boot BIOS with the FreeDOS 1.44M floppy  (A: only)
 echo   [4] Boot BIOS with 500 MB primary-master HDD
-echo   [5] FreeDOS A: + Megafortress B: + 500 MB HDD C:
-echo       ^(install/run the game: B:INSTALL^)
+echo   [5] FreeDOS A: ^(EMS: JEMM386^) + Megafortress B: + 500 MB HDD C:
+echo       ^(install/run a game: B:INSTALL, then C:\GAMES\...^)
 echo   [6] Boot the Memtest86+ floppy
 echo   [7] Headless smoke test 40 s, print text screen to console
 echo   [8] Headless: auto-enter Setup and save setup.ppm
@@ -85,9 +85,13 @@ goto :eof
 
 :win_game
 echo.
-echo   Boot order: A: = FreeDOS (HIMEMX, DOS=HIGH), B: = Megafortress 720K, C: = 500 MB HDD
+echo   Boot order: A: = FreeDOS (HIMEMX, DOS=HIGH, JEMM386 EMS), B: = Megafortress 720K,
+echo               C: = 500 MB HDD
 echo   Install the game once:  B:  then  INSTALL  to install to C:.
-echo   Run the installed game:  C:  then  CD \MEGA  then  MEGA
+echo   Run the installed game:  C:  then  CD \MEGA  then  MEGA.
+echo   EMS-hungry games (The Elder Scrolls: Arena) run out of the box:
+echo   C:  then  CD \GAMES\ARENA  then  A.  Arena needs an EMS driver and
+echo   prints "Not enough EMS...." without one.
 echo   Sound Blaster: port 220h, DMA 1. Match the IRQ to the game's setup.
 echo   Installed MM5/XEEN expects IRQ 7; the emulator normally uses IRQ 5.
 echo.

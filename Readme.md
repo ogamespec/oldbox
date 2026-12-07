@@ -131,10 +131,15 @@ OSR2.5 файлы лежат не в корне: `WIN95\FORMAT.COM` — отде
 Setup проходит лицензию и анализ конфигурации. При запросе «Вставка диска»
 выбирайте «Отмена».
 Отдельный `run-world9.bat` запускает игровую FreeDOS-дискету
-`assets\floppy\freedos-games-cd.img` (HIMEMX + `MOUSE.COM`/`MOUSE.INI` + QCDROM + MSCDEX)
+`assets\floppy\freedos-games-cd.img` (HIMEMX + JEMM386 EMS + `MOUSE.COM`/`MOUSE.INI` + QCDROM + MSCDEX)
 и диск `C:\Isos\WORLD9`: CD виден как D:, жёсткий диск — как C:.
 В `A:\>` нужно набрать `D:` и `INSTALL.EXE`. Дискету собирает
-`python3 tools/make_games_floppy.py --cd --out assets/floppy/freedos-games-cd.img`.
+`python3 tools/make_games_floppy.py --cd --out assets/floppy/freedos-games-cd.img`
+(архив драйверов лежит в `download\DOS Drivers.zip`).
+Дискета пункта 5 `run.bat` (`freedos-games.img`) собрана так же, плюс
+`DEVICE=JEMM386.EXE RAM`: EMS-играм (The Elder Scrolls: Arena,
+`C:\GAMES\ARENA`, запуск `A`) EMS-драйвер нужен — см.
+[docs/arena.md](docs/arena.md).
 `run-homm2.bat` запускает Heroes of Might and Magic II (DOS) с той же
 дискетой: C: — 500-МБ диск, D: — родной BIN/CUE
 `C:\Isos\Heroes of Might and Magic 2.cue` (data-дорожка 2352 байта + 42
