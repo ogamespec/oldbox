@@ -120,6 +120,7 @@ struct SystemConfig {
 
     // Diagnostics (see docs/debugging.md).  All addresses/selectors are hex.
     bool exc_trace = false;                        // log exceptions with full state
+    std::vector<u32> exc_vectors;                  // restrict --exc-trace to these vectors
     std::optional<u32> trace_cs;                   // keep a trace of one code selector
     std::vector<DebugBreakpoint> breakpoints;      // stop/dump on CS:IP or first CS entry
     std::optional<std::pair<u32, u32>> dump_phys;  // physical range to dump on a break

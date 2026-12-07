@@ -140,6 +140,9 @@ Setup проходит лицензию и анализ конфигурации
 `DEVICE=JEMM386.EXE RAM`: EMS-играм (The Elder Scrolls: Arena,
 `C:\GAMES\ARENA`, запуск `A`) EMS-драйвер нужен — см.
 [docs/arena.md](docs/arena.md).
+Расследование падения The Secret of Monkey Island (`C:\GAMES\MONKEY_I`,
+`monkey a v`): R6003 — аутентичная калибровка скорости, шторм #UD —
+исследование продолжается: [docs/monkey-island.md](docs/monkey-island.md).
 `run-homm2.bat` запускает Heroes of Might and Magic II (DOS) с той же
 дискетой: C: — 500-МБ диск, D: — родной BIN/CUE
 `C:\Isos\Heroes of Might and Magic 2.cue` (data-дорожка 2352 байта + 42

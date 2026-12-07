@@ -2,6 +2,7 @@
 #include "console.hpp"
 #include "machine.hpp"
 #include <filesystem>
+#include <iterator>
 #include <string>
 
 using namespace oldbox;
@@ -102,6 +103,31 @@ TEST(machine_hard_reset_preserves_dram_and_cmos) {
     CHECK_EQ(machine.cpu().state().eip, 0xfff0u);
     CHECK_EQ(machine.bus().read8(0x00200000), 0xa5u);
     CHECK_EQ(machine.cmos(0x30), 0x5au);
+}
+
+TEST(machine_type_text_encodes_underscore_as_shifted_minus) {
+    // DOS paths contain underscores (C:\GAMES\MONKEY_I); --type must be able
+    // to type them.  On PC/AT set 1 underscore is Shift + the minus key.
+    const std::string bios = find_asset("assets/bios/EP-ZXA.bin");
+    if (bios.empty()) {
+        std::printf("[ SKIP ] type_text integration: assets/bios/EP-ZXA.bin missing\n");
+        return;
+    }
+    SystemConfig cfg;
+    cfg.firmware.bios_path = bios;
+    cfg.headless = true;
+    cfg.no_sdl_audio = true;
+    cfg.audio.enabled = false;
+    cfg.video.voodoo_enabled = false;
+    Machine machine(cfg);
+    machine.type_text("a_b");
+    // a -> 1E/9E, _ -> Shift 2A + minus 0C/8C + Shift release AA, b -> 30/B0,
+    // then the automatic Enter (1C/9C) because the text has no trailing '\n'.
+    static const u8 expected[] = {0x1e, 0x9e, 0x2a, 0x0c, 0x8c, 0xaa, 0x30, 0xb0, 0x1c, 0x9c};
+    CHECK_EQ(machine.type_codes().size(), std::size(expected));
+    size_t i = 0;
+    for (u8 want : expected)
+        CHECK_EQ(machine.type_codes()[i++], want);
 }
 
 TEST(machine_populates_award_primary_master_cmos) {

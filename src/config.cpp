@@ -152,6 +152,7 @@ CommandLine parse_command_line(int argc, char** argv) {
         else if (a == "--trace-cs") c.trace_cs = parse_hex(need(a), "CS selector");
         else if (a == "--trace-file") c.trace_file = need(a);
         else if (a == "--exc-trace") c.exc_trace = true;
+        else if (a == "--exc-vector") c.exc_vectors.push_back(parse_u32(need(a), "exception vector"));
         else if (a == "--break") {
             std::string spec = need(a);
             DebugBreakpoint bp;
@@ -306,6 +307,7 @@ void print_usage(const char* argv0) {
         "  --trace-limit N        stop after N access-trace records (0 = unlimited)\n"
         "  --trace-start N        start access/instr-log/exception tracing after N emulated seconds\n"
         "  --exc-trace            log exceptions with CS:IP, opcode and segments\n"
+        "  --exc-vector N         restrict --exc-trace to vector N (decimal/hex, repeatable)\n"
         "  --break CS[:IP][@T]    stop and dump state at CS:IP (or first entry into CS);\n"
         "                         @T arms it after T emulated seconds\n"
         "  --watch-phys LO:HI      log writes to a physical range with CS:IP\n"

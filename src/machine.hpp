@@ -83,6 +83,8 @@ public:
     // names keys independently of the SDL frontend).
     void set1_key_event(u8 code, bool down, bool extended = false);
     void type_text(const std::string& text);
+    // Scancodes queued by type_text()/--type, in delivery order.  Debug aid.
+    [[nodiscard]] const std::deque<u8>& type_codes() const { return type_codes_; }
     [[nodiscard]] u8 cmos(u8 index);
     void set_cmos(u8 index, u8 value);
     void type_next_char();

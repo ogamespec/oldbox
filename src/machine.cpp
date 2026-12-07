@@ -140,6 +140,13 @@ if (cfg_.watch_phys) {
             // traces: a busy guest raises hundreds of them per second, and the
             // 512-record budget would be spent long before the moment of interest.
             if (emulated_seconds() < cfg_.access_trace.start) return;
+            // --exc-vector narrows the budget further: JEMM386-style V86
+            // monitors trap every I/O instruction with #GP, which would fill
+            // the 512 records long before a rare #DE/#UD of interest.
+            if (!cfg_.exc_vectors.empty() &&
+                std::find(cfg_.exc_vectors.begin(), cfg_.exc_vectors.end(), u32(vector)) ==
+                    cfg_.exc_vectors.end())
+                return;
             if (shown >= 512) return;
             ++shown;
             const CpuState& s = cpu_.state();
@@ -869,6 +876,7 @@ void Machine::type_text(const std::string& text) {
         case '.': sc = 0x34; break;
         case ',': sc = 0x33; break;
         case '-': sc = 0x0c; break;
+        case '_': sc = 0x0c; shift = true; break;
         case '=': sc = 0x0d; break;
         case '/': sc = 0x35; break;
         case '\\': sc = 0x2b; break;
