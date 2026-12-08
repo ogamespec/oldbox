@@ -352,7 +352,10 @@ module control_registers
                 end
                 CREG_DEBUGCTL_SHIFTED:  read_data = {21'd0, debugctl_q, 1'b0};
                 CREG_18B:               read_data = 32'd0;
-                CREG_STEPPING:          read_data = 32'h0000_0619;
+                // oldbox models a Pentium II 233 MHz (Klamath, family 6 model 3 stepping 3);
+// the BIOS memory init branches on CPUID leaf 1 EAX, so the core must report
+// the identity of the CPU it replaces (upstream constant was PPro 0619h).
+CREG_STEPPING:          read_data = 32'h0000_0633;
                 CREG_FP_VALID_PHYS:     read_data = {24'd0, fp_arch_occ};
                 CREG_1BE:               read_data = 32'd0;
                 CREG_FP_OPCODE_1CA:     read_data = {16'd0, 5'h1f, fp_fop};
