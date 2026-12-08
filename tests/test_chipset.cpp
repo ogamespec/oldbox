@@ -2175,6 +2175,9 @@ TEST(piix4_port92_a20_and_fast_init) {
     int resets = 0;
     bool last_hard = true;
     Piix4 piix(bus, 32, 2, [&](bool hard) { ++resets; last_hard = hard; });
+    // The A20 gate output is the A20M# pin of the CPU; on the board the
+    // machine wires it through, here it drives the bus mask directly.
+    piix.set_a20m_callback([&](bool masked) { bus.set_a20(!masked); });
     CHECK_EQ(piix.io_read8(0x92), 0x00u); // datasheet reset value
     piix.io_write8(0x92, 0x02);
     CHECK(bus.a20());

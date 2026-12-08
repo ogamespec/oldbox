@@ -105,6 +105,33 @@ TEST(machine_hard_reset_preserves_dram_and_cmos) {
     CHECK_EQ(machine.cmos(0x30), 0x5au);
 }
 
+TEST(piix4_iochk_nmi_reaches_the_cpu_lint1_input) {
+    // The PIIX4 NMI logic (IOCHK#/SERR#) is wired to the CPU's LINT1/NMI
+    // pin on the reference board; port 70h bit 7 gates it.  Before the pin
+    // wiring existed the PIIX4 raised NMI into nothing.
+    const std::string bios = find_asset("assets/bios/EP-ZXA.bin");
+    if (bios.empty()) {
+        std::printf("[ SKIP ] NMI wiring integration: assets/bios/EP-ZXA.bin missing\n");
+        return;
+    }
+    SystemConfig cfg;
+    cfg.firmware.bios_path = bios;
+    cfg.headless = true;
+    cfg.no_sdl_audio = true;
+    cfg.audio.enabled = false;
+    cfg.video.voodoo_enabled = false;
+    Machine machine(cfg);
+    machine.reset();
+    // Enable NMI (port 70h bit 7 = 0) and assert IOCHK#; the PIIX4 NMI
+    // output latches the CPU NMI input on the rising edge.
+    machine.bus().io_write8(0x70, 0x00);
+    machine.piix4().set_iochk(true);
+    CHECK(machine.piix4().nmi_pending());
+    CHECK(machine.cpu().state().nmi_pending);
+    machine.run_instructions(1);
+    CHECK_EQ(machine.cpu().last_interrupt(), 2u);
+}
+
 TEST(machine_type_text_encodes_underscore_as_shifted_minus) {
     // DOS paths contain underscores (C:\GAMES\MONKEY_I); --type must be able
     // to type them.  On PC/AT set 1 underscore is Shift + the minus key.

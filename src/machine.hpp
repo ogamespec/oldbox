@@ -148,11 +148,7 @@ private:
     std::unique_ptr<SmbusPci> smbus_pci_;
 
     bool running_ = true;
-    // Set by the chipset (port 92h FAST_INIT, port CF9h RCPU, 8042 reset
-    // pulse); the run loops perform the actual reset at a safe point.
     void configure_primary_master_cmos(bool force);
-    bool pending_reset_ = false;
-    bool pending_reset_hard_ = true; // false = INIT (software reset)
     // Queued text for type_text(): delivered one character at a time from
     // run_slice() so the guest sees individual make/break pairs.
     std::deque<u8> type_codes_;

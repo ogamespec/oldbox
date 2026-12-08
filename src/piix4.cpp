@@ -330,7 +330,11 @@ void Piix4::pm_tick(u64 cpu_cycles) {
 
 void Piix4::a20(bool enabled) {
     a20_ = enabled;
-    bus_.set_a20(enabled);
+    // The gate output leaves the chip as A20M# into the CPU; the mask itself
+    // lives on the processor.  Unwired (chipset-only tests) keeps the old
+    // direct bus behaviour.
+    if (a20m_) a20m_(!enabled);
+    else bus_.set_a20(enabled);
 }
 
 void Piix4::set_a20gate(bool enabled) {

@@ -40,6 +40,8 @@ public:
     using SmiFn = std::function<void()>;
     using SciFn = std::function<void(bool level)>;
     using PowerFn = std::function<void()>;
+    // A20 gate output: drives the CPU's A20M# input (asserted = A20 masked).
+    using A20mFn = std::function<void(bool asserted)>;
 
     // Power-management system states (datasheet 11.4.1, table 35).
     enum class PowerState : u8 { on = 0, pos = 1, str = 2, soft_off = 3 };
@@ -98,6 +100,7 @@ public:
 
     void set_nmi_callback(NmiFn fn) { nmi_ = std::move(fn); }
     void set_smi_callback(SmiFn fn) { smi_ = std::move(fn); }
+    void set_a20m_callback(A20mFn fn) { a20m_ = std::move(fn); }
     void set_sci_callback(SciFn fn) { sci_ = std::move(fn); update_sci(); }
     // SMBus interrupt routing selected by SMBHSTCFG[SMB_INTRSEL]: false = SMI#,
     // true = IRQ9 (datasheet 7.1.28).
@@ -225,6 +228,7 @@ private:
     Smbus smbus_;
     ResetFn reset_;
     NmiFn nmi_;
+    A20mFn a20m_;
     SmiFn smi_;
     SciFn sci_;
     PowerFn suspend_;

@@ -253,6 +253,14 @@ ATAPI-устройством и отвечает `NOT READY / 3Ah`, пока л�
 
 ## Что уже работает
 
+- **Публичный API CPU — пины картриджа Slot 1** (INTR/LINT0, NMI/LINT1, SMI#,
+  INIT#, RESET#, A20M#, IGNNE#/FERR#, STPCLK#, FLUSH#, APIC-шина PICD[1:0],
+  INTA-циклы): разводка Machine → PIIX4E/PIC/APIC повторяет печатные связи
+  платы EP-61BXA-M. До этого NMI от PIIX4 не доходил до процессора, A20
+  управляла шиной мимо CPU, а группа FERR#/IGNNE# была не подключена с обеих
+  сторон; теперь NMI, A20M# и INIT#/RESET# работают как сигналы.
+  Таблица «пин ↔ метод ↔ драйвер» —
+  [specs/pentium2-pinout.md](specs/pentium2-pinout.md).
 - **Award Setup: `F10` → `Y` → `Enter` перезагружает машину** (PIIX4
   CF9h = 06h, жёсткий сброс с сохранением CMOS и DRAM); см.
   [docs/firmware.md](docs/firmware.md#сброс-init-hard-reset-и-save--exit-setup).
@@ -357,7 +365,7 @@ ATAPI-устройством и отвечает `NOT READY / 3Ah`, пока л�
 ./build/oldbox_tests
 ```
 
-Покрытие: 583 теста — ALU/флаги всех размеров с эталонной моделью,
+Покрытие: 608 тестов — ALU/флаги всех размеров с эталонной моделью,
 ADC/SBB с граничным переносом, MUL/IMUL/DIV/IDIV, BCD (DAA/DAS полным
 перебором, AAA/AAS/AAM/AAD), сдвиги/вращения и их флаги, bit scan и
 BT/BTS/BTR/BTC со знаковыми смещениями, SETcc/CMOVcc, строковые операции

@@ -44,8 +44,11 @@ Machine::Machine(SystemConfig cfg)
       northbridge_(bus_, cfg_.memory.size_mb),
       agp_(bus_, &northbridge_),
       piix4_(bus_, sched_mhz_, cfg_.memory.size_mb, [this](bool hard) {
-          pending_reset_ = true;
-          pending_reset_hard_ = hard;
+          // The PIIX4 reset outputs are the CPU pins: RCPU/CF9h drives
+          // RESET# (whole board reset), FAST_INIT/RCIN# drive INIT#.
+          // Both latch on the CPU and the run loops service them at a safe
+          // point — the interpreter must not be re-entered mid-instruction.
+          hard ? cpu_.assert_reset() : cpu_.assert_init();
       }),
       s3_(bus_, cfg_.video.s3_memory_mb, sched_mhz_,
           [this](int irq, bool level) { piix4_.pic().set_line(irq, level); }),
@@ -64,16 +67,27 @@ Machine::Machine(SystemConfig cfg)
     // Guest cycles -> emulated seconds for the performance counters.
     perf().set_guest_hz(u64(sched_mhz_) * 1'000'000ull);
     piix4_.pit().set_cycle_source([this]() { return cpu_.state().cycles; });
-    cpu_.set_interrupt_ack([this]() { return piix4_.pic().acknowledge(); });
-    piix4_.pic().set_pending_callback([this](bool line) { cpu_.set_irq_line(line); });
-    // The PIIX4 SMI# output drives the CPU's SMI input (SMI assertion
-    // semantics are edge-like: refresh_smi() invokes this once per pending
-    // event and clears the internal asserted flag).  Without this wire SMM
-    // can never run: the Award APM handler writes an APM command to port
-    // B2h and waits for its SMM handler to signal completion, so any guest
-    // that uses APM (Windows 95 first boot) stalls forever inside the BIOS
-    // wait loop.
-    piix4_.set_smi_callback([this]() { cpu_.request_smi(); });
+    // Slot 1 wiring, pin for pin (see specs/pentium2-pinout.md):
+    // - INTA bus cycles go to the PIC inside the PIIX4, which returns the
+    //   vector of the highest-priority in-service IRQ;
+    // - the PIC INT output is the LINT0/INTR input (virtual wire);
+    // - the PIIX4 NMI logic (SERR#/IOCHK#) is the LINT1/NMI input;
+    // - the PIIX4 SMI output is the SMI# input (edge-like semantics:
+    //   refresh_smi() invokes this once per pending event and clears the
+    //   internal asserted flag).  Without this wire SMM can never run: the
+    //   Award APM handler writes an APM command to port B2h and waits for
+    //   its SMM handler to signal completion, so any guest that uses APM
+    //   (Windows 95 first boot) stalls forever inside the BIOS wait loop;
+    // - the PIIX4 A20 gate output (port 92h FAST_A20 combined with the 8042
+    //   A20GATE) is the A20M# input — the mask lives on the CPU;
+    // - the coprocessor error group: FERR# from the CPU into the PIIX4
+    //   (internal IRQ13, XBCS bit 5) and IGNNE# back into the CPU are
+    //   sampled in tick_devices().
+    cpu_.set_inta_cycle([this]() { return piix4_.pic().acknowledge(); });
+    piix4_.pic().set_pending_callback([this](bool line) { cpu_.drive_intr(line); });
+    piix4_.set_nmi_callback([this]() { cpu_.pulse_nmi(); });
+    piix4_.set_a20m_callback([this](bool asserted) { cpu_.drive_a20m(asserted); });
+    piix4_.set_smi_callback([this]() { cpu_.assert_smi(); });
     bus_.set_io_observer([this](u16 port, bool write, u8 value) {
         piix4_.notify_io(port, write, value);
     });
@@ -439,7 +453,7 @@ void Machine::map_bios() {
     smram_window_ = std::make_unique<SmramWindow>(
         northbridge_, bus_, legacy_vga_.get(), [this]() { return cpu_.in_smm(); });
     bus_.map_mmio(0x0a0000, 0x20000, smram_window_.get(), "S3 legacy VGA / compatible SMRAM");
-    apic_ = std::make_unique<LocalApic>([this](int v) { cpu_.request_apic(v); });
+    apic_ = std::make_unique<LocalApic>([this](int v) { cpu_.apic_bus_message(v); });
     bus_.map_mmio(0xfee00000, 0x1000, apic_.get(), "Local APIC");
     const u32 rom_size = flash_ ? flash_->size() : u32(bios_.size());
     const u8* rom_data = flash_ ? flash_->data() : bios_.data();
@@ -509,7 +523,9 @@ void Machine::reset() {
             std::memcpy(bus_.ram_data() + 0x100000 - shadow, flash_->data() + rom_size - shadow, shadow);
     }
     cpu_.reset();
-    // A20 is owned by the PIIX4 (port 92h combined with the 8042 gate).
+    // The PIIX4 owns the A20 gate (port 92h FAST_A20 + 8042 A20GATE); after
+    // its reset update_a20() re-drives the CPU A20M# pin, so the CPU mask
+    // and the bus mask agree again without touching them here.
     start_cycles_ = cpu_.state().cycles;
     log(LogLevel::info, "machine", "reset; CPU starts at F000:FFF0");
 }
@@ -613,10 +629,15 @@ void Machine::run_instructions(u64 count) {
     const u64 end = cpu_.instruction_count() + count;
     while (running_ && cpu_.instruction_count() < end) {
         cpu_.step();
-        if (pending_reset_) {
-            pending_reset_ = false;
-            if (pending_reset_hard_) hard_reset();
-            else init();
+        // Service the latched INIT#/RESET# pins at a safe point.
+        if (cpu_.state().reset_pending) {
+            cpu_.state().reset_pending = false;
+            hard_reset();
+            continue;
+        }
+        if (cpu_.state().init_pending) {
+            cpu_.state().init_pending = false;
+            init();
             continue;
         }
         if (cpu_.state().shutdown) break;
@@ -629,6 +650,13 @@ void Machine::tick_devices(u64 cycles) {
     // (S3Trio64::render_frame, Voodoo::update_output, ...), so no node is
     // counted twice.
     piix4_.tick(cycles);
+    // Coprocessor error group of the Slot 1 connector: FERR# leaves the CPU
+    // and turns into the internal PIIX4 IRQ13 (when XBCS bit 5 enables the
+    // function); IGNNE# comes back from the PIIX4 (set by the port F0h CERR
+    // write, cleared when FERR# deasserts).  Sampling once per tick batch is
+    // within the latency a real board shows for the DOS FPU-error path.
+    piix4_.set_ferr(cpu_.ferr());
+    cpu_.drive_ignne(piix4_.ignne());
     {
         PerfScope scope(PerfNode::Chipset);
         usb_.tick(cycles); // UHCI frame timer and schedule execution
@@ -667,10 +695,16 @@ void Machine::run_to(u64 target_cycles) {
     perf().begin_cpu_phase();
     while (running_ && cpu_.state().cycles < target_cycles) {
         cpu_.step();
-        if (pending_reset_) {
-            pending_reset_ = false;
-            if (pending_reset_hard_) hard_reset();
-            else init();
+        // Service the latched INIT#/RESET# pins at a safe point.
+        if (cpu_.state().reset_pending) {
+            cpu_.state().reset_pending = false;
+            hard_reset();
+            last_tick = cpu_.state().cycles;
+            continue;
+        }
+        if (cpu_.state().init_pending) {
+            cpu_.state().init_pending = false;
+            init();
             last_tick = cpu_.state().cycles;
             continue;
         }

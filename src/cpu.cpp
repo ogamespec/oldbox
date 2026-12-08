@@ -25,7 +25,16 @@ Cpu::~Cpu() = default;
 
 void Cpu::reset() {
     vme_policy_fault_ = false;
+    // RESET#/INIT# reset the core, not the cartridge connector: input pin
+    // levels (A20M#, IGNNE#, STPCLK#) are board driven and survive.  Pending
+    // INIT#/RESET# latches are consumed by this reset.
+    const bool a20m = state_.a20m;
+    const bool ignne = state_.ignne;
+    const bool stpclk = state_.stpclk;
     state_ = CpuState{};
+    state_.a20m = a20m;
+    state_.ignne = ignne;
+    state_.stpclk = stpclk;
     tsc_frac_ = 0;
     state_.eflags = 0x00000002;
     state_.cr0 = 0x60000010;
@@ -92,6 +101,16 @@ void Cpu::invalidate_tlb_page(u32 linear) {
     const u32 page = (linear >> 12) & 0x3ffu;
     tlb_tag_[page] = 0xffffffffu;
     tlb_flags_[page] = 0;
+}
+
+// A20M# input (24333503, A.1.2): the processor masks address bit 20 of its
+// own accesses before looking up a line or driving a bus cycle.  The mask
+// lives in the Bus fast path, which only processor accesses take; bus
+// masters drive the address bus themselves, so DMA is unaffected — the same
+// behaviour the board gets from a real A20M# pin.
+void Cpu::drive_a20m(bool asserted) {
+    state_.a20m = asserted;
+    bus_.set_a20(!asserted);
 }
 
 void Cpu::update_mode_from_cr0() {
@@ -1591,6 +1610,27 @@ void Cpu::step() {
     // A wired PIC keeps irq_line_ current; a standalone CPU (unit tests) has
     // no line source and must poll the acknowledge callback as before.
     const bool irq_candidate = !irq_line_known_ || irq_line_;
+    // STPCLK# Stop-Grant: the core clock stops, but the bus and APIC units
+    // keep running, so SMI#/NMI/INTR are still recognised and serviced while
+    // the pin is asserted (24333503, A.1.44).  Execution resumes when the
+    // pin deasserts; a serviced interrupt wakes the core for its handler
+    // (simplification: the core stays awake afterwards instead of returning
+    // to Stop-Grant once the handler retires).
+    if (state_.stpclk) {
+        state_.cycles += 1;
+        if (state_.smi_pending && !state_.smm) { enter_smm(); return; }
+        if (!state_.smm && state_.nmi_pending) { state_.nmi_pending = false; state_.halted = false; deliver_interrupt(2); return; }
+        if (!state_.smm && ints_on && !apic_vectors_.empty()) {
+            const int v = apic_vectors_.front();
+            apic_vectors_.pop_front();
+            deliver_interrupt(v);
+            return;
+        }
+        if (!state_.smm && ints_on && irq_candidate) {
+            if (irq_ack_) { int v = irq_ack_(); if (v >= 0) { state_.halted = false; deliver_interrupt(v); return; } }
+        }
+        return;
+    }
     if (state_.halted) {
         state_.cycles += 1;
         if (state_.smi_pending && !state_.smm) { enter_smm(); return; }
