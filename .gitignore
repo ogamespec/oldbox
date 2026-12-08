@@ -17,4 +17,6 @@ compile_commands.json
 /temp
 *.pyc
 .vs
-/*.exe
+/*.exe# z86 fork (issue #3): microcode images and the Verilated model build
+z86/.build/
+z86/sim/obj_dir/
