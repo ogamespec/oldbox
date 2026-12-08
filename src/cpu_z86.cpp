@@ -1,6 +1,10 @@
 // z86 CPU backend implementation (see cpu_z86.hpp for the pin mapping).
 #include "cpu_z86.hpp"
 
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+
 namespace oldbox {
 
 namespace {
@@ -11,7 +15,11 @@ class BusPlatform final : public z86sim::Platform {
 public:
     BusPlatform(Bus& bus, const Z86PlatformHooks& hooks) : bus_(bus), hooks_(hooks) {}
 
-    u8 mem_read8(u32 addr) override { return bus_.read8(addr); }
+    u8 mem_read8(u32 addr) override {
+        last_reads_[last_reads_pos_] = addr;
+        last_reads_pos_ = (last_reads_pos_ + 1) % last_reads_.size();
+        return bus_.read8(addr);
+    }
     void mem_write8(u32 addr, u8 value) override { bus_.write8(addr, value); }
     u8 io_read8(u16 port) override { return bus_.io_read8(port); }
     void io_write8(u16 port, u8 value) override { bus_.io_write8(port, value); }
@@ -25,6 +33,11 @@ public:
 
     void set_inta_ack(std::function<int()> ack) { inta_ack_ = std::move(ack); }
 
+    // Ring of the last physical read addresses (boot-run diagnostics).
+    static constexpr unsigned kReadRing = 32;
+    std::array<u32, kReadRing> last_reads_{};
+    unsigned last_reads_pos_ = 0;
+
 private:
     Bus& bus_;
     Z86PlatformHooks hooks_;
@@ -33,16 +46,17 @@ private:
 
 }  // namespace
 
-Z86Cpu::Z86Cpu(Bus& bus, u32 mhz, Z86PlatformHooks hooks)
-    : bus_(bus), hooks_(std::move(hooks)) {
-    (void)mhz;  // the RTL core advances every clock; no scheduling here
-    auto platform = std::make_unique<BusPlatform>(bus_, hooks_);
+Z86Cpu::Z86Cpu(Bus& bus, u32 mhz, bool deschutes)
+    : bus_(bus), mhz_(mhz) {
+    (void)deschutes;
+    auto platform = std::make_unique<BusPlatform>(bus_, Z86PlatformHooks{});
     BusPlatform* raw = platform.get();
     // The RTL $readmem's the microcode images from .build/microcode-rtl
     // relative to the working directory; the z86 checkout is the anchor
     // (tests and the emulator run from the repository root).
     model_ = std::make_unique<z86sim::Model>(*raw, 0, nullptr, "z86");
     platform_ = std::move(platform);
+    reset();
 }
 
 Z86Cpu::~Z86Cpu() = default;
@@ -70,6 +84,28 @@ void Z86Cpu::reset() {
     init.seg[1] = 0xf000;  // cs; the RTL derives base = selector << 4
     model_->reset_with_context(init);
     smi_requested_ = init_requested_ = reset_requested_ = false;
+    pc_ring_.fill(0);
+    pc_ring_pos_ = 0;
+    current_cs_ = 0xf000;
+    current_ip_ = 0xfff0;
+    last_exception_vector_ = -1;
+    shadow_ = CpuState{};
+    shadow_.eflags = 0x00000002;
+    shadow_.cr0 = 0x60000010;
+    shadow_.gdtr_limit = 0xffff;
+    shadow_.idtr_limit = 0xffff;
+    shadow_.mode = CpuMode::real;
+    shadow_.seg[1].selector = 0xf000;
+    shadow_.seg[1].base = 0xf0000;
+    shadow_.seg[1].access = 0x9b;
+    shadow_.eip = 0xfff0;
+    for (int i = 0; i < 6; ++i) {
+        auto& seg = shadow_.seg[i];
+        seg.valid = true;
+        seg.limit = 0xffff;
+        if (i != 1) seg.access = 0x93;
+    }
+    sync_state(false, 0);
 }
 
 bool Z86Cpu::service_pin_requests() {
@@ -113,6 +149,103 @@ u64 Z86Cpu::instructions() const {
 
 u64 Z86Cpu::clocks() const {
     return model_->clocks();
+}
+
+void Z86Cpu::step() {
+    u32 pc = 0;
+    const bool retired = step_continuous(pc, 20000);
+    sync_state(retired, pc);
+    if (retired) {
+        if (trace_) trace_(shadow_, u16(shadow_.seg[1].selector));
+    } else if (model_->bus_reads() + model_->bus_writes() == 0) {
+        // Wedge detector: no retirement AND no bus activity at all.
+        static unsigned wedges = 0;
+        if (++wedges <= 5) {
+            std::fprintf(stderr,
+                         "z86 WEDGE #%u: fetch_valid=%d fetch_pc=%08x clocks=%llu instr=%llu\n",
+                         wedges, model_->fetch_valid() ? 1 : 0, model_->fetch_pc(),
+                         (unsigned long long)model_->clocks(),
+                         (unsigned long long)model_->instructions());
+        }
+    }
+    // Boot-run diagnostic (OLDBOX_Z86_TRACE=1): throughput + wedge detector.
+    static const bool dbg = std::getenv("OLDBOX_Z86_TRACE") != nullptr;
+    if (dbg) {
+        using steady = std::chrono::steady_clock;
+        static auto last = steady::now();
+        static u64 last_instr = 0, last_clocks = 0, steps = 0;
+        ++steps;
+        const auto now = steady::now();
+        if (now - last >= std::chrono::seconds(5)) {
+            const u64 i = model_->instructions(), c = model_->clocks();
+            std::fprintf(stderr,
+                         "z86: steps=%llu instr=%llu (+%llu) clocks=%llu (+%llu) "
+                         "cs=%04x eip=%08x cr0=%08x halted=%d bus=%llu\n",
+                         (unsigned long long)steps,
+                         (unsigned long long)i, (unsigned long long)(i - last_instr),
+                         (unsigned long long)c, (unsigned long long)(c - last_clocks),
+                         shadow_.seg[1].selector, shadow_.eip, shadow_.cr0,
+                         int(shadow_.halted),
+                         (unsigned long long)(model_->bus_reads() + model_->bus_writes()));
+            auto& plat = static_cast<BusPlatform&>(*platform_);
+            const unsigned head = plat.last_reads_pos_;
+            std::fprintf(stderr, "z86 reads:");
+            for (unsigned k = 0; k < BusPlatform::kReadRing; ++k) {
+                std::fprintf(stderr, " %08x", plat.last_reads_[(head + k) % BusPlatform::kReadRing]);
+            }
+            std::fprintf(stderr, "\n");
+            last = now;
+            last_instr = i;
+            last_clocks = c;
+            steps = 0;
+        }
+    }
+}
+
+void Z86Cpu::note_retirement(u32 retire_pc) {
+    pc_ring_[pc_ring_pos_] = retire_pc;
+    pc_ring_pos_ = (pc_ring_pos_ + 1) % pc_ring_.size();
+    last_retire_pc_ = retire_pc;
+    // Real-mode CS:IP of the retired instruction (the boot code the backend
+    // targets lives below 1 MiB; the RTL reports linear PCs).
+    const u32 base = u32(shadow_.seg[1].selector) << 4;
+    current_cs_ = shadow_.seg[1].selector;
+    current_ip_ = retire_pc >= base ? retire_pc - base : 0;
+}
+
+void Z86Cpu::sync_state(bool retired, u32 retire_pc) {
+    const auto c = model_->context_light();
+    auto& s = shadow_;
+    s.cycles = model_->clocks();
+    s.instructions = model_->instructions();
+    for (int i = 0; i < 8; ++i) s.gpr[i] = c.gpr[i];
+    s.eip = c.eip;
+    s.eflags = c.eflags | 2u;
+    for (int i = 0; i < 6; ++i) {
+        auto& seg = s.seg[i];
+        seg.selector = c.seg[i];
+        seg.base = u32(seg.selector) << 4;
+        seg.limit = 0xffff;
+        seg.access = i == 1 ? 0x9b : 0x93;
+        seg.flags = 0;
+        seg.valid = true;
+    }
+    s.cr0 = c.cr0;
+    s.cr2 = c.cr2;
+    s.cr3 = c.cr3;
+    s.cr4 = c.cr4;
+    s.halted = c.halted;
+    s.shutdown = c.triple_fault;
+    s.mode = (c.eflags >> 17) & 1u   ? CpuMode::virtual86
+             : (c.cr0 & 1u) ? CpuMode::protected_mode
+                            : CpuMode::real;
+    if (retired) note_retirement(retire_pc);
+    if (c.faulted && c.fault_vector != u8(last_exception_vector_ < 0 ? -2 : last_exception_vector_)) {
+        last_exception_vector_ = c.fault_vector;
+        if (exception_hook_) {
+            exception_hook_(c.fault_vector, 0, current_cs_, current_ip_, 0);
+        }
+    }
 }
 
 CpuStateView view_of(const CpuState& s) {

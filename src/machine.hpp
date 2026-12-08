@@ -3,6 +3,15 @@
 #include "bus.hpp"
 #include "pci.hpp"
 #include "cpu.hpp"
+#ifdef OLDBOX_WITH_Z86
+#include "cpu_z86.hpp"
+// z86 (Verilator RTL) backend for the same Slot 1 pin contract, selected with
+// --cpu z86; the machine code goes through CpuBackend, whose
+// interpreter-shaped surface is documented in docs/cpu-z86.md.
+using CpuBackend = oldbox::Z86Cpu;
+#else
+using CpuBackend = oldbox::Cpu;
+#endif
 #include "chipset.hpp"
 #include "w83877tf.hpp"
 #include "cpu_apic.hpp"
@@ -55,7 +64,7 @@ public:
     void load_state(const std::string& path);
 
     [[nodiscard]] SystemConfig& config() { return cfg_; }
-    [[nodiscard]] Cpu& cpu() { return cpu_; }
+    [[nodiscard]] CpuBackend& cpu() { return cpu_; }
     [[nodiscard]] Bus& bus() { return bus_; }
     [[nodiscard]] PciBus& pci() { return pci_; }
     [[nodiscard]] S3Trio64& s3() { return s3_; }
@@ -122,7 +131,7 @@ private:
     Bus bus_;
     AccessTracer access_trace_;
     PciBus pci_;
-    Cpu cpu_;
+    CpuBackend cpu_;
     I440BX northbridge_;
     // One AGP bridge per machine: a function-local static here used to bind
     // every Machine in the process to the first machine's bus, which broke

@@ -35,7 +35,7 @@ rtl-lint: $(MICROCODE_RTL_STAMP)
 
 sim: $(SIM_DEPS)
 	mkdir -p $(SIM_MDIR)
-	$(VERILATOR) --cc --exe --build --timing --assert -O2 \
+	$(VERILATOR) --cc --exe --build --timing --assert -O3 -CFLAGS -O3 -CFLAGS -march=native \
 	    --top-module z86 -f rtl/files.f \
 	    --Mdir $(SIM_MDIR) -o z86sim \
 	    "-GLOW_1MB_UC_MASK=16'hffff" \

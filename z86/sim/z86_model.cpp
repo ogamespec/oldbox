@@ -216,6 +216,11 @@ bool Model::step_instruction(std::uint64_t max_clocks) {
             retired_any = true;
         }
         if (top_->triple_fault_reset) return retired_any;
+        if (!single_step_ && lanes != 0) {
+            // Continuous mode: hand control back after the first retirement
+            // so the caller (machine scheduler, test harness) paces the run.
+            return retired_any;
+        }
         if (single_step_) {
             // Per-instruction stepping: the RTL latches halted at
             // retire_publish and stops dispatch.  Drain to that quiescent
@@ -262,6 +267,26 @@ bool Model::fetch_valid() {
 std::uint32_t Model::fetch_pc() {
     top_->eval();
     return std::uint32_t(top_->dbg_fetch_pc);
+}
+
+Context Model::context_light() {
+    // Committed ports only: GPR/EFLAGS/segment selectors/CR0 + the committed
+    // EIP via a single dbg scan.  The per-clock scheduler calls this after
+    // every retirement, so it must stay cheap (no CR2/CR3/CR4/CS-base/CPL
+    // scan; use context() for those).
+    Context c;
+    for (int i = 0; i < 8; ++i) c.gpr[i] = std::uint32_t(top_->gpr[i]);
+    c.eflags = std::uint32_t(top_->eflags);
+    for (int i = 0; i < 6; ++i) c.seg[i] = std::uint16_t(top_->segments[i]);
+    c.cr0 = std::uint32_t(top_->cr0);
+    top_->dbg_sel = 0x08;
+    top_->eval();
+    c.eip = std::uint32_t(top_->dbg_data);
+    top_->dbg_sel = 0;
+    c.halted = top_->halted != 0;
+    c.faulted = top_->faulted != 0;
+    c.fault_vector = std::uint8_t(top_->fault_vector);
+    return c;
 }
 
 Context Model::context() {

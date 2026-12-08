@@ -14,6 +14,7 @@ option(OLDBOX_FETCH_SDL "Fetch SDL3 when no system package is found" ON)
 # interpreter.  Requires Verilator >= 5.04 (5.032 miscompiles the RTL) and
 # Python 3 with mpmath for the microcode images; Linux is the supported host.
 option(OLDBOX_WITH_Z86 "Build the z86 (Verilator RTL) CPU backend" OFF)
+option(OLDBOX_Z86_ASSERTS "Keep the z86 RTL verification asserts in the model" OFF)
 
 # OldBox runs a REAL Award BIOS dump (assets/bios/EP-ZXA.bin) provided
 # via --bios / assets.
@@ -104,12 +105,22 @@ if(OLDBOX_WITH_Z86)
         DEPENDS ${Z86_DIR}/microcode/tools/build.py
         VERBATIM)
     file(GLOB_RECURSE Z86_RTL_SOURCES ${Z86_DIR}/rtl/*.sv)
-    # One static archive with the Verilated model and its runtime.
+    # One static archive with the Verilated model and its runtime.  The RTL's
+    # verification asserts cost a large share of every eval; they are off by
+    # default and can be re-enabled with OLDBOX_Z86_ASSERTS=ON for debugging.
+    set(Z86_ASSERT_FLAG --assert)
+    if(OLDBOX_Z86_ASSERTS)
+        message(STATUS "z86 model: RTL verification asserts enabled")
+    else()
+        set(Z86_ASSERT_FLAG)
+        message(STATUS "z86 model: RTL verification asserts disabled (OLDBOX_Z86_ASSERTS=OFF)")
+    endif()
     add_custom_command(
         OUTPUT ${Z86_LIB}
         COMMAND ${CMAKE_COMMAND} -E make_directory ${Z86_MDIR}
         COMMAND ${CMAKE_COMMAND} -E chdir ${Z86_DIR}
-                ${VERILATOR_EXE} --cc --build --timing --assert -O2 -j 32
+                ${VERILATOR_EXE} --cc --build --timing ${Z86_ASSERT_FLAG} -O3 -j 32 --threads 4
+                -CFLAGS -O3 -CFLAGS -march=native
                 --top-module z86 -f rtl/files.f --Mdir ${Z86_MDIR}
                 --lib-create z86model
                 # Whole low 1 MiB uncached: stores become bus-observable, so
@@ -122,6 +133,7 @@ if(OLDBOX_WITH_Z86)
     set_target_properties(z86_model PROPERTIES IMPORTED_LOCATION ${Z86_LIB})
     add_custom_target(z86_model_build DEPENDS ${Z86_LIB})
     target_sources(oldbox_core PRIVATE src/cpu_z86.cpp z86/sim/z86_model.cpp)
+    target_compile_definitions(oldbox_core PUBLIC OLDBOX_WITH_Z86)
     target_include_directories(oldbox_core PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/z86
         ${Z86_MDIR}

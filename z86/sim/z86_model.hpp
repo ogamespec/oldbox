@@ -128,6 +128,9 @@ public:
 
     // Committed architectural context (observation ports + dbg_sel scan).
     Context context();
+    // Cheap variant for per-instruction scheduling: observation ports plus
+    // the committed EIP only.
+    Context context_light();
 
     // Retire trace of the last retirement (the PC of the instruction that
     // just retired; multiple lanes never happen under single_step).

@@ -55,6 +55,9 @@ namespace oldbox {
 // `z86sim::Context` (the committed-state readout) converts back to it.
 using CpuStateView = z86sim::InitState;
 
+// Captures the real-mode view of an interpreter CpuState (defined below).
+[[nodiscard]] CpuStateView view_of(const CpuState& s);
+
 struct Z86PlatformHooks {
     // INTA cycle callback in oldbox's shape (negative when the request
     // vanished); `second` distinguishes the two INTA bus cycles.
@@ -64,8 +67,10 @@ struct Z86PlatformHooks {
 class Z86Cpu {
 public:
     // Same construction shape as Cpu: bus for memory/I/O and the nominal
-    // clock (ignored by the RTL core beyond its platform straps).
-    explicit Z86Cpu(Bus& bus, u32 mhz = 0, Z86PlatformHooks hooks = {});
+    // clock (the RTL core advances every clock; `deschutes` is accepted for
+    // drop-in compatibility and ignored).  INTA is wired through
+    // set_inta_cycle, matching the Cpu pin contract.
+    explicit Z86Cpu(Bus& bus, u32 mhz = 0, bool deschutes = false);
     ~Z86Cpu();
     Z86Cpu(const Z86Cpu&) = delete;
     Z86Cpu& operator=(const Z86Cpu&) = delete;
@@ -73,9 +78,12 @@ public:
     // ---- Slot 1 / S.E.C. processor interface (mirrors Cpu) -----------------
     void drive_intr(bool level);
     void pulse_nmi();
-    void assert_smi() { smi_requested_ = true; }     // no SMM in the RTL
-    void assert_init() { init_requested_ = true; }   // no INIT# pin in the RTL
-    void assert_reset() { reset_requested_ = true; }
+    // The latched requests surface in the committed-state shadow exactly like
+    // the interpreter's CpuState latches, so the Machine run loops service
+    // them at a safe point (machine.cpp run_to/run_instructions).
+    void assert_smi() { smi_requested_ = true; shadow_.smi_pending = true; }
+    void assert_init() { init_requested_ = true; shadow_.init_pending = true; }
+    void assert_reset() { reset_requested_ = true; shadow_.reset_pending = true; }
     // A20M# masks physical bit 20 inside the RTL; the gate change must ride
     // on a serialized I/O write or reset, as on the board.
     void drive_a20m(bool asserted);
@@ -112,16 +120,75 @@ public:
     [[nodiscard]] u64 instructions() const;
     [[nodiscard]] u64 clocks() const;
 
+    // ---- Machine integration (interpreter-shaped surface) ------------------
+    // The Machine drives the CPU with step()/reset()/pins and reads the
+    // committed state through state().  The backend keeps a shadow CpuState
+    // synced from the RTL after every retired instruction and every idle
+    // quantum; the cycle domain is the model clock, so the PIT/RTC/scheduler
+    // timing is consistent with the machine loop.  State the RTL does not
+    // model (MSR array, SMM save area, debug registers) stays at reset
+    // values; save states made with this backend round-trip the architectural
+    // view only (docs/cpu-z86.md).
+    [[nodiscard]] CpuState& state() { return shadow_; }
+    [[nodiscard]] const CpuState& state() const { return shadow_; }
+    // Retires one instruction (continuous mode) or, when the core is halted,
+    // advances one bounded idle quantum so the scheduler and device ticks
+    // keep running (INTR/NMI wake the core on their own).
+    void step();
+    [[nodiscard]] u64 instruction_count() const { return instructions(); }
+    [[nodiscard]] bool halted() const { return shadow_.halted; }
+    [[nodiscard]] bool in_smm() const { return false; }
+    // Debug-surface parity with Cpu; the RTL exposes none of the LDT/TR/
+    // debug-ring state, so those read as reset values.
+    [[nodiscard]] std::array<u32, 64> recent_pcs() const { return pc_ring_; }
+    [[nodiscard]] u32 recent_pc_pos() const { return pc_ring_pos_; }
+    [[nodiscard]] u32 mhz() const { return mhz_; }
+    void set_tsc_mhz(u32 mhz) { (void)mhz; }
+    [[nodiscard]] u32 tsc_mhz() const { return mhz_; }
+    void advance_tsc(u64) {}
+    void set_deschutes(bool v) { (void)v; }
+    [[nodiscard]] bool deschutes() const { return false; }
+    [[nodiscard]] u16 current_instruction_cs() const { return current_cs_; }
+    [[nodiscard]] u32 current_instruction_ip() const { return current_ip_; }
+    // Diagnostics parity (subset the Machine and console read).
+    [[nodiscard]] u32 last_interrupt() const { return 0; }
+    [[nodiscard]] u32 last_opcode() const { return 0; }
+    [[nodiscard]] u32 last_exception_error() const { return 0; }
+    [[nodiscard]] int last_exception_vector() const { return last_exception_vector_; }
+    void clear_last_exception() { last_exception_vector_ = -1; }
+    [[nodiscard]] u32 ldt_base() const { return 0; }
+    [[nodiscard]] u32 ldt_limit() const { return 0; }
+    [[nodiscard]] u32 tr_base() const { return 0; }
+    [[nodiscard]] u32 tr_limit() const { return 0; }
+    [[nodiscard]] bool tr_32bit() const { return true; }
+    void flush_tlb() {}  // no TLB model state to drop
+    // Reset of the latched pin requests (save-state load re-establishes the
+    // pin levels explicitly).
+    void reset_pin_latches() { smi_requested_ = init_requested_ = reset_requested_ = false; }
+    // Continues execution from the committed-state shadow (save-state load):
+    // real-mode subset through the RTL init port.
+    void reload_from_shadow() { load_context(view_of(shadow_)); sync_state(false, 0); }
+    using TraceCb = std::function<void(const CpuState&, u16)>;
+    using ControlTraceCb = std::function<void(std::string)>;
+    using ExceptionHookCb = std::function<void(int, u32, u32, u32, u16)>;
+    using IntHookCb = std::function<void(int, u16, u32, u32)>;
+    void set_trace(TraceCb cb) { trace_ = std::move(cb); }
+    void set_control_trace(ControlTraceCb cb) { control_trace_ = std::move(cb); }
+    void set_exception_hook(ExceptionHookCb cb) { exception_hook_ = std::move(cb); }
+    void set_int_hook(IntHookCb cb) { int_hook_ = std::move(cb); }
+
     // Service a latched pin request the way the Machine does: RESET# is a
     // hard reset (the CF9h RCPU path), INIT# has no RTL counterpart and
     // stays latched.  Returns true when a reset was applied.
     bool service_pin_requests();
 
 private:
+    void sync_state(bool retired, u32 retire_pc);
+    void note_retirement(u32 retire_pc);
+
     Bus& bus_;
     std::unique_ptr<z86sim::Platform> platform_;
     std::unique_ptr<z86sim::Model> model_;
-    Z86PlatformHooks hooks_;
     std::function<int()> inta_ack_;
     bool a20m_ = false;
     bool ignne_ = false;
@@ -129,9 +196,18 @@ private:
     bool smi_requested_ = false;
     bool init_requested_ = false;
     bool reset_requested_ = false;
+    u32 mhz_ = 0;
+    CpuState shadow_{};
+    std::array<u32, 64> pc_ring_{};
+    u32 pc_ring_pos_ = 0;
+    u32 last_retire_pc_ = 0;
+    u16 current_cs_ = 0;
+    u32 current_ip_ = 0;
+    int last_exception_vector_ = -1;
+    TraceCb trace_;
+    ControlTraceCb control_trace_;
+    ExceptionHookCb exception_hook_;
+    IntHookCb int_hook_;
 };
-
-// Captures the real-mode view of an interpreter CpuState.
-[[nodiscard]] CpuStateView view_of(const CpuState& s);
 
 }  // namespace oldbox

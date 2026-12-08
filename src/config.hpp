@@ -4,7 +4,7 @@
 
 namespace oldbox {
 
-enum class CpuModel { pentium2_233, pentium2_333 };
+enum class CpuModel { pentium2_233, pentium2_333, z86 };
 
 struct MemoryConfig {
     u32 size_mb = 64;

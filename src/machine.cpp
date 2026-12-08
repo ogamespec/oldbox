@@ -56,6 +56,10 @@ Machine::Machine(SystemConfig cfg)
       ata_(bus_, [this](int irq, bool level) { piix4_.pic().set_line(irq, level); }),
       floppy_(bus_, piix4_.dma(), [this](int irq, bool level) { piix4_.pic().set_line(irq, level); }),
       usb_(bus_, &piix4_) {
+#ifndef OLDBOX_WITH_Z86
+    if (cfg_.cpu == CpuModel::z86)
+        throw Error("the z86 CPU backend needs an OLDBOX_WITH_Z86=ON build (Linux, Verilator >= 5.04)");
+#endif
     usb_.set_cpu_mhz(sched_mhz_);
     cpu_.set_tsc_mhz(cpu_mhz_);
     // The north bridge owns the SMRAM/SMM decode (it needs to know whether
