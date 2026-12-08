@@ -95,6 +95,7 @@ public:
     // INTA bus cycles (defined out of line).
     void set_inta_cycle(std::function<int()> ack);
     [[nodiscard]] bool ferr() const { return false; }  // no x87 error pin
+    [[nodiscard]] bool irq_line() const { return intr_; }  // LINT0 level
     // Pin observers (parity with Cpu).
     [[nodiscard]] bool a20m() const { return a20m_; }
     [[nodiscard]] bool ignne() const { return ignne_; }
@@ -193,6 +194,7 @@ private:
     std::unique_ptr<z86sim::Model> model_;
     std::function<int()> inta_ack_;
     bool a20m_ = false;
+    bool intr_ = false;
     bool ignne_ = false;
     bool stpclk_ = false;
     bool smi_requested_ = false;

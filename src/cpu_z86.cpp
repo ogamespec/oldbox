@@ -21,8 +21,16 @@ public:
         return bus_.read8(addr);
     }
     void mem_write8(u32 addr, u8 value) override { bus_.write8(addr, value); }
-    u8 io_read8(u16 port) override { return bus_.io_read8(port); }
-    void io_write8(u16 port, u8 value) override { bus_.io_write8(port, value); }
+    u8 io_read8(u16 port) override {
+        ++io_reads_;
+        return bus_.io_read8(port);
+    }
+    void io_write8(u16 port, u8 value) override {
+        ++io_writes_;
+        bus_.io_write8(port, value);
+    }
+    unsigned io_reads_ = 0;
+    unsigned io_writes_ = 0;
     u8 inta_read_vector(bool second) override {
         if (hooks_.inta) {
             const int v = hooks_.inta(second);
@@ -204,6 +212,8 @@ void Z86Cpu::step() {
                          (unsigned long long)(model_->bus_reads() + model_->bus_writes()));
             auto& plat = static_cast<BusPlatform&>(*platform_);
             const unsigned head = plat.last_reads_pos_;
+            std::fprintf(stderr, "z86 io=%u/%u reads:", static_cast<BusPlatform&>(*platform_).io_reads_,
+                         static_cast<BusPlatform&>(*platform_).io_writes_);
             std::fprintf(stderr, "z86 reads:");
             for (unsigned k = 0; k < BusPlatform::kReadRing; ++k) {
                 std::fprintf(stderr, " %08x", plat.last_reads_[(head + k) % BusPlatform::kReadRing]);
