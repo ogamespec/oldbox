@@ -120,6 +120,7 @@ if (cfg_.watch_phys) {
         bus_.set_write_watch(cfg_.watch_phys->first, cfg_.watch_phys->second,
             [this](u32 addr, u32 value, int size) {
                 static u64 shown = 0;
+                static bool regs_shown = false;
                 if (shown >= 200000) return;
                 const double now = double(cpu_.state().cycles) / double(cycles_per_second());
                 if (now < cfg_.watch_start) return;
@@ -128,6 +129,13 @@ if (cfg_.watch_phys) {
                 const CpuState& s = cpu_.state();
                 std::fprintf(stderr, "WATCH t=%.2f %04x:%08x write%d %08x = %08x\n",
                              now, s.seg[1].selector, s.eip, size, addr, value);
+                if (!regs_shown) {
+                    regs_shown = true;
+                    std::fprintf(stderr,
+                                 "regs: eax=%08x ebx=%08x ecx=%08x edx=%08x esi=%08x edi=%08x ebp=%08x esp=%08x\n",
+                                 s.gpr[0], s.gpr[3], s.gpr[1], s.gpr[2], s.gpr[6], s.gpr[7],
+                                 s.gpr[5], s.gpr[4]);
+                }
             });
     }
     if (cfg_.dump_control || cfg_.trace) {

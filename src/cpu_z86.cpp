@@ -21,6 +21,8 @@ public:
         return bus_.read8(addr);
     }
     void mem_write8(u32 addr, u8 value) override { bus_.write8(addr, value); }
+    u32 mem_read32(u32 addr) override { return bus_.read32(addr); }
+    void mem_write32(u32 addr, u32 value) override { bus_.write32(addr, value); }
     u8 io_read8(u16 port) override {
         ++io_reads_;
         return bus_.io_read8(port);
@@ -28,6 +30,14 @@ public:
     void io_write8(u16 port, u8 value) override {
         ++io_writes_;
         bus_.io_write8(port, value);
+    }
+    u32 io_read32(u16 port) override {
+        ++io_reads_;
+        return bus_.io_read32(port);
+    }
+    void io_write32(u16 port, u32 value) override {
+        ++io_writes_;
+        bus_.io_write32(port, value);
     }
     unsigned io_reads_ = 0;
     unsigned io_writes_ = 0;

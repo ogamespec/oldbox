@@ -66,9 +66,27 @@ public:
     // Physical memory behind the core (covers RAM, ROM and MMIO regions).
     virtual std::uint8_t mem_read8(std::uint32_t addr) = 0;
     virtual void mem_write8(std::uint32_t addr, std::uint8_t value) = 0;
+    // Full-dword cycles (be=0xF): devices such as the PCI config address
+    // register have dword write semantics the byte decomposition breaks.
+    virtual std::uint32_t mem_read32(std::uint32_t addr) {
+        std::uint32_t v = 0;
+        for (int i = 0; i < 4; ++i) v |= std::uint32_t(mem_read8(addr + unsigned(i))) << (8 * i);
+        return v;
+    }
+    virtual void mem_write32(std::uint32_t addr, std::uint32_t value) {
+        for (int i = 0; i < 4; ++i) mem_write8(addr + unsigned(i), std::uint8_t(value >> (8 * i)));
+    }
     // I/O port cycle (io=1 on the device bus).  Ports default to 0xFF/ignore.
     virtual std::uint8_t io_read8(std::uint16_t port) { (void)port; return 0xff; }
     virtual void io_write8(std::uint16_t port, std::uint8_t value) { (void)port; (void)value; }
+    virtual std::uint32_t io_read32(std::uint16_t port) {
+        std::uint32_t v = 0;
+        for (int i = 0; i < 4; ++i) v |= std::uint32_t(io_read8(std::uint16_t(port + i))) << (8 * i);
+        return v;
+    }
+    virtual void io_write32(std::uint16_t port, std::uint32_t value) {
+        for (int i = 0; i < 4; ++i) io_write8(std::uint16_t(port + i), std::uint8_t(value >> (8 * i)));
+    }
     // Interrupt-acknowledge cycles.  `second` is false for the first INTA
     // (the 8259 cascade cycle) and true for the second (vector return).
     virtual std::uint8_t inta_read_vector(bool second) {
@@ -98,9 +116,10 @@ public:
     void reset_with_context(const InitState& init);
 
     // A20 gate (a20_enable input).  The RTL asserts that the gate changes
-    // only during reset or a serialized I/O write - callers must respect the
-    // same rule as the 8042/port 92h controllers on the board.
-    void set_a20(bool enabled) { a20_ = enabled; }
+    // only during reset or a serialized I/O write (rtl/z86.sv); the model
+    // holds the requested level and applies it on the next serialized I/O
+    // write cycle, exactly like the 8042/port 92h controllers on the board.
+    void set_a20(bool enabled) { a20_target_ = enabled; }
 
     void set_intr(bool level) { intr_ = level; }
     void pulse_nmi() { nmi_pulse_ = 1; }
@@ -146,6 +165,7 @@ private:
     std::uint64_t retired_ = 0;
     std::uint32_t retire_pc_ = 0;
     bool a20_ = true;
+    bool a20_target_ = true;  // requested level; applied on serialized I/O writes
     bool intr_ = false;
     bool single_step_ = true;
     int nmi_pulse_ = 0;   // pending NMI level-high clocks

@@ -92,6 +92,7 @@ void Model::reset_with_context(const InitState& init) {
     for (int i = 0; i < 8; ++i) top_->init_gpr[i] = init.gpr[i];
     for (int i = 0; i < 6; ++i) top_->init_seg[i] = init.seg[i];
     top_->reset_n = 0;
+    a20_ = a20_target_;  // the gate may change freely during reset
     for (int i = 0; i < 4; ++i) tick();
     top_->init_valid = 1;
     top_->reset_n = 1;
@@ -119,14 +120,22 @@ void Model::service_bus() {
         std::uint32_t value = 0;
         const std::uint32_t base = read_addr_ << 2;
         if (read_io_) {
-            for (int lane = 0; lane < 4; ++lane) {
-                if (read_be_ & (1u << lane)) {
-                    const auto port = static_cast<std::uint16_t>((base + unsigned(lane)) & 0xffffu);
-                    value |= std::uint32_t(platform_.io_read8(port)) << (8 * lane);
+            if (read_be_ == 0xf) {
+                // Full-dword port cycle: PCI config and other dword-semantic
+                // registers require the single-cycle form.
+                value = platform_.io_read32(static_cast<std::uint16_t>(base & 0xffffu));
+            } else {
+                for (int lane = 0; lane < 4; ++lane) {
+                    if (read_be_ & (1u << lane)) {
+                        const auto port = static_cast<std::uint16_t>((base + unsigned(lane)) & 0xffffu);
+                        value |= std::uint32_t(platform_.io_read8(port)) << (8 * lane);
+                    }
                 }
             }
         } else if (inta_pending_) {
             value = std::uint32_t(platform_.inta_read_vector(inta_phase_));
+        } else if (read_be_ == 0xf) {
+            value = platform_.mem_read32(base);
         } else {
             for (int lane = 0; lane < 4; ++lane) {
                 if (read_be_ & (1u << lane)) {
@@ -156,6 +165,8 @@ void Model::tick() {
     top_->eval();  // rising edge: the core samples ready/din/resp_valid here
 
     if (accepted) {
+        // A20 gate changes ride serialized I/O writes (rtl/z86.sv contract).
+        if (top_->io && top_->write && a20_ != a20_target_) a20_ = a20_target_;
         static const bool dbg = getenv("OLDBOX_Z86_TRACE") != nullptr;
         if (dbg && top_->inta) {
             static unsigned inta_seen = 0;
@@ -176,12 +187,18 @@ void Model::tick() {
             const std::uint32_t data = std::uint32_t(top_->dout);
             const std::uint32_t base = addr << 2;
             if (top_->io) {
-                for (int lane = 0; lane < 4; ++lane) {
-                    if (be & (1u << lane)) {
-                        const auto port = static_cast<std::uint16_t>((base + unsigned(lane)) & 0xffffu);
-                        platform_.io_write8(port, std::uint8_t(data >> (8 * lane)));
+                if (be == 0xf) {
+                    platform_.io_write32(static_cast<std::uint16_t>(base & 0xffffu), data);
+                } else {
+                    for (int lane = 0; lane < 4; ++lane) {
+                        if (be & (1u << lane)) {
+                            const auto port = static_cast<std::uint16_t>((base + unsigned(lane)) & 0xffffu);
+                            platform_.io_write8(port, std::uint8_t(data >> (8 * lane)));
+                        }
                     }
                 }
+            } else if (be == 0xf) {
+                platform_.mem_write32(base, data);
             } else {
                 for (int lane = 0; lane < 4; ++lane) {
                     if (be & (1u << lane)) {

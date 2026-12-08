@@ -15,6 +15,7 @@ option(OLDBOX_FETCH_SDL "Fetch SDL3 when no system package is found" ON)
 # Python 3 with mpmath for the microcode images; Linux is the supported host.
 option(OLDBOX_WITH_Z86 "Build the z86 (Verilator RTL) CPU backend" OFF)
 option(OLDBOX_Z86_ASSERTS "Keep the z86 RTL verification asserts in the model" OFF)
+option(OLDBOX_Z86_UC_LOW_MB "Low 1 MiB uncached (context-comparison test variant)" OFF)
 
 # OldBox runs a REAL Award BIOS dump (assets/bios/EP-ZXA.bin) provided
 # via --bios / assets.
@@ -115,6 +116,16 @@ if(OLDBOX_WITH_Z86)
         set(Z86_ASSERT_FLAG)
         message(STATUS "z86 model: RTL verification asserts disabled (OLDBOX_Z86_ASSERTS=OFF)")
     endif()
+    set(Z86_UC_FLAG)
+    if(OLDBOX_Z86_UC_LOW_MB)
+        # Whole low 1 MiB uncached: stores become bus-observable immediately,
+        # which the context-comparison tests need (the default WB L1D holds
+        # them until eviction).  The Award decompressor's fast-string PM copy
+        # wedges on this configuration, so the emulator binary builds with
+        # the default mask - keep the two variants in separate build trees.
+        set(Z86_UC_FLAG "-GLOW_1MB_UC_MASK=16'hffff")
+        message(STATUS "z86 model: low 1 MiB uncached (test variant)")
+    endif()
     add_custom_command(
         OUTPUT ${Z86_LIB}
         COMMAND ${CMAKE_COMMAND} -E make_directory ${Z86_MDIR}
@@ -122,11 +133,7 @@ if(OLDBOX_WITH_Z86)
                 ${VERILATOR_EXE} --cc --build --timing ${Z86_ASSERT_FLAG} -O3 -j 32 --threads 4
                 -CFLAGS -O3 -CFLAGS -march=native
                 --top-module z86 -f rtl/files.f --Mdir ${Z86_MDIR}
-                --lib-create z86model
-                # Whole low 1 MiB uncached: stores become bus-observable, so
-                # the comparison harness sees memory effects immediately (the
-                # default WB L1D would hold them until eviction).
-                "-GLOW_1MB_UC_MASK=16'hffff"
+                --lib-create z86model ${Z86_UC_FLAG}
         DEPENDS ${Z86_MICROCODE_DIR}/.stamp ${Z86_RTL_SOURCES}
         VERBATIM)
     add_library(z86_model STATIC IMPORTED GLOBAL)
