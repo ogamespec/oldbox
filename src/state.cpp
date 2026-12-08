@@ -154,13 +154,11 @@ public:
         m.ata_.remap_bars();
         m.s3_.dirty_ = true;
         m.s3_.frame_.clear();
-        m.pending_reset_ = false;
         m.running_ = true;
     }
 
 private:
     static void save_machine(const Machine& m, StateWriter& w) {
-        w.pod(m.pending_reset_);
         w.pod(m.running_);
         w.pod(m.frames_);
         w.pod(m.irq_count_);
@@ -174,7 +172,6 @@ private:
         w.pod(m.post_log_);
     }
     static void load_machine(Machine& m, StateReader& r) {
-        r.pod(m.pending_reset_);
         r.pod(m.running_);
         r.pod(m.frames_);
         r.pod(m.irq_count_);

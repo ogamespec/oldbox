@@ -6,6 +6,22 @@
 флагов, сегментов, таблиц страниц и MSR. Полное архитектурное соответствие
 пока не достигнуто; см. [повторный аудит](pentium2-spec-audit.md).
 
+## Интерфейс Slot 1 (контракт пинов)
+
+Публичный API `Cpu` — это пины картриджа Slot 1 / S.E.C. (Intel 24333503,
+Appendix A.1), а не произвольные «запросы к процессору»:
+`drive_intr`/`pulse_nmi`/`assert_smi` — LINT0/LINT1/SMI#,
+`assert_init`/`assert_reset` — INIT#/RESET# (фиксируются в `CpuState` и
+выполняются машинным циклом в безопасной точке), `drive_a20m` — A20M#,
+`drive_ignne`/`ferr` — пара IGNNE#/FERR#, `drive_stpclk` — Stop-Grant
+(STPCLK#), `assert_flush` — FLUSH#, `apic_bus_message` — сообщения APIC-шины
+PICD[1:0], `set_inta_cycle` — INTA-циклы хост-шины. Разводка Machine →
+PIIX4E/PIC/APIC соответствует печатным связям платы EP-61BXA-M; полная
+таблица «пин ↔ метод ↔ драйвер» — [specs/pentium2-pinout.md](../specs/pentium2-pinout.md).
+До этого контракта NMI-выход PIIX4 вообще не был подключён к CPU, A20
+управляла шиной напрямую, минуя процессор, а группа FERR#/IGNNE# была мертва
+с обеих сторон.
+
 ## Модели
 
 | Модель | CPUID family/model | Особенности |
@@ -159,10 +175,10 @@ TOP=0 и valid-теги, EMMS очищает теги. На MSVC `long double` �
 
 ## Тесты
 
-CPU-тесты: `tests/test_cpu*.cpp` (инструкции, режимы, система, FPU/MMX),
-`tests/test_cpu_audit.cpp` (регрессии аудита 2026), `tests/test_io.cpp`
+CPU-тесты: `tests/test_cpu*.cpp` (инструкции, режимы, система, пины Slot 1,
+FPU/MMX), `tests/test_cpu_audit.cpp` (регрессии аудита 2026), `tests/test_io.cpp`
 (I/O-привилегии и A20) и `tests/test_machine.cpp` (сквозная
-загрузка FreeDOS интерпретатором). Полный список — `./build/oldbox_tests`.
+загрузка FreeDOS интерпретатором и печатная связь NMI). Полный список — `./build/oldbox_tests`.
 
 Аудит инструкций, найденные ошибки и остаточные пробелы описаны в
 [docs/cpu-audit.md](cpu-audit.md).

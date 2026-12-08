@@ -183,7 +183,7 @@ TEST(audit_sti_delays_maskable_interrupts_by_one_instruction) {
     h.emit(0xb8); h.emit32(0x12345678); // mov eax,...
     h.emit(0xf4);                      // hlt
     int calls = 0;
-    h.cpu.set_interrupt_ack([&] { return calls++ == 0 ? 0x20 : -1; });
+    h.cpu.set_inta_cycle([&] { return calls++ == 0 ? 0x20 : -1; });
     h.cpu.step(); // STI
     CHECK(h.flag(IF));
     h.cpu.step(); // the following MOV must execute before the IRQ

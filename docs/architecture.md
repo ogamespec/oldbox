@@ -17,6 +17,7 @@
    | Cpu         |  | Bus     |  | PciBus     |  | Devices    |
    | IA-32 core  |  | RAM/ROM |  | BAR/config |  | S3, Voodoo |
    | x87 / MMX   |  | I/O map |  | routing    |  | AWE64, ATA |
+   | Slot 1 pins |  |         |  |            |  |            |
    +------+------+  +----+----+  +-----+------+  +---+--------+
           |              |             |             |
           +--------------+-------------+-------------+
@@ -35,6 +36,10 @@
   интерпретатор IA-32:
   - `cpu.cpp` — декодер 1-байтовых опкодов, ModRM/SIB, сегментация,
     прерывания, строковые операции;
+  - публичный контракт `Cpu` — пины картриджа Slot 1 (INTR/NMI/SMI#/INIT#/
+    RESET#/A20M#/STPCLK#/FLUSH#/FERR#/IGNNE#/APIC-шина); разводка Machine к
+    PIIX4E/PIC/APIC повторяет печатные связи платы —
+    [specs/pentium2-pinout.md](../specs/pentium2-pinout.md);
   - `cpu_0f.cpp` — двухбайтовые опкоды, CPUID, MSR-доступы, CMOV, MMX;
   - `cpu_system.cpp` — MSR, LDT/TR, TSS switch;
   - `cpu_x87.cpp` — x87 FPU;

@@ -712,7 +712,7 @@ TEST(mode_v86_vme_hardware_irq_uses_method4_frame) {
     h.state().cr4 |= 0x1;
     enter_v86(h, 0x1000, 0, 0x2000, 0x0800, 0);
     h.state().eflags |= VIF; // virtual interrupts enabled
-    h.emit(0xf4); h.cpu.request_apic(0x40);
+    h.emit(0xf4); h.cpu.apic_bus_message(0x40);
     h.cpu.step();
     CHECK_EQ(h.cpu.last_interrupt(), 0x40u);
     CHECK_EQ(int(h.state().mode), int(CpuMode::protected_mode));

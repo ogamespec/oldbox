@@ -68,7 +68,6 @@ struct CpuState {
     u32 saturating = 0;
 
     CpuMode mode = CpuMode::real;
-    bool a20 = true;
     bool halted = false;
     bool in_interrupt = false;
     bool nmi_pending = false;
@@ -76,6 +75,14 @@ struct CpuState {
     bool smm = false;
     bool smi_pending = false;
     u32 smbase = 0x30000;
+
+    // Slot 1 pin inputs and their latches (see the pin contract on Cpu).
+    // The input levels survive a core reset: they are board driven.
+    bool a20m = false;        // A20M#: mask physical address bit 20
+    bool ignne = false;       // IGNNE#: ignore numeric error
+    bool stpclk = false;      // STPCLK#: Stop-Grant state
+    bool init_pending = false;   // INIT# assertion awaiting the safe point
+    bool reset_pending = false;  // RESET# assertion awaiting the safe point
 
     u64 instructions = 0;
     u64 cycles = 0;
@@ -114,8 +121,6 @@ struct ModRm {
 class Cpu {
     friend class StateCodec;
 public:
-    using InterruptAck = std::function<int()>;
-
     Cpu(Bus& bus, u32 mhz, bool deschutes = false);
     ~Cpu();
 
@@ -123,9 +128,70 @@ public:
     void step();
     void run_cycles(u64 cycles);
 
-    void request_nmi() { state_.nmi_pending = true; }
-    void request_smi() { state_.smi_pending = true; }
-    void request_apic(int vector) { apic_vectors_.push_back(vector); }
+    // ---- Slot 1 / S.E.C. processor interface --------------------------------
+    // The public entry points of the CPU model are the pins of the Slot 1
+    // connector (Intel 24333503, Appendix A.1, and Table 34 "Input Signals").
+    // On the reference board the PIIX4E drives them through the 74F244
+    // buffer, the ICS 9250 clock generator supplies BCLK/PICCLK, and the
+    // Machine performs the board-level actions (init()/hard_reset()) when a
+    // latched pin is serviced at a safe point.
+    //
+    // LINT0/INTR: level input from the PIIX4 PIC (virtual-wire mode).  The
+    // PIC refreshes it whenever a request line, the IMR or an EOI changes;
+    // caching the level lets the interpreter skip the acknowledge cycle on
+    // every instruction.
+    void drive_intr(bool level) {
+        irq_line_ = level;
+        irq_line_known_ = true;
+    }
+    // LINT1/NMI: edge input; each assertion is latched exactly once (the
+    // PIIX4 NMI logic invokes the callback on the rising edge of the level).
+    void pulse_nmi() { state_.nmi_pending = true; }
+    // SMI#: assertion is latched and enters SMM at an instruction boundary.
+    void assert_smi() { state_.smi_pending = true; }
+    // INIT#: soft reset — restart at F000:FFF0 while DRAM, CMOS and the
+    // chipset keep their state.  Latched; Machine::init() services it.
+    void assert_init() { state_.init_pending = true; }
+    // RESET#: full processor reset (the PIIX4 CF9h RCPU path and the reset
+    // button).  Latched; Machine::hard_reset() services it — on the board
+    // RESET# also resets the chipset, which is not CPU state.
+    void assert_reset() { state_.reset_pending = true; }
+    // A20M#: asserted masks physical address bit 20 for processor accesses
+    // (8086 wraparound emulation; only meaningful in real mode).  The mask
+    // is applied below the CPU, so DMA bus masters are unaffected exactly
+    // as on the board.
+    void drive_a20m(bool asserted);
+    // IGNNE#: ignore numeric error.  Paired with the FERR# output through
+    // the PIIX4 coprocessor-error function (XBCS bit 5, port F0h CERR).
+    // Stored as pin state; #MF delivery itself is a documented CPU gap
+    // (docs/cpu.md).
+    void drive_ignne(bool asserted) { state_.ignne = asserted; }
+    // STPCLK#: Stop-Grant — the core clock stops while the bus and APIC
+    // units keep running.  Interrupts are recognised and serviced while the
+    // pin is asserted; execution resumes when it is deasserted.
+    void drive_stpclk(bool asserted) { state_.stpclk = asserted; }
+    // FLUSH#: write back all modified lines and invalidate the internal
+    // caches.  There is no cache model, so the observable effect is a full
+    // TLB invalidation.
+    void assert_flush() { flush_tlb(); }
+    // APIC bus interrupt message (PICD[1:0] serial delivery): a vector
+    // handed to the local APIC's interrupt queue (IPIs from Machine's
+    // LocalApic block).
+    void apic_bus_message(int vector) { apic_vectors_.push_back(vector); }
+    // Interrupt-acknowledge cycle: after accepting INTR the processor issues
+    // the two INTA host-bus transactions; the PIIX4 forwards them to the PIC
+    // and returns the vector (negative when the request vanished).
+    using IntaCycle = std::function<int()>;
+    void set_inta_cycle(IntaCycle ack) { irq_ack_ = std::move(ack); }
+    // FERR# output: asserted while an unmasked x87 exception is pending in
+    // the status word (387 ERROR# compatibility; PIIX4 turns it into IRQ13).
+    [[nodiscard]] bool ferr() const { return (state_.fpu_status & ~state_.fpu_control & 0x3fu) != 0; }
+    // Pin observers (state save/tests).
+    [[nodiscard]] bool a20m() const { return state_.a20m; }
+    [[nodiscard]] bool ignne() const { return state_.ignne; }
+    [[nodiscard]] bool stop_grant() const { return state_.stpclk; }
+
+    // ---- diagnostics and test helpers (not board-visible signals) ----------
     void inject_machine_check(u32 bank, u64 status, u64 address = 0);
     [[nodiscard]] u64 mc_status(u32 bank) const { return bank < mc_status_.size() ? mc_status_[bank] : 0; }
     [[nodiscard]] u64 mcg_status() const { return mcg_status_; }
@@ -133,14 +199,6 @@ public:
     void enter_smm();
     void resume_smm();
     [[nodiscard]] bool in_smm() const { return state_.smm; }
-    void set_interrupt_ack(InterruptAck ack) { irq_ack_ = std::move(ack); }
-    // Cached PIC INT output.  The PIC calls this when a line, the IMR or an
-    // EOI changes the request state; the interpreter then avoids the
-    // acknowledge() call on every instruction.
-    void set_irq_line(bool level) {
-        irq_line_ = level;
-        irq_line_known_ = true;
-    }
     void set_trace(std::function<void(const CpuState&, u16)> cb) { trace_ = std::move(cb); }
     void set_control_trace(std::function<void(std::string)> cb) { control_trace_ = std::move(cb); }
     // The instruction currently being interpreted.  Unlike state().eip (which
@@ -305,7 +363,7 @@ private:
     std::array<u64, 5> mc_status_{};
     std::array<u64, 5> mc_addr_{};
     std::array<u64, 5> mc_misc_{};
-    InterruptAck irq_ack_;
+    IntaCycle irq_ack_;
     bool irq_line_ = false;
     bool irq_line_known_ = false; // false: standalone CPU tests poll irq_ack_ every instruction
     std::function<void(std::string)> control_trace_;

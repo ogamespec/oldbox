@@ -269,7 +269,7 @@ TEST(system_smm_entry_and_rsm_restore) {
     h.emit(0xf4); // hlt after RSM
     h.state().eip = 0x1000;
     h.code = 0x1000;
-    h.cpu.request_smi();
+    h.cpu.assert_smi();
     h.run(6);
     CHECK_EQ(h.bus.read16(0x9000), 0x5678u);
     CHECK_EQ(h.r(0), 0x1234u); // RSM restores the saved EAX
@@ -295,7 +295,7 @@ TEST(system_local_apic_vector_reaches_cpu) {
     h.bus.write8(g + 5, 0x8e); h.bus.write16(g + 6, 0);
     h.bus.write8(0x3000, 0xf4);
     h.state().eflags |= 0x200u;
-    h.emit(0xf4); h.cpu.request_apic(0x40);
+    h.emit(0xf4); h.cpu.apic_bus_message(0x40);
     h.run(3);
     CHECK_EQ(h.cpu.last_interrupt(), 0x40u);
 }
@@ -341,7 +341,7 @@ TEST(system_smm_rsm_can_relocate_smbase) {
     CHECK_EQ(h.cpu.state().smbase, 0x000a0000u);
     CHECK(!h.cpu.in_smm());
     // The next SMI interrupts the HALT and enters the relocated handler.
-    h.cpu.request_smi();
+    h.cpu.assert_smi();
     h.cpu.step();
     CHECK(h.cpu.in_smm());
     CHECK_EQ(h.state().seg[1].selector, 0xa000u);
@@ -1050,7 +1050,7 @@ TEST(system_smm_saves_ldt_base_and_auto_halt) {
     h.state().smbase = 0x30000;
     h.bus.write8(0x38000, 0x0f); h.bus.write8(0x38001, 0xaa); // rsm
     h.state().halted = true;
-    h.cpu.request_smi();
+    h.cpu.assert_smi();
     h.cpu.step(); // SMI entry while halted
     CHECK(h.cpu.in_smm());
     CHECK_EQ(h.bus.read32(0x30000 + 0xffc0), 0x800u); // LDT base (SMBASE+FE00H save area)
@@ -1066,7 +1066,7 @@ TEST(system_smm_blocks_nmi_until_rsm) {
     h.state().smbase = 0x30000;
     h.bus.write8(0x38000, 0xeb); h.bus.write8(0x38001, 0xfe); // jmp $
     h.cpu.enter_smm();
-    h.cpu.request_nmi();
+    h.cpu.pulse_nmi();
     const u32 before = h.cpu.last_interrupt();
     h.cpu.step(); // stays in SMM, NMI latched
     CHECK_EQ(h.cpu.last_interrupt(), before);
