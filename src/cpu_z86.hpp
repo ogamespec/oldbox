@@ -91,7 +91,9 @@ public:
     void drive_stpclk(bool asserted) { stpclk_ = asserted; }  // pin state only
     void assert_flush() {}                            // no cache model
     void apic_bus_message(int vector) { (void)vector; }
-    void set_inta_cycle(std::function<int()> ack) { inta_ack_ = std::move(ack); }
+    // Routes the callback into the platform bridge that answers the two
+    // INTA bus cycles (defined out of line).
+    void set_inta_cycle(std::function<int()> ack);
     [[nodiscard]] bool ferr() const { return false; }  // no x87 error pin
     // Pin observers (parity with Cpu).
     [[nodiscard]] bool a20m() const { return a20m_; }

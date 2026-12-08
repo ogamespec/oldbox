@@ -89,6 +89,7 @@ struct SystemConfig {
     int enter_presses = 1;
     bool press_del = false;
     bool press_f1 = false;
+    bool save_when_idle = false;  // hold the run until halt-idle+IF before --save-state
     std::string type_text;
     double type_delay = 3.0;
     double enter_every = 0.0; // scripted Enter cadence after enter_start

@@ -244,6 +244,12 @@ private:
             scratch.seg_override_ = SegReg(sg);
         }
         scratch.clear_prefixes();
+        // Interpreter snapshots can land while the guest sits in the HLT
+        // idle with IF momentarily clear (such a checkpoint is unwakeable on
+        // exact hardware: HLT with IF=0 only wakes on NMI).  Resuming the
+        // idle loop for scripted input requires a wakeable HLT, so restore
+        // IF for halted checkpoints.
+        if (scratch.state_.halted) scratch.state_.eflags |= 0x200u;
         // Architectural handoff to the RTL core (real-mode view).
         m.cpu_.state() = scratch.state();
         m.cpu_.drive_a20m(m.cpu_.state().a20m);

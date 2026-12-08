@@ -129,6 +129,7 @@ CommandLine parse_command_line(int argc, char** argv) {
             c.type_text += need(a);
         }
         else if (a == "--key-at") c.key_at = std::stod(need(a));
+        else if (a == "--save-when-idle") c.save_when_idle = true;
         else if (a == "--key") {
             // The combo is pressed at the most recent --key-at time; without
             // one it rides along with the --type text.
@@ -295,6 +296,7 @@ void print_usage(const char* argv0) {
         "  --dump-text            print the VGA text buffer on exit\n"
         "  --dump-ram FILE        save the first 1 MiB of guest RAM\n"
         "  --load-state FILE      restore a core save state before running\n"
+        "  --save-when-idle       wait for halt-idle + IF before --save-state\n"
         "  --save-state FILE      write a core save state on exit\n"
         "  --max-instructions N   stop after N CPU instructions\n"
         "  --instr-log FILE       log every executed instruction (full registers)\n"

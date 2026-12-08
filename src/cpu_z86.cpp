@@ -61,7 +61,22 @@ Z86Cpu::Z86Cpu(Bus& bus, u32 mhz, bool deschutes)
 
 Z86Cpu::~Z86Cpu() = default;
 
+void Z86Cpu::set_inta_cycle(std::function<int()> ack) {
+    inta_ack_ = std::move(ack);
+    // The INTA bus cycles are answered by the platform bridge; route the pin
+    // callback through to it (the header's inline setter only stores the
+    // function for this class's own INTA hook, so keep both in sync).
+    static_cast<BusPlatform&>(*platform_).set_inta_ack(inta_ack_);
+}
+
 void Z86Cpu::drive_intr(bool level) {
+    if (getenv("OLDBOX_Z86_TRACE") != nullptr) {
+        static int last = -1;
+        if ((int)level != last) {
+            last = (int)level;
+            std::fprintf(stderr, "z86 INTR level -> %d\n", last);
+        }
+    }
     model_->set_intr(level);
 }
 
@@ -180,12 +195,12 @@ void Z86Cpu::step() {
             const u64 i = model_->instructions(), c = model_->clocks();
             std::fprintf(stderr,
                          "z86: steps=%llu instr=%llu (+%llu) clocks=%llu (+%llu) "
-                         "cs=%04x eip=%08x cr0=%08x halted=%d bus=%llu\n",
+                         "cs=%04x eip=%08x cr0=%08x eflags=%08x halted=%d bus=%llu\n",
                          (unsigned long long)steps,
                          (unsigned long long)i, (unsigned long long)(i - last_instr),
                          (unsigned long long)c, (unsigned long long)(c - last_clocks),
                          shadow_.seg[1].selector, shadow_.eip, shadow_.cr0,
-                         int(shadow_.halted),
+                         shadow_.eflags, int(shadow_.halted),
                          (unsigned long long)(model_->bus_reads() + model_->bus_writes()));
             auto& plat = static_cast<BusPlatform&>(*platform_);
             const unsigned head = plat.last_reads_pos_;

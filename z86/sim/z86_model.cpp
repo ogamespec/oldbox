@@ -81,10 +81,11 @@ Model::~Model() {
 }
 
 void Model::reset_with_context(const InitState& init) {
-    // Hold the core in reset, stage the verification init port, then release
-    // reset with init_valid high for exactly one edge (rtl/z86.sv asserts
-    // init_valid only on the first edge with reset_n high).
-    top_->init_valid = 1;
+    // Hold the core in reset, stage the verification init values, then raise
+    // reset_n with init_valid high for exactly one edge - the pattern the
+    // corpus harness uses (rtl/z86.sv asserts init_valid only on the first
+    // edge with reset_n high; init_valid stays low while reset is low).
+    top_->init_valid = 0;
     top_->init_ip = init.eip;
     top_->init_flags = init.eflags;
     top_->init_cr0 = init.cr0;
@@ -92,6 +93,7 @@ void Model::reset_with_context(const InitState& init) {
     for (int i = 0; i < 6; ++i) top_->init_seg[i] = init.seg[i];
     top_->reset_n = 0;
     for (int i = 0; i < 4; ++i) tick();
+    top_->init_valid = 1;
     top_->reset_n = 1;
     tick();                 // init port applied on this edge
     top_->init_valid = 0;
@@ -154,6 +156,13 @@ void Model::tick() {
     top_->eval();  // rising edge: the core samples ready/din/resp_valid here
 
     if (accepted) {
+        static const bool dbg = getenv("OLDBOX_Z86_TRACE") != nullptr;
+        if (dbg && top_->inta) {
+            static unsigned inta_seen = 0;
+            if (++inta_seen <= 5)
+                std::fprintf(stderr, "z86 INTA cycle #%u accepted (phase second=%d)\n",
+                             inta_seen, int(inta_phase_));
+        }
         if (top_->inta) {
             // Two INTA bus cycles; the vector returns on the second one
             // (rtl/bus/ebl.sv ack_second/ack_gap sequencing).
@@ -216,6 +225,43 @@ bool Model::step_instruction(std::uint64_t max_clocks) {
             retired_any = true;
         }
         if (top_->triple_fault_reset) return retired_any;
+        // Stall diagnostics: the frontend stopped fetching while the core is
+        // neither halted nor faulted - print the bus pins and debug state
+        // once so the stuck transaction/engine can be identified.
+        static const bool dbg_stall = getenv("OLDBOX_Z86_TRACE") != nullptr;
+        if (dbg_stall && lanes == 0) {
+            static unsigned stall = 0;
+            if (++stall == 4096) {
+                top_->dbg_sel = 0x12;
+                top_->eval();
+                const std::uint32_t mode = top_->dbg_data;
+                top_->dbg_sel = 0x14;
+                top_->eval();
+                const std::uint32_t rob = top_->dbg_data;
+                top_->dbg_sel = 0x1b;
+                top_->eval();
+                const std::uint32_t win_pc = top_->dbg_data;
+                top_->dbg_sel = 0;
+                std::fprintf(stderr,
+                             "z86 STALL: valid=%d write=%d io=%d inta=%d addr=%05x be=%x "
+                             "din=%08x resp_valid=%d fetch_valid=%d fetch_pc=%08x bus_debug=%06x "
+                             "intr=%d\n",
+                             top_->valid ? 1 : 0, top_->write ? 1 : 0,
+                             top_->io ? 1 : 0, top_->inta ? 1 : 0, (unsigned)top_->addr << 2,
+                             top_->be, (unsigned)top_->din, top_->resp_valid ? 1 : 0,
+                             top_->dbg_fetch_valid ? 1 : 0, (unsigned)top_->dbg_fetch_pc,
+                             (unsigned)top_->bus_debug, intr_ ? 1 : 0);
+                std::fprintf(stderr,
+                             "z86 STALL mode=%08x [stack32=%d fault=%d vec=%02x halted=%d "
+                             "event_busy=%d event_flush=%d ev_del=%d tf_rst=%d] rob=%08x win_pc=%08x\n",
+                             mode,
+                             (mode >> 5) & 1, (mode >> 7) & 1, (mode >> 16) & 0xff,
+                             (mode >> 6) & 1, (mode >> 9) & 1, (mode >> 8) & 1,
+                             (mode >> 10) & 1, (mode >> 11) & 1, rob, win_pc);
+            } else if (stall > 4096 && lanes != 0) {
+                stall = 0;
+            }
+        }
         if (!single_step_ && lanes != 0) {
             // Continuous mode: hand control back after the first retirement
             // so the caller (machine scheduler, test harness) paces the run.
