@@ -141,6 +141,31 @@ public:
     // Device-bus cycle counters (diagnostics).
     std::uint64_t bus_reads() const { return bus_reads_; }
     std::uint64_t bus_writes() const { return bus_writes_; }
+    // Last accepted device-bus transactions (diagnostics ring).
+    struct Transaction {
+        std::uint32_t addr;
+        std::uint32_t data;
+        std::uint8_t be;
+        bool write;
+        bool io;
+        bool inta;
+    };
+    static constexpr unsigned kTxRing = 32;
+    const std::vector<Transaction>& tx_ring() const { return tx_ring_; }
+    // Per-cycle bus signal ring (diagnostics).
+    struct Signal {
+        std::uint64_t clock;
+        std::uint32_t addr;
+        std::uint32_t din;
+        std::uint8_t be;
+        bool valid, write, io, inta, resp, accepted;
+    };
+    static constexpr unsigned kSigRing = 512;
+    const std::vector<Signal>& sig_ring() const { return sig_ring_; }
+    unsigned sig_pos() const { return sig_pos_; }
+    bool read_pending() const { return read_pending_; }
+    bool inta_pending() const { return inta_pending_; }
+    bool inta_phase() const { return inta_phase_; }
     // Current fetch window (dbg ports, rtl/core.sv dbg_fetch_*).
     bool fetch_valid();
     std::uint32_t fetch_pc();
@@ -175,11 +200,16 @@ private:
     // Device-bus responder state (rtl/bus/ebl.sv protocol): one transaction
     // at a time; reads answer on the cycle after acceptance.
     bool read_pending_ = false;
+    std::vector<Transaction> tx_ring_;
+    unsigned tx_pos_ = 0;
+    std::vector<Signal> sig_ring_;
+    unsigned sig_pos_ = 0;
     std::uint32_t read_addr_ = 0;
     std::uint32_t read_be_ = 0;
     bool read_io_ = false;
     bool inta_pending_ = false;
     bool inta_phase_ = false;  // false: first INTA, true: second
+    bool trace_on_ = false;
 };
 
 // Fixed-layout context record for offline comparison streams (both sides of

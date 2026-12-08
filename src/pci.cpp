@@ -175,8 +175,14 @@ u8 PciBus::io_read8(u16 port) {
     if (port == 0xcf9 && reset_port_) return reset_port_->io_read8(port);
     if (port == 0xcf8 || port == 0xcf9) return u8(address_ >> ((port & 3) * 8));
     if (port >= 0xcfc && port <= 0xcff) {
-        if (!enabled()) return 0xff;
+        if (!enabled()) {
+            if (getenv("OLDBOX_Z86_TRACE"))
+                std::fprintf(stderr, "pci: CFC read while disabled, address_=%08x\n", address_);
+            return 0xff;
+        }
         const u32 v = config_read(address_ & 0xfc);
+        if (getenv("OLDBOX_Z86_TRACE") && v == 0xffffffffu)
+            std::fprintf(stderr, "pci: CFC read all-ones, address_=%08x\n", address_);
         return u8(v >> ((port & 3) * 8));
     }
     if (port == 0xcfb) return cse_;
