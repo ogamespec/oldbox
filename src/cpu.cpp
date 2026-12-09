@@ -67,7 +67,11 @@ void Cpu::reset() {
     ldt_base_ = ldt_limit_ = 0;
     tr_base_ = tr_limit_ = 0;
     tr_selector_ = 0;
-    apic_base_ = 0xfee00000;
+    // MSR_APIC_BASE reset default (Intel 242691): base FEE00000h with the
+    // status bits set - bit 11 APIC global enable, bit 8 BSP.  The Award
+    // boot block reads the register, clears the enable bit and writes it
+    // back, so the reset value must model the enabled state.
+    apic_base_ = 0xfee00900u;
     msr_.fill(0);
     perf_.fill(0);
     mcg_status_ = 0;

@@ -476,5 +476,19 @@ module ebl
                  ((valid && ready && wr && !uc_active && (!line || beat == 2'd3)) ||
                   (resp_valid && !acknowledge && (!line || beat == 2'd3)))))
             else $fatal(1, "EBL: device completion arrived while holding register was occupied");
+
+`ifdef Z86_L1D_DEBUG
+    // Temporary bring-up trace: every 16B subline write request to the BBL/L2.
+    always_ff @(posedge clk)
+        if (reset_n && cpu_reset_n && bbl_valid && bbl_write)
+            $display("EBL %0t a=%08x d0=%08x d4=%08x d8=%08x dc=%08x mask=%04h",
+                     $time, bbl_address, bbl_data[31:0], bbl_data[63:32],
+                     bbl_data[95:64], bbl_data[127:96], bbl_mask);
+    // Temporary bring-up trace: every accepted device-bus write beat.
+    always_ff @(posedge clk)
+        if (reset_n && cpu_reset_n && valid && ready && wr)
+            $display("EBB %0t a=%08x d=%08x beat=%0d line=%b",
+                     $time, addr, dout, beat, line);
+`endif
 `endif
 endmodule

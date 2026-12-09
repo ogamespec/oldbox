@@ -527,6 +527,20 @@ module l2_cache
         end
     end
 
+`ifdef Z86_L1D_DEBUG
+    // Temporary bring-up trace: L2 write merges and evict_buffer word writes.
+    always_ff @(posedge clk) begin
+        if (reset_n && b_write_hit)
+            $display("L2W %0t a=%08x word=%0d d0=%08x d4=%08x d8=%08x dc=%08x mask=%04h",
+                     $time, b_req.address, b_req.address[5:4], b_req.data[31:0],
+                     b_req.data[63:32], b_req.data[95:64], b_req.data[127:96], b_req.mask);
+        if (reset_n && evict_buf_we)
+            $display("L2E %0t word=%0d d0=%08x d4=%08x d8=%08x dc=%08x",
+                     $time, evict_buf_word, evict_buf_wdata[31:0], evict_buf_wdata[63:32],
+                     evict_buf_wdata[95:64], evict_buf_wdata[127:96]);
+    end
+`endif
+
     // L2 Control (Stage A/B, retry, miss buffers, eviction, install, flush, scrub).
     always_ff @(posedge clk) begin
         if (!reset_n) begin

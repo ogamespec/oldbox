@@ -366,4 +366,70 @@ TEST(z86_compare_shld_shrd_xadd) {
     CHECK_EQ(c.h.bus.read16(0x6000), 0x999bu);
 }
 
+// The z86 core's 16-byte writeback bursts must land on the stored byte
+// lanes.  The software model originally sampled the bus write data after
+// the clock edge that increments the EBL beat counter, pairing beat N's
+// address with beat N+1's data: every 16-byte writeback shifted one dword
+// low, which corrupted the Award boot's shadow copies.  A store above the
+// 1 MiB uncached mask takes the fill-buffer write-back path even in this
+// (uncached-low) test build, so the regression is exercised here: both
+// cores run the same store + WBINVD and the two bus images must agree.
+TEST(z86_writeback_beat_lanes) {
+    CpuHarness h;
+    h.reset_real();
+    Bus bus_z{4 * megabyte};
+    Z86Cpu z86{bus_z, 32};
+    std::memcpy(bus_z.ram_data(), h.bus.ram_data(), h.bus.ram_size());
+
+    // Guest at cs=0x07c0 (linear 0x7c00), data segment 0x2000:
+    //   mov ax,0x2000 / mov ds,ax / mov ax,0x1234 / mov [6],ax / wbinvd / hlt
+    // The store targets linear 0x20006 - the high dword of its qword, the
+    // exact lane layout that used to come out one dword low.
+    const u32 code_lin = 0x7c00;
+    const std::initializer_list<u8> prog = {
+        0xb8, 0x00, 0x20,       // mov ax, 0x2000
+        0x8e, 0xd8,             // mov ds, ax
+        0xb8, 0x34, 0x12,       // mov ax, 0x1234
+        0xa3, 0x06, 0x00,       // mov [0x0006], ax  -> linear 0x20006
+        0x0f, 0x09,             // wbinvd (flush the dirty line to the bus)
+        0xf4,                   // hlt
+    };
+    for (std::size_t i = 0; i < prog.size(); ++i) {
+        h.bus.write8(code_lin + u32(i), *(prog.begin() + i));
+        bus_z.write8(code_lin + u32(i), *(prog.begin() + i));
+    }
+
+    auto& s = h.state();
+    s.seg[unsigned(SegReg::cs)] = Segment{0x07c0, 0x07c00u, 0xffff, 0x9b, 0, true};
+    s.seg[unsigned(SegReg::ds)] = Segment{0x2000, 0x20000u, 0xffff, 0x93, 0, true};
+    s.eip = 0;
+    h.cpu.flush_tlb();
+
+    z86sim::InitState init;
+    init.eip = 0;
+    init.eflags = 2;
+    init.cr0 = 0x60000010;
+    init.gpr[4] = 0x0100;                    // sp
+    init.seg[1] = 0x07c0;                    // cs
+    init.seg[2] = 0x0000;                    // ss
+    init.seg[3] = 0x2000;                    // ds
+    z86.reset();
+    z86.load_context(init);
+
+    // Interpreter: step to the halt.  RTL: continuous until it stops retiring.
+    while (!h.cpu.halted() && !h.state().shutdown) h.cpu.step();
+    CHECK(h.cpu.halted());
+    u32 pc = 0;
+    for (int i = 0; i < 64; ++i) {
+        z86.step_continuous(pc, 200000);
+        const auto c = z86.context();
+        if (c.halted) break;
+    }
+
+    CHECK_EQ(bus_z.read16(0x20006), u16(0x1234));   // the exact byte lanes
+    CHECK_EQ(h.bus.read16(0x20006), u16(0x1234));
+    // The full images must agree: the wbinvd pushed the whole dirty line out.
+    CHECK_EQ(std::memcmp(h.bus.ram_data(), bus_z.ram_data(), h.bus.ram_size()), 0);
+}
+
 #endif  // OLDBOX_WITH_Z86

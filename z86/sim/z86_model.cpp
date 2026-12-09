@@ -176,6 +176,12 @@ void Model::tick() {
     const bool accepted_read = accepted && !top_->write;
     const std::uint32_t addr = std::uint32_t(top_->addr);
     const std::uint32_t be = top_->be;
+    // Sample the write data in the same (low) phase as addr/be: `dout` is
+    // combinational on the EBL beat counter, and that counter increments at
+    // this edge for multi-beat line writebacks - reading it after the edge
+    // paired beat N's address with beat N+1's data, shifting every 16-byte
+    // writeback by one dword (the Award boot's shadow copies landed -4).
+    const std::uint32_t dout = std::uint32_t(top_->dout);
 
     top_->clk = 1;
     top_->eval();  // rising edge: the core samples ready/din/resp_valid here
@@ -185,7 +191,7 @@ void Model::tick() {
         {
             auto& t = tx_ring_[tx_pos_];
             t.addr = addr << 2;
-            t.data = top_->dout;
+            t.data = dout;
             t.be = std::uint8_t(be);
             t.write = top_->write != 0;
             t.io = top_->io != 0;
@@ -211,7 +217,7 @@ void Model::tick() {
             read_be_ = 0xf;
         } else if (top_->write) {
             ++bus_writes_;
-            const std::uint32_t data = std::uint32_t(top_->dout);
+            const std::uint32_t data = dout;
             const std::uint32_t base = addr << 2;
             if (top_->io) {
                 if (be == 0xf) {

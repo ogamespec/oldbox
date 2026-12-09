@@ -849,6 +849,36 @@ module l1_dcache
         assign fb_rd_done   [b*8 +: 8] = fb_byte_rd[2];
     end
 
+`ifdef Z86_L1D_DEBUG
+    // Temporary bring-up trace: every FB write, fill-merge and install.
+    always_ff @(posedge clk) if (reset_n && cpu_reset_n && (fb_wr_en || fill_return || do_install))
+        $display("L1D %0t wr_en=%b fill_ret=%b fill_fb=%0d fill_sub=%b idx=%0d be=%08h d31_0=%08h d63_32=%08h st_be=%08h st_a=%08h lanes=%08h inst_fb=%0d inst_d0=%08h inst_d4=%08h inst_d1c=%08h",
+                 $time, fb_wr_en, fill_return, fill_fb, fill_sub, fb_wr_idx_raw,
+                 fb_wr_be, fb_wr_data[31:0], fb_wr_data[63:32], b_be, b_addr,
+                 store_lanes_vec, do_install_fb,
+                 fb_rd_install[31:0], fb_rd_install[63:32], fb_rd_install[223:192]);
+    // Temporary bring-up trace: every outbound subline enqueue (Q_FILL/Q_WB).
+    always_ff @(posedge clk) if (reset_n && cpu_reset_n && (stage43_enqueues || evict_reading))
+        for (int q = 0; q < 2; q++)
+            if (q < enq_count)
+                $display("L1O %0t kind=%0d a=%08x d0=%08x d4=%08x d8=%08x dc=%08x fb=%0d sub=%b",
+                         $time, enq_kind[q], enq_addr[q], enq_wline[q][31:0],
+                         enq_wline[q][63:32], enq_wline[q][95:64], enq_wline[q][127:96],
+                         enq_fb[q], enq_sub[q]);
+    // Temporary bring-up trace: the mem port issue (addr vs wline pairing).
+    always_ff @(posedge clk)
+        if (reset_n && cpu_reset_n && mem_valid && mem_write && mem_line)
+            $display("L1M %0t addr=%08x d0=%08x d1=%08x d2=%08x d3=%08x qissue=%0d nqi=%0d",
+                     $time, mem_addr, mem_wline[31:0], mem_wline[63:32],
+                     mem_wline[95:64], mem_wline[127:96], q_issue, next_q_issue);
+    // Temporary bring-up trace: q_wline RAM writes (enqueue side).
+    always_ff @(posedge clk)
+        if (reset_n && cpu_reset_n && evict_reading)
+            $display("L1Q %0t even_idx=%0d even_d0=%08x even_d1=%08x odd_idx=%0d odd_d0=%08x odd_d1=%08x",
+                     $time, even_idx, even_wline[31:0], even_wline[63:32],
+                     odd_idx, odd_wline[31:0], odd_wline[63:32]);
+`endif
+
     // Single outbound-queue enqueue mux: strictly at most one of
     // {evict_reading, stage43_enqueues, coal_fallback_go} fires per clock.
     logic [1:0]   enq_count;
