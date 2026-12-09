@@ -2057,8 +2057,8 @@ void Cpu::execute_one() {
         update_mode_from_cr0();
         break;
     }
-    case 0x9e: state_.eflags = (state_.eflags & ~0xd5u) | (u32(reg8(4)) & 0xd5u); break; // SAHF
-    case 0x9f: set_reg8(4, u8(state_.eflags & 0xd5u)); break; // LAHF
+    case 0x9e: state_.eflags = (state_.eflags & ~0xd5u) | (u32(reg8(4)) & 0xd5u) | 0x02u; break; // SAHF: EFLAGS bit 1 reads as 1
+    case 0x9f: set_reg8(4, u8((state_.eflags & 0xd5u) | 0x02u)); break; // LAHF: AH = SF:ZF:0:AF:0:PF:1:CF
     case 0xa0: case 0xa1: case 0xa2: case 0xa3: {
         const int size = (op & 1) ? opsize() : 1;
         const u32 off = addrsize32_ ? fetch32() : fetch16();

@@ -585,7 +585,8 @@ TEST(system_pushf_popf_lahf_sahf_cmc) {
     h.emit(0x9f); // lahf
     h.halt();
     h.cpu.step();
-    CHECK_EQ(h.r8(4), u8(h.eflags() & 0xd5u));
+    // AH = SF:ZF:0:AF:0:PF:1:CF (manual 242691, LAHF): bit 1 reads as 1.
+    CHECK_EQ(h.r8(4), u8((h.eflags() & 0xd5u) | 0x02u));
 
     h.set_eip(0x1000); h.code = 0x1000; h.state().halted = false;
     h.state().eflags = 2u;
