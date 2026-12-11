@@ -1895,8 +1895,14 @@ void S3Trio64::render_hw_cursor() {
             const int sx = cx + px - ox;
             if (sx < 0 || sx >= width_) continue;
             const u32 word = base + (u32(py) * 4u + u32(px / 16)) * 4u;
-            const u16 and_w = u16(byte(word) | (byte(word + 1) << 8));
-            const u16 xor_w = u16(byte(word + 2) | (byte(word + 3) << 8));
+            // Each 16-pixel mask word is stored MSB-of-first-byte first:
+            // byte(word) holds pixels 0-7, byte(word+1) pixels 8-15 (the
+            // natural bitmap byte order the Windows 95 miniport uploads - its
+            // standard-arrow row 0 is 7f ff 00 00 = pixel 0 drawn).  Reading
+            // the words little-endian byte-swaps every group and splits the
+            // pointer into two fragments eight pixels apart.
+            const u16 and_w = u16((byte(word) << 8) | byte(word + 1));
+            const u16 xor_w = u16((byte(word + 2) << 8) | byte(word + 3));
             const unsigned bit = 15u - unsigned(px & 15);
             const bool a = ((and_w >> bit) & 1u) != 0;
             const bool xo = ((xor_w >> bit) & 1u) != 0;

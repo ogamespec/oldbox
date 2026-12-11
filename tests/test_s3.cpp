@@ -1915,3 +1915,62 @@ TEST(s3_dac_status_read_does_not_disturb_cycle) {
     CHECK_EQ(f.r(0x3C9), 0x20u);         // green follows red, no restart
     CHECK_EQ(f.r(0x3C9), 0x30u);         // blue
 }
+
+// ---------------------------------------------------------------------------
+// Hardware graphics cursor
+// ---------------------------------------------------------------------------
+
+// The 64x64 hardware-cursor area stores each 16-pixel AND/XOR word with the
+// leftmost pixel in the MSB of the FIRST byte (natural bitmap byte order):
+// byte(word) holds pixels 0-7, byte(word+1) pixels 8-15.  Windows 95's S3
+// miniport uploads the standard arrow exactly that way (trace of the
+// 0x78000-segment upload: row 0 = 7f ff 00 00 - pixel 0 drawn, pixels 1-15
+// transparent).  Reading the words little-endian byte-swaps every word and
+// splits the pointer into two fragments eight pixels apart: the arrow tip
+// landed eight pixels right of the hotspot while the right half of each
+// group wrapped to its left.
+TEST(s3_hw_cursor_words_are_msb_first) {
+    Fix f;
+    f.linear_mode(8);
+    f.seq(0x04, 0x0E);                   // chain-4: A0000 writes reach VRAM bytes
+    f.w(0x4AE8, 0x31);                   // enhanced mode (HW cursor requirement)
+    f.dac(1, 63, 0, 0);                  // palette index 1 = red
+    f.bus.write8(0xA0000 + 50 * 640 + 100, 1);   // screen pixels under the
+    f.bus.write8(0xA0000 + 50 * 640 + 107, 1);   // cursor: palette index 1
+    f.bus.write8(0xA0000 + 51 * 640 + 100, 1);   // (red)
+
+    // Cursor storage = 1 KiB segment 0.  Row 0 draws pixel 0 with the
+    // background colour; row 1 inverts pixel 0.  Everything else stays
+    // transparent (AND=1, XOR=0).
+    f.bus.write8(0xA0000 + 0, 0x7F);     // row 0 AND word 0: pixel 0 visible
+    f.bus.write8(0xA0000 + 1, 0xFF);     //            pixels 1-15 transparent
+    f.bus.write8(0xA0000 + 2, 0x00);     // row 0 XOR word 0: background colour
+    f.bus.write8(0xA0000 + 3, 0x00);
+    f.bus.write8(0xA0000 + 16, 0xFF);    // row 1 AND word 0: pixel 0 visible
+    f.bus.write8(0xA0000 + 17, 0xFF);
+    f.bus.write8(0xA0000 + 18, 0xFF);    // row 1 XOR word 0: invert
+    f.bus.write8(0xA0000 + 19, 0xFF);
+
+    f.unlock();
+    (void)f.crtcr(0x45);                 // reading CR45 resets the colour stacks
+    f.crtc(0x45, 0x01);                  // enable the hardware cursor
+    f.crtc(0x4C, 0x00);                  // storage = segment 0
+    f.crtc(0x4D, 0x00);
+    f.crtc(0x46, 0x00);                  // X = 100
+    f.crtc(0x47, 100);
+    f.crtc(0x48, 0x00);                  // Y = 50
+    f.crtc(0x49, 50);
+    f.crtc(0x4E, 0x00);                  // hotspot offset 0,0
+    f.crtc(0x4F, 0x00);
+    f.crtc(0x4A, 0x11);                  // foreground stack -> 0x332211
+    f.crtc(0x4A, 0x22);
+    f.crtc(0x4A, 0x33);
+    f.crtc(0x4B, 0x44);                  // background stack -> 0x665544
+    f.crtc(0x4B, 0x55);
+    f.crtc(0x4B, 0x66);
+
+    const VideoFrame fr = f.s3.frame();
+    CHECK_EQ(fr.pixels[50 * fr.stride + 100], 0x00665544u); // pixel 0: bg colour
+    CHECK_EQ(fr.pixels[50 * fr.stride + 107], 0x00FF0000u); // pixel 7: transparent
+    CHECK_EQ(fr.pixels[51 * fr.stride + 100], 0x0000FFFFu); // row 1 pixel 0: inverted
+}
