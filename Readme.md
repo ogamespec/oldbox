@@ -55,8 +55,11 @@ WINSETUP на 0147:00CA).  После них Setup проходит лиценз
 конфигурации, полное копирование файлов и финальные страницы мастера;
 установка с диска `C:\Isos\Windows95OSR2.iso` на чистый
 `assets\hdd\win95-hdd.img` доходит до перезагрузки.  Установленная Windows 95
-грузится до рабочего стола в Normal режиме — и с HDD (пункт 13 в run.bat, без
-дискеты, F1 мимо «Floppy disk(s) fail»), и с дискеты MS-DOS 7 (`c:` → `win`).
+грузится до рабочего стола в Normal режиме — и с HDD (пункт 13 в run.bat: без
+дискеты, F1 мимо «Floppy disk(s) fail», к вторичному мастеру подключён диск
+WORLD9 — образ ищется как в `run-world9.bat`: переменная `WORLD9` либо
+`C:\Isos\WORLD9.iso`/`.bin`/`.cue`; не найден — запуск без CD-ROM), и с
+дискеты MS-DOS 7 (`c:` → `win`).
 Этому мешали три дефекта эмулятора, найденные по трассам POST и GUI-фазы:
 область сохранения состояния SMM лежала не в верхних 512 байтах SMRAM, и
 Award POST не мог перенести SMBASE из `30000h` в `0A0000h`; логика SMI
@@ -147,6 +150,9 @@ Setup проходит лицензию и анализ конфигурации
 Отдельный `run-world9.bat` запускает игровую FreeDOS-дискету
 `assets\floppy\freedos-games-cd.img` (HIMEMX + JEMM386 EMS + `MOUSE.COM`/`MOUSE.INI` + QCDROM + MSCDEX)
 и диск `C:\Isos\WORLD9`: CD виден как D:, жёсткий диск — как C:.
+Тот же диск WORLD9 подключает и пункт 13 `run.bat` — установленной Windows 95
+(`--cdrom`, вторичный мастер): система читает его собственным защищённым
+CDFS-драйвером, дискета с QCDROM/MSCDEX не нужна.
 В `A:\>` нужно набрать `D:` и `INSTALL.EXE`. Дискету собирает
 `python3 tools/make_games_floppy.py --cd --out assets/floppy/freedos-games-cd.img`
 (архив драйверов лежит в `download\DOS Drivers.zip`).
