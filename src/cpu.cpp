@@ -67,7 +67,11 @@ void Cpu::reset() {
     ldt_base_ = ldt_limit_ = 0;
     tr_base_ = tr_limit_ = 0;
     tr_selector_ = 0;
-    apic_base_ = 0xfee00000;
+    // MSR_APIC_BASE reset default (Intel 242691): base FEE00000h with the
+    // status bits set - bit 11 APIC global enable, bit 8 BSP.  The Award
+    // boot block reads the register, clears the enable bit and writes it
+    // back, so the reset value must model the enabled state.
+    apic_base_ = 0xfee00900u;
     msr_.fill(0);
     perf_.fill(0);
     mcg_status_ = 0;
@@ -2057,8 +2061,8 @@ void Cpu::execute_one() {
         update_mode_from_cr0();
         break;
     }
-    case 0x9e: state_.eflags = (state_.eflags & ~0xd5u) | (u32(reg8(4)) & 0xd5u); break; // SAHF
-    case 0x9f: set_reg8(4, u8(state_.eflags & 0xd5u)); break; // LAHF
+    case 0x9e: state_.eflags = (state_.eflags & ~0xd5u) | (u32(reg8(4)) & 0xd5u) | 0x02u; break; // SAHF: EFLAGS bit 1 reads as 1
+    case 0x9f: set_reg8(4, u8((state_.eflags & 0xd5u) | 0x02u)); break; // LAHF: AH = SF:ZF:0:AF:0:PF:1:CF
     case 0xa0: case 0xa1: case 0xa2: case 0xa3: {
         const int size = (op & 1) ? opsize() : 1;
         const u32 off = addrsize32_ ? fetch32() : fetch16();

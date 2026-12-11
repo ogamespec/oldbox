@@ -12,7 +12,11 @@ class Machine;
 // little-endian host order.  Payloads only contain trivially copyable values
 // and explicit container element streams, so a state is independent of host
 // pointer values and std::function callbacks.
+#ifdef OLDBOX_WITH_Z86
+constexpr u32 state_version = 107; // z86 backend: the CPU section carries the RTL architectural shadow only (v7 base + 100)
+#else
 constexpr u32 state_version = 7; // v7: INIT#/RESET# latches moved from Machine to CpuState pin inputs
+#endif
 constexpr char state_magic[8] = {'O', 'L', 'D', 'B', 'O', 'X', 'S', 'T'};
 
 struct StateHeader {

@@ -253,6 +253,17 @@ ATAPI-устройством и отвечает `NOT READY / 3Ah`, пока л�
 
 ## Что уже работает
 
+- **Сверка CPU Pentium II с открытым P6-ядром z86** (issue #3): RTL
+  ([nand2mario/z86](https://github.com/nand2mario/z86), Apache 2.0) хранится
+  форком в `z86/`, адаптирован под Verilator (≥ 5.04) и через программную модель
+  `z86sim::Model` + обёртку `Z86Cpu` исполняет тот же гостевой код, что и
+  интерпретатор; контексты сверяются инструкция-за-инструкцией (GPR/EIP/
+  EFLAGS/сегменты/CR0/retire_pc + побайтово память), часы не сравниваются.
+  Десять тестов `z86_compare_*` в `tests/test_cpu_z86.cpp` (алгебра/флаги,
+  сдвиги, MUL/DIV, память/стек, строки, переходы, INT/IRET, сегменты/xlat,
+  BT/SETcc/CMOVcc, SHLD/SHRD/XADD) пока не нашли ни одного расхождения;
+  карта пин-мэппинга и пробелы — [docs/cpu-z86.md](docs/cpu-z86.md).
+  Включается опцией `OLDBOX_WITH_Z86=ON` (Linux/WSL).
 - **Публичный API CPU — пины картриджа Slot 1** (INTR/LINT0, NMI/LINT1, SMI#,
   INIT#, RESET#, A20M#, IGNNE#/FERR#, STPCLK#, FLUSH#, APIC-шина PICD[1:0],
   INTA-циклы): разводка Machine → PIIX4E/PIC/APIC повторяет печатные связи
@@ -365,7 +376,7 @@ ATAPI-устройством и отвечает `NOT READY / 3Ah`, пока л�
 ./build/oldbox_tests
 ```
 
-Покрытие: 608 тестов — ALU/флаги всех размеров с эталонной моделью,
+Покрытие: 618 тестов — ALU/флаги всех размеров с эталонной моделью,
 ADC/SBB с граничным переносом, MUL/IMUL/DIV/IDIV, BCD (DAA/DAS полным
 перебором, AAA/AAS/AAM/AAD), сдвиги/вращения и их флаги, bit scan и
 BT/BTS/BTR/BTC со знаковыми смещениями, SETcc/CMOVcc, строковые операции
@@ -386,9 +397,11 @@ table, ATA/ATAPI/FDC, консоль команд (смена дискет и CD
 `TEST UNIT READY` → `NOT READY/3Ah`, дополнение путей, `key`/`pause`/`step`),
 SB16/EMU8000/OPL3, CMOS/NVRAM (оба банка PIIX4, RTCCFG/lock, сохранение
 образа), счётчики производительности (арифметика узлов,
-вычитание вложенной работы, кольцо истории и отчёт) и сквозная
+вычитание вложенной работы, кольцо истории и отчёт), сквозная
 загрузка FreeDOS до `A:\>`
-(`freedos_boots_to_command_prompt_with_reference_bios`).
+(`freedos_boots_to_command_prompt_with_reference_bios`) и сверка интерпретатора
+с RTL-ядром z86 контекст-за-контекстом (десять тестов `z86_compare_*`,
+собираются опцией `OLDBOX_WITH_Z86`).
 
 Аудит инструкций и найденные ошибки: [docs/cpu-audit.md](docs/cpu-audit.md).
 Повторная сверка Pentium II со спецификациями, исправления TSS/paging/MMX/x87
@@ -406,6 +419,8 @@ SB16/EMU8000/OPL3, CMOS/NVRAM (оба банка PIIX4, RTCCFG/lock, сохра�
 - [docs/state.md](docs/state.md) — save states: формат, `save`/`load`,
   `--load-state`/`--save-state`, что входит в снимок и ограничения.
 - [docs/cpu.md](docs/cpu.md) — модель Pentium II, режимы, MSR, покрытие и ограничения.
+- [docs/cpu-z86.md](docs/cpu-z86.md) — сверка Pentium II с RTL-ядром z86
+  (Verilator, программная модель, методика контекст-за-контекстом, пробелы).
 - [docs/cpu-audit.md](docs/cpu-audit.md) — методика аудита инструкций, найденные
   ошибки, покрытие по группам и остаточные пробелы.
 - [docs/firmware.md](docs/firmware.md) — BIOS 256 KiB, shadow RAM, banking, POST.

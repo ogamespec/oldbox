@@ -189,6 +189,19 @@ int main(int argc, char** argv) {
         if (!cli.config.save_state_path.empty()) {
             machine.floppy().flush();
             machine.ata().flush_all();
+            // --save-when-idle: wait for the guest to reach a halt-idle with
+            // IF set before snapshotting.  A checkpoint taken at an arbitrary
+            // instruction boundary can land inside a BIOS call or a CLI
+            // critical section - a state an out-of-order core cannot resume
+            // from (see docs/cpu-z86.md, checkpoint handoff).
+            if (cli.config.save_when_idle) {
+                const double idle_budget = 10.0;
+                for (double waited = 0.0; waited < idle_budget && machine.running(); waited += 0.05) {
+                    machine.run_slice(0.05);
+                    const auto& st = machine.cpu().state();
+                    if (st.halted && !st.shutdown && (st.eflags & 0x200u)) break;
+                }
+            }
             machine.save_state(cli.config.save_state_path);
             std::fprintf(stderr, "oldbox: saved state %s at %.3f s\n",
                          cli.config.save_state_path.c_str(), machine.emulated_seconds());

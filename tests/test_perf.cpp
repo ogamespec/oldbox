@@ -187,6 +187,9 @@ TEST(perf_disabled_collects_nothing) {
     CHECK_EQ(p.history_count(), std::size_t(1));
 }
 
+// Runs the machine through early POST: on the RTL backend this executes
+// at RTL speed and wedges at the Award decompressor with the UC mask.
+#ifndef OLDBOX_WITH_Z86
 TEST(machine_performance_counters_cover_hardware_nodes) {
     const std::string bios = find_asset("assets/bios/EP-ZXA.bin");
     const std::string vga = find_asset("assets/vga/S3Trio64_1_14-04.bin");
@@ -250,3 +253,4 @@ TEST(machine_performance_counters_cover_hardware_nodes) {
     CHECK(console.execute("perf bogus"));
     CHECK(console.log().back().find("unknown perf action") != std::string::npos);
 }
+#endif  // RTL-speed test

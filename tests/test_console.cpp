@@ -175,6 +175,9 @@ TEST(cdrom_eject_reports_medium_not_present) {
     drop(iso);
 }
 
+// Boots the machine and swaps media: in z86 builds the RTL backend executes
+// POST at RTL speed, so this full-flow test runs only in interpreter builds.
+#ifndef OLDBOX_WITH_Z86
 TEST(console_swaps_floppy_and_cdrom) {
     const std::string bios = find_asset("assets/bios/EP-ZXA.bin");
     const std::string floppy = find_asset("assets/floppy/blank1440.img");
@@ -286,6 +289,8 @@ TEST(console_swaps_floppy_and_cdrom) {
     CHECK(console.quit_requested());
     drop(iso);
 }
+
+#endif  // full-flow boot test
 
 TEST(console_configures_access_trace_at_runtime) {
     const std::string bios = find_asset("assets/bios/EP-ZXA.bin");

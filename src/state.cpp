@@ -60,7 +60,14 @@ public:
     static u32 config_hash(const Machine& m) {
         u32 h = 2166136261u;
         const SystemConfig& c = m.cfg_;
+#ifdef OLDBOX_WITH_Z86
+        // The z86 backend models the same board; normalize the CPU enum so a
+        // checkpoint taken with the interpreter (or either Pentium II model)
+        // loads into the z86 build and vice versa.
+        hash_u32(h, u32(c.cpu == CpuModel::z86 ? CpuModel::pentium2_233 : c.cpu));
+#else
         hash_u32(h, u32(c.cpu));
+#endif
         hash_u32(h, c.memory.size_mb);
         hash_u32(h, c.sched_mhz);
         hash_u32(h, c.video.s3_memory_mb);
@@ -114,7 +121,11 @@ public:
         const u32 ver = [&] { u32 v = 0; r.pod(v); return v; }();
         if (ver != 2) throw Error("unsupported save-state section version");
         load_machine(m, r);
+#ifdef OLDBOX_WITH_Z86
+        load_cpu(m, r);
+#else
         load_cpu(m.cpu_, r);
+#endif
         load_bus(m.bus_, r);
         if (m.flash_) load_flash(*m.flash_, r);
         load_pci_bus(m.pci_, r);
@@ -141,7 +152,12 @@ public:
         const u8 has_audio = [&] { u8 v = 0; r.pod(v); return v; }();
         if (has_audio) throw Error("save state contains unsupported audio data");
         if (m.audio_) m.audio_->reset();
+#ifdef OLDBOX_WITH_Z86
+        m.cpu_.flush_tlb();  // no-op on the RTL backend
+        m.cpu_.reset_pin_latches();
+#else
         m.cpu_.flush_tlb();
+#endif
         if (m.smbus_pci_) {
             m.smbus_pci_->iose_ = (m.smbus_pci_->cfg_[0x04] & 0x01u) != 0;
             m.smbus_pci_->enabled_ = m.smbus_pci_->iose_ &&
@@ -185,6 +201,63 @@ private:
         r.pod(m.post_log_);
     }
 
+#ifdef OLDBOX_WITH_Z86
+    static void save_cpu(const Z86Cpu& c, StateWriter& w) {
+        // Own compact format (state_version 107): the architectural shadow
+        // synced from the RTL plus the three board-driven pin levels.
+        w.pod(c.state());
+        w.pod(c.a20m()); w.pod(c.ignne()); w.pod(c.stop_grant());
+    }
+    static void load_cpu(Machine& m, StateReader& r) {
+        // Interpreter checkpoints (v7) carry the full interpreter CPU
+        // section: consume it with a scratch interpreter CPU so the reader
+        // stays in sync, then keep only the architectural view, which the
+        // RTL init port restores (real-mode subset).
+        Cpu scratch(m.bus_, 0);
+        r.pod(scratch.state_);
+        r.pod(scratch.smm_saved_);
+        r.pod(scratch.smm_saved_ldt_base_); r.pod(scratch.smm_saved_ldt_limit_);
+        r.pod(scratch.smm_saved_tr_base_); r.pod(scratch.smm_saved_tr_limit_);
+        r.pod(scratch.smm_saved_tr_selector_); r.pod(scratch.smm_saved_tr_32bit_);
+        r.deque(scratch.apic_vectors_);
+        r.pod(scratch.vme_policy_fault_);
+        r.pod(scratch.ldt_base_); r.pod(scratch.ldt_limit_);
+        r.pod(scratch.tr_base_); r.pod(scratch.tr_limit_);
+        r.pod(scratch.tr_selector_); r.pod(scratch.tr_32bit_);
+        r.pod(scratch.tsc_mhz_); r.pod(scratch.tsc_scale_); r.pod(scratch.tsc_frac_);
+        r.pod(scratch.apic_base_);
+        r.array(scratch.pc_ring_); r.pod(scratch.pc_ring_pos_);
+        r.array(scratch.msr_); r.array(scratch.perf_); r.pod(scratch.mcg_status_);
+        r.array(scratch.mc_ctl_); r.array(scratch.mc_status_); r.array(scratch.mc_addr_); r.array(scratch.mc_misc_);
+        r.pod(scratch.irq_line_); r.pod(scratch.irq_line_known_);
+        r.pod(scratch.memory_logging_); r.pod(scratch.ss_inhibit_); r.pod(scratch.sti_inhibit_);
+        r.pod(scratch.cpl_override_); r.pod(scratch.debug_suppress_); r.pod(scratch.debug_pending_);
+        r.pod(scratch.last_interrupt_); r.pod(scratch.last_opcode_);
+        r.pod(scratch.last_exception_error_); r.pod(scratch.last_exception_vector_); r.pod(scratch.last_delivery_size_);
+        r.pod(scratch.cycles_); r.pod(scratch.opcode_ip_); r.pod(scratch.opcode_cs_);
+        u8 has_override = 0;
+        r.pod(has_override);
+        scratch.seg_override_.reset();
+        if (has_override) {
+            u8 sg = 0;
+            r.pod(sg);
+            scratch.seg_override_ = SegReg(sg);
+        }
+        scratch.clear_prefixes();
+        // Interpreter snapshots can land while the guest sits in the HLT
+        // idle with IF momentarily clear (such a checkpoint is unwakeable on
+        // exact hardware: HLT with IF=0 only wakes on NMI).  Resuming the
+        // idle loop for scripted input requires a wakeable HLT, so restore
+        // IF for halted checkpoints.
+        if (scratch.state_.halted) scratch.state_.eflags |= 0x200u;
+        // Architectural handoff to the RTL core (real-mode view).
+        m.cpu_.state() = scratch.state();
+        m.cpu_.drive_a20m(m.cpu_.state().a20m);
+        m.cpu_.drive_ignne(m.cpu_.state().ignne);
+        m.cpu_.drive_stpclk(m.cpu_.state().stpclk);
+        m.cpu_.reload_from_shadow();
+    }
+#else
     static void save_cpu(const Cpu& c, StateWriter& w) {
         w.pod(c.state_);
         w.pod(c.smm_saved_);
@@ -210,6 +283,7 @@ private:
         w.pod(c.seg_override_.has_value());
         if (c.seg_override_) w.pod(u8(*c.seg_override_));
     }
+#endif
     static void load_cpu(Cpu& c, StateReader& r) {
         r.pod(c.state_);
         r.pod(c.smm_saved_);
@@ -895,7 +969,14 @@ void load_machine_state(Machine& machine, const std::string& path) {
     std::memcpy(&h, file.data(), sizeof h);
     if (std::memcmp(h.magic, state_magic, sizeof h.magic) != 0)
         throw Error("not an OldBox save state");
+#ifdef OLDBOX_WITH_Z86
+    // The z86 build also accepts interpreter checkpoints (v7): the CPU
+    // section carries the real-mode architectural view, which the RTL init
+    // port restores.
+    if (h.version != state_version && h.version != 7)
+#else
     if (h.version != state_version)
+#endif
         throw Error(std::format("unsupported save-state version {}", h.version));
     if (h.header_size != sizeof(StateHeader))
         throw Error("unsupported save-state header size");
