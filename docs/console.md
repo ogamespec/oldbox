@@ -73,6 +73,7 @@ insert C:\Isos\Windows95OSR2.iso
 | `eject [floppy\|cdrom\|a\|b]` | вынуть носитель (по умолчанию A:) |
 | `images [DIR]` | список образов в каталоге (по умолчанию текущий) |
 | `key NAME[+NAME…]` | нажать клавиши гостя: `key enter`, `key ctrl+alt+del`, `key f1` |
+| `mouse DX DY` | сдвинуть курсор мыши гостя на DX,DY (оси SDL: Y вниз) |
 | `type TEXT` | набрать текст в гостя (Enter добавляется автоматически) |
 | `screenshot [FILE]` | сохранить текущий кадр в PPM (по умолчанию `oldbox-console.ppm`) |
 | `text [FILE]` | вывести текстовый экран VGA (в консоль или в файл) |
