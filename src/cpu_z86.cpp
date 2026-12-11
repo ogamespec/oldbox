@@ -1,10 +1,6 @@
 // z86 CPU backend implementation (see cpu_z86.hpp for the pin mapping).
 #include "cpu_z86.hpp"
 
-#include <chrono>
-#include <cstdio>
-#include <cstdlib>
-
 namespace oldbox {
 
 namespace {
@@ -16,31 +12,15 @@ public:
     BusPlatform(Bus& bus, const Z86PlatformHooks& hooks) : bus_(bus), hooks_(hooks) {}
 
     u8 mem_read8(u32 addr) override {
-        last_reads_[last_reads_pos_] = addr;
-        last_reads_pos_ = (last_reads_pos_ + 1) % last_reads_.size();
         return bus_.read8(addr);
     }
     void mem_write8(u32 addr, u8 value) override { bus_.write8(addr, value); }
     u32 mem_read32(u32 addr) override { return bus_.read32(addr); }
     void mem_write32(u32 addr, u32 value) override { bus_.write32(addr, value); }
-    u8 io_read8(u16 port) override {
-        ++io_reads_;
-        return bus_.io_read8(port);
-    }
-    void io_write8(u16 port, u8 value) override {
-        ++io_writes_;
-        bus_.io_write8(port, value);
-    }
-    u32 io_read32(u16 port) override {
-        ++io_reads_;
-        return bus_.io_read32(port);
-    }
-    void io_write32(u16 port, u32 value) override {
-        ++io_writes_;
-        bus_.io_write32(port, value);
-    }
-    unsigned io_reads_ = 0;
-    unsigned io_writes_ = 0;
+    u8 io_read8(u16 port) override { return bus_.io_read8(port); }
+    void io_write8(u16 port, u8 value) override { bus_.io_write8(port, value); }
+    u32 io_read32(u16 port) override { return bus_.io_read32(port); }
+    void io_write32(u16 port, u32 value) override { bus_.io_write32(port, value); }
     u8 inta_read_vector(bool second) override {
         if (hooks_.inta) {
             const int v = hooks_.inta(second);
@@ -50,11 +30,6 @@ public:
     }
 
     void set_inta_ack(std::function<int()> ack) { inta_ack_ = std::move(ack); }
-
-    // Ring of the last physical read addresses (boot-run diagnostics).
-    static constexpr unsigned kReadRing = 32;
-    std::array<u32, kReadRing> last_reads_{};
-    unsigned last_reads_pos_ = 0;
 
 private:
     Bus& bus_;
@@ -88,13 +63,6 @@ void Z86Cpu::set_inta_cycle(std::function<int()> ack) {
 }
 
 void Z86Cpu::drive_intr(bool level) {
-    if (getenv("OLDBOX_Z86_TRACE") != nullptr) {
-        static int last = -1;
-        if ((int)level != last) {
-            last = (int)level;
-            std::fprintf(stderr, "z86 INTR level -> %d\n", last);
-        }
-    }
     model_->set_intr(level);
 }
 
@@ -188,53 +156,7 @@ void Z86Cpu::step() {
     u32 pc = 0;
     const bool retired = step_continuous(pc, 20000);
     sync_state(retired, pc);
-    if (retired) {
-        if (trace_) trace_(shadow_, u16(shadow_.seg[1].selector));
-    } else if (model_->bus_reads() + model_->bus_writes() == 0) {
-        // Wedge detector: no retirement AND no bus activity at all.
-        static unsigned wedges = 0;
-        if (++wedges <= 5) {
-            std::fprintf(stderr,
-                         "z86 WEDGE #%u: fetch_valid=%d fetch_pc=%08x clocks=%llu instr=%llu\n",
-                         wedges, model_->fetch_valid() ? 1 : 0, model_->fetch_pc(),
-                         (unsigned long long)model_->clocks(),
-                         (unsigned long long)model_->instructions());
-        }
-    }
-    // Boot-run diagnostic (OLDBOX_Z86_TRACE=1): throughput + wedge detector.
-    static const bool dbg = std::getenv("OLDBOX_Z86_TRACE") != nullptr;
-    if (dbg) {
-        using steady = std::chrono::steady_clock;
-        static auto last = steady::now();
-        static u64 last_instr = 0, last_clocks = 0, steps = 0;
-        ++steps;
-        const auto now = steady::now();
-        if (now - last >= std::chrono::seconds(5)) {
-            const u64 i = model_->instructions(), c = model_->clocks();
-            std::fprintf(stderr,
-                         "z86: steps=%llu instr=%llu (+%llu) clocks=%llu (+%llu) "
-                         "cs=%04x eip=%08x cr0=%08x eflags=%08x halted=%d bus=%llu\n",
-                         (unsigned long long)steps,
-                         (unsigned long long)i, (unsigned long long)(i - last_instr),
-                         (unsigned long long)c, (unsigned long long)(c - last_clocks),
-                         shadow_.seg[1].selector, shadow_.eip, shadow_.cr0,
-                         shadow_.eflags, int(shadow_.halted),
-                         (unsigned long long)(model_->bus_reads() + model_->bus_writes()));
-            auto& plat = static_cast<BusPlatform&>(*platform_);
-            const unsigned head = plat.last_reads_pos_;
-            std::fprintf(stderr, "z86 io=%u/%u reads:", static_cast<BusPlatform&>(*platform_).io_reads_,
-                         static_cast<BusPlatform&>(*platform_).io_writes_);
-            std::fprintf(stderr, "z86 reads:");
-            for (unsigned k = 0; k < BusPlatform::kReadRing; ++k) {
-                std::fprintf(stderr, " %08x", plat.last_reads_[(head + k) % BusPlatform::kReadRing]);
-            }
-            std::fprintf(stderr, "\n");
-            last = now;
-            last_instr = i;
-            last_clocks = c;
-            steps = 0;
-        }
-    }
+    if (retired && trace_) trace_(shadow_, u16(shadow_.seg[1].selector));
 }
 
 void Z86Cpu::note_retirement(u32 retire_pc) {

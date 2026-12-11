@@ -91,12 +91,7 @@ Machine::Machine(SystemConfig cfg)
     piix4_.pic().set_pending_callback([this](bool line) { cpu_.drive_intr(line); });
     piix4_.set_nmi_callback([this]() { cpu_.pulse_nmi(); });
     piix4_.set_a20m_callback([this](bool asserted) { cpu_.drive_a20m(asserted); });
-    piix4_.set_smi_callback([this]() {
-        if (getenv("OLDBOX_Z86_TRACE"))
-            std::fprintf(stderr, "machine: SMI# asserted at %.3f s (cpu=%s)\n",
-                         emulated_seconds(), cpu_name(cfg_.cpu).c_str());
-        cpu_.assert_smi();
-    });
+    piix4_.set_smi_callback([this]() { cpu_.assert_smi(); });
     bus_.set_io_observer([this](u16 port, bool write, u8 value) {
         piix4_.notify_io(port, write, value);
     });
@@ -666,22 +661,6 @@ void Machine::tick_devices(u64 cycles) {
     // audio models open their scopes around the work they actually do
     // (S3Trio64::render_frame, Voodoo::update_output, ...), so no node is
     // counted twice.
-    static const bool z86_dbg = getenv("OLDBOX_Z86_TRACE") != nullptr;
-    static u64 tick_cycles = 0;
-    if (z86_dbg) {
-        static u64 last_mark = 0;
-        tick_cycles += cycles;
-        if (tick_cycles - last_mark >= 4'000'000) {
-            last_mark = tick_cycles;
-            std::fprintf(stderr,
-                         "machine: dev_cycles=%llu pit_ch0=%llu pic_imr=%04x pending=%d "
-                         "intr=%d cs=%04x\n",
-                         (unsigned long long)tick_cycles,
-                         (unsigned long long)piix4_.pit().channel_ticks(0),
-                         piix4_.pic().imr(), piix4_.pic().pending() ? 1 : 0,
-                         cpu_.irq_line() ? 1 : 0, cpu_.state().seg[1].selector);
-        }
-    }
     piix4_.tick(cycles);
     // Coprocessor error group of the Slot 1 connector: FERR# leaves the CPU
     // and turns into the internal PIIX4 IRQ13 (when XBCS bit 5 enables the

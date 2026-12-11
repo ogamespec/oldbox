@@ -15,9 +15,8 @@ constexpr std::uint64_t kMaxTotalClocks = 1ull << 40;  // guard rail only
 }
 
 Model::Model(Platform& platform, int argc, char** argv, const std::string& readmem_dir)
-    : platform_(platform), tx_ring_(kTxRing), sig_ring_(kSigRing) {
+    : platform_(platform) {
     Verilated::commandArgs(argc, argv);
-    trace_on_ = getenv("OLDBOX_Z86_TRACE") != nullptr;
     top_ = new Vz86;
     // Static input straps: bare z86 core without the L2 cluster, so the
     // line/burst transport is unused (rtl/z86.sv hardwires burstcount=1,
@@ -156,24 +155,8 @@ void Model::tick() {
     top_->clk = 0;
     service_bus();
     top_->eval();
-    // Per-cycle bus signal ring for wedge analysis (OLDBOX_Z86_TRACE).
-    if (trace_on_) {
-        auto& r = sig_ring_[sig_pos_];
-        r.clock = clocks_;
-        r.valid = top_->valid != 0;
-        r.write = top_->write != 0;
-        r.io = top_->io != 0;
-        r.inta = top_->inta != 0;
-        r.addr = std::uint32_t(top_->addr) << 2;
-        r.be = top_->be;
-        r.din = top_->din;
-        r.resp = top_->resp_valid != 0;
-        r.accepted = (top_->valid && top_->ready) ? 1 : 0;
-        sig_pos_ = (sig_pos_ + 1) % kSigRing;
-    }
 
     const bool accepted = top_->valid && top_->ready;
-    const bool accepted_read = accepted && !top_->write;
     const std::uint32_t addr = std::uint32_t(top_->addr);
     const std::uint32_t be = top_->be;
     // Sample the write data in the same (low) phase as addr/be: `dout` is
@@ -187,17 +170,6 @@ void Model::tick() {
     top_->eval();  // rising edge: the core samples ready/din/resp_valid here
 
     if (accepted) {
-        // Diagnostics: remember the accepted transaction.
-        {
-            auto& t = tx_ring_[tx_pos_];
-            t.addr = addr << 2;
-            t.data = dout;
-            t.be = std::uint8_t(be);
-            t.write = top_->write != 0;
-            t.io = top_->io != 0;
-            t.inta = top_->inta != 0;
-            tx_pos_ = (tx_pos_ + 1) % kTxRing;
-        }
         // A20 gate changes ride serialized I/O writes (rtl/z86.sv contract).
         if (top_->io && top_->write && a20_ != a20_target_) a20_ = a20_target_;
         static const bool dbg = getenv("OLDBOX_Z86_TRACE") != nullptr;
@@ -308,24 +280,6 @@ bool Model::step_instruction(std::uint64_t max_clocks) {
                              (mode >> 5) & 1, (mode >> 7) & 1, (mode >> 16) & 0xff,
                              (mode >> 6) & 1, (mode >> 9) & 1, (mode >> 8) & 1,
                              (mode >> 10) & 1, (mode >> 11) & 1, rob, win_pc);
-                std::fprintf(stderr, "z86 responder: read_pending=%d inta_pending=%d inta_phase=%d\n",
-                             read_pending_ ? 1 : 0, inta_pending_ ? 1 : 0, inta_phase_ ? 1 : 0);
-                std::fprintf(stderr, "z86 tx ring (oldest first):\n");
-                for (unsigned k = 0; k < kTxRing; ++k) {
-                    const auto& t = tx_ring_[(tx_pos_ + k) % kTxRing];
-                    std::fprintf(stderr, "  %s %s %s addr=%08x be=%x data=%08x\n",
-                                 t.write ? "WR" : "RD", t.io ? "IO" : "MM",
-                                 t.inta ? "INTA" : "   ", t.addr, t.be, t.data);
-                }
-                std::fprintf(stderr, "z86 bus signals, last %u clocks:\n", kSigRing);
-                for (unsigned k = 0; k < kSigRing; ++k) {
-                    const auto& g = sig_ring_[(sig_pos_ + k) % kSigRing];
-                    std::fprintf(stderr,
-                                 "  c=%llu %s v=%d w=%d io=%d inta=%d addr=%08x be=%x din=%08x resp=%d\n",
-                                 (unsigned long long)g.clock, g.accepted ? "ACC" : "   ",
-                                 g.valid ? 1 : 0, g.write ? 1 : 0, g.io ? 1 : 0,
-                                 g.inta ? 1 : 0, g.addr, g.be, g.din, g.resp ? 1 : 0);
-                }
             } else if (stall > 4096 && lanes != 0) {
                 stall = 0;
             }
