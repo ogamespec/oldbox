@@ -161,6 +161,7 @@ constexpr CommandDoc kDocs[] = {
     {"eject", "eject [floppy|cdrom|a|b]", "eject media"},
     {"images", "images [DIR]", "list disk images in a directory"},
     {"key", "key NAME[+NAME...]", "press guest keys"},
+    {"mouse", "mouse DX DY", "move the guest mouse pointer by DX,DY (SDL axes: Y down)"},
     {"type", "type TEXT", "type text into the guest"},
     {"screenshot", "screenshot [FILE]", "save the current frame as PPM"},
     {"text", "text [FILE]", "dump the VGA text screen"},
@@ -342,6 +343,7 @@ bool CommandConsole::execute(const std::string& line) {
         else if (cmd == "eject" || cmd == "unmount") eject_auto(args);
         else if (cmd == "images" || cmd == "ls") images(args);
         else if (cmd == "key" || cmd == "keys" || cmd == "press") key_command(args);
+        else if (cmd == "mouse") mouse_command(args);
         else if (cmd == "type") type_command(line);
         else if (cmd == "screenshot") screenshot(args);
         else if (cmd == "text" || cmd == "screen") text_dump(args);
@@ -625,6 +627,21 @@ void CommandConsole::images(const std::vector<std::string>& args) {
 void CommandConsole::key_command(const std::vector<std::string>& args) {
     if (args.size() < 2) throw Error("usage: key NAME[+NAME...] (e.g. key enter, key ctrl+alt+del)");
     for (std::size_t i = 1; i < args.size(); ++i) press_combo(args[i]);
+}
+
+void CommandConsole::mouse_command(const std::vector<std::string>& args) {
+    if (args.size() != 3) throw Error("usage: mouse DX DY (deltas in guest mouse counts)");
+    const auto parse_delta = [](const std::string& s) {
+        try {
+            return std::stoi(s);
+        } catch (const std::exception&) {
+            throw Error(std::format("mouse expects a number, got '{}'", s));
+        }
+    };
+    const int dx = parse_delta(args[1]);
+    const int dy = parse_delta(args[2]);
+    machine_.mouse_motion(dx, dy);
+    emit(std::format("mouse motion {} {}", dx, dy));
 }
 
 void press_key_combo(Machine& machine, std::string_view combo) {

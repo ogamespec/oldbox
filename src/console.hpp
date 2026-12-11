@@ -59,6 +59,7 @@ private:
     void eject_auto(const std::vector<std::string>& args);
     void images(const std::vector<std::string>& args);
     void key_command(const std::vector<std::string>& args);
+    void mouse_command(const std::vector<std::string>& args);
     void type_command(const std::string& line);
     void screenshot(const std::vector<std::string>& args);
     void text_dump(const std::vector<std::string>& args);
