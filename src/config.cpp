@@ -129,6 +129,7 @@ CommandLine parse_command_line(int argc, char** argv) {
             c.type_text += need(a);
         }
         else if (a == "--key-at") c.key_at = std::stod(need(a));
+        else if (a == "--key-hold") c.key_hold = std::stod(need(a));
         else if (a == "--save-when-idle") c.save_when_idle = true;
         else if (a == "--key") {
             // The combo is pressed at the most recent --key-at time; without
@@ -293,6 +294,7 @@ void print_usage(const char* argv0) {
         "  --key COMBO            press a key combo (console `key` syntax, e.g. alt+l)\n"
         "                         at the most recent --key-at time (default type-delay)\n"
         "  --key-at SECONDS       time for the following --key combos\n"
+        "  --key-hold SECONDS     keep scripted combos down this long before releasing\n"
         "  --dump-text            print the VGA text buffer on exit\n"
         "  --dump-ram FILE        save the first 1 MiB of guest RAM\n"
         "  --load-state FILE      restore a core save state before running\n"

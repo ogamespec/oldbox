@@ -644,7 +644,7 @@ void CommandConsole::mouse_command(const std::vector<std::string>& args) {
     emit(std::format("mouse motion {} {}", dx, dy));
 }
 
-void press_key_combo(Machine& machine, std::string_view combo) {
+void press_key_combo(Machine& machine, std::string_view combo, double hold) {
     std::vector<KeyPress> keys;
     std::size_t start = 0;
     for (;;) {
@@ -661,6 +661,7 @@ void press_key_combo(Machine& machine, std::string_view combo) {
     }
     if (keys.empty()) throw Error("key expects at least one key name");
     for (const KeyPress& k : keys) machine.set1_key_event(k.code, true, k.extended);
+    if (hold > 0.0) machine.run_slice(hold);
     for (auto it = keys.rbegin(); it != keys.rend(); ++it)
         machine.set1_key_event(it->code, false, it->extended);
 }

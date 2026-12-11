@@ -165,9 +165,7 @@ S3Trio64::S3Trio64(Bus& bus, u32 vram_mb, u32 cpu_mhz, IrqFn irq)
 }
 
 S3Trio64::~S3Trio64() {
-    if (linear_mapped_) bus_.unmap(linear_map_base_, linear_map_size_);
-    if (mmio_mapped_) bus_.unmap(mmio_map_base_, mmio_map_size_);
-    if (rom_mapped_) bus_.unmap(rom_map_base_, rom_map_size_);
+    release_mappings();
     bus_.unmap_io(0x3B0, 0x30);
     for (u16 p : kEnginePorts) bus_.unmap_io(p, 8);
 }
@@ -295,42 +293,55 @@ void S3Trio64::config_write32(u8 off, u32 value) {
         rom_enable_ = (value & 1u) != 0;
     }
     PciDevice::config_write32(off, value);
-    if (aligned == 0x30) {
-        if (rom_mapped_) {
-            bus_.unmap(rom_map_base_, rom_map_size_);
-            rom_mapped_ = false;
-            rom_map_base_ = rom_map_size_ = 0;
-        }
-        // Bit 0 of the expansion ROM BAR is the decode enable.  Firmware
-        // writes the size mask with the enable bit clear while probing (for
-        // this 32 KiB ROM that is FFFF8000h) and only maps the option ROM
-        // after assigning a real address with bit 0 set.  Mapping the probe
-        // value would place the ROM at the top of the 4 GiB space and hide
-        // the system BIOS reset vector at FFFFFFF0h.
-        if (rom_bar_ && rom_enable_ && !rom_.empty()) {
-            bus_.map_rom(rom_bar_, u32(rom_.size()), rom_.data(), "S3 option ROM");
-            rom_mapped_ = true;
-            rom_map_base_ = rom_bar_;
-            rom_map_size_ = u32(rom_.size());
-        }
-    }
+    if (aligned == 0x30) map_option_rom();
     // PCI Interrupt Line (3Ch) routing was just programmed by POST.
     if (aligned == 0x3c) update_irq();
 }
 
-void S3Trio64::load_option_rom(std::span<const u8> rom) {
-    rom_.assign(rom.begin(), rom.end());
-    set_expansion_rom(0x8000);
+void S3Trio64::map_option_rom() {
     if (rom_mapped_) {
-        bus_.unmap(rom_map_base_, rom_map_size_);
+        bus_.unmap_rom(rom_map_base_, rom_map_size_, rom_.data());
         rom_mapped_ = false;
+        rom_map_base_ = rom_map_size_ = 0;
     }
+    // Bit 0 of the expansion ROM BAR is the decode enable.  Firmware writes
+    // the size mask with the enable bit clear while probing (for this 32 KiB
+    // ROM that is FFFF8000h) and only maps the option ROM after assigning a
+    // real address with bit 0 set.  Mapping the probe value would place the
+    // ROM at the top of the 4 GiB space and hide the system BIOS reset vector
+    // at FFFFFFF0h.
     if (rom_bar_ && rom_enable_ && !rom_.empty()) {
         bus_.map_rom(rom_bar_, u32(rom_.size()), rom_.data(), "S3 option ROM");
         rom_mapped_ = true;
         rom_map_base_ = rom_bar_;
         rom_map_size_ = u32(rom_.size());
     }
+}
+
+void S3Trio64::load_option_rom(std::span<const u8> rom) {
+    // The mapping points into rom_; drop it before the vector is reassigned.
+    if (rom_mapped_) {
+        bus_.unmap_rom(rom_map_base_, rom_map_size_, rom_.data());
+        rom_mapped_ = false;
+        rom_map_base_ = rom_map_size_ = 0;
+    }
+    rom_.assign(rom.begin(), rom.end());
+    set_expansion_rom(0x8000);
+    map_option_rom();
+}
+
+// Takes away only the mappings this device created.  Bus::unmap() removes
+// every region that overlaps the range, which here includes the A0000h
+// aperture window a 64 KiB linear window was laid over and the PAM shadow
+// window the option ROM at C0000h sits under.
+void S3Trio64::release_mappings() {
+    if (linear_mapped_) bus_.unmap_device(linear_map_base_, linear_map_size_, &linear_window_);
+    if (mmio_mapped_) bus_.unmap_device(mmio_map_base_, mmio_map_size_, &mmio_window_);
+    if (rom_mapped_) bus_.unmap_rom(rom_map_base_, rom_map_size_, rom_.data());
+    linear_mapped_ = mmio_mapped_ = rom_mapped_ = false;
+    linear_map_base_ = linear_map_size_ = 0;
+    mmio_map_base_ = mmio_map_size_ = 0;
+    rom_map_base_ = rom_map_size_ = 0;
 }
 
 u32 S3Trio64::law_size() const {
@@ -344,25 +355,40 @@ u32 S3Trio64::law_size() const {
 }
 
 u32 S3Trio64::linear_page_offset() const {
-    // With a 64 KiB linear window and CR31.0 set, CR6A bits 5-0 select the
-    // 64 KiB display-memory page visible through the window (Section 13.1).
-    if ((crtc_[0x58] & 0x03) == 0 && (crtc_[0x31] & 0x01) && (crtc_[0x58] & 0x10))
-        return u32(crtc_[0x6A] & 0x3F) << 16;
+    // With a 64 KiB linear window and CR31.0 set, the window shows one 64 KiB
+    // page of display memory: CR6A bits 5-0 when that field is non-zero, else
+    // the old CPU base bits CR35/CR51 (Section 13.1, CR6A description).  The
+    // window is addressed in linear bytes, so a page is always 64 KiB.
+    if ((crtc_[0x58] & 0x03) == 0 && (crtc_[0x31] & 0x01)) return cpu_page() << 16;
     return 0;
 }
 
+u32 S3Trio64::law_base() const {
+    // CR59/CR5A hold the window position bits 31-16; bits 31-23 are the same
+    // bits as BAR0 (LAW_POS), so a cleared BAR still takes CR59/CR5A.
+    if (linear_base_) return linear_base_;
+    return u32((u32(crtc_[0x59]) << 8) | crtc_[0x5A]) << 16;
+}
+
 void S3Trio64::map_linear_window() {
-    u32 base = linear_base_;
-    if (!base) base = u32((u32(crtc_[0x59]) << 8) | crtc_[0x5A]) << 16;
+    // CR58.4 ENB LA: "0 = Disable linear addressing (Default)".  The window
+    // position alone does not decode.
+    u32 base = linear_enabled_ ? law_base() : 0;
     // BAR0 advertises the full 64 MiB window but the chip only decodes the
     // programmed linear-address-window size (CR58) inside the installed VRAM.
     // Mapping only that range also keeps BAR1 from being shadowed when
     // firmware places it immediately after BAR0.
     const u32 advertised = bar_size(0) ? bar_size(0) : kLinearBarSize;
-    const u32 size = u32(std::min<u64>(vram_.size(), std::min<u32>(advertised, law_size())));
+    u32 size = base ? u32(std::min<u64>(vram_.size(), std::min<u32>(advertised, law_size()))) : 0;
+    // A 64 KiB window at A0000h is the aperture itself: CR58 keeps that region
+    // accessible for banking (CR31.0) when linear addressing is enabled.  The
+    // aperture window already serves the range with its page register and
+    // MMIO overlay; a second region on the same base would hide one of the
+    // two depending on sort order.
+    if (base == 0xA0000 && size == 64u * 1024u) { base = 0; size = 0; }
     if (linear_mapped_ && linear_map_base_ == base && linear_map_size_ == size) return;
     if (linear_mapped_) {
-        bus_.unmap(linear_map_base_, linear_map_size_);
+        bus_.unmap_device(linear_map_base_, linear_map_size_, &linear_window_);
         linear_mapped_ = false;
         linear_map_base_ = linear_map_size_ = 0;
     }
@@ -393,7 +419,7 @@ void S3Trio64::map_mmio_window() {
     const u32 size = bar_size(1) ? bar_size(1) : kMmioBarSize;
     if (mmio_mapped_ && mmio_map_base_ == base && mmio_map_size_ == size) return;
     if (mmio_mapped_) {
-        bus_.unmap(mmio_map_base_, mmio_map_size_);
+        bus_.unmap_device(mmio_map_base_, mmio_map_size_, &mmio_window_);
         mmio_mapped_ = false;
         mmio_map_base_ = mmio_map_size_ = 0;
     }
@@ -407,7 +433,8 @@ void S3Trio64::map_mmio_window() {
 void S3Trio64::update_mapping() {
     linear_enabled_ = ((adv_func_ & 0x0010u) != 0) || ((crtc_[0x58] & 0x10u) != 0);
     mmio_enabled_ = ((adv_func_ & 0x0020u) != 0) || ((crtc_[0x53] & 0x10u) != 0);
-    if (!linear_mapped_ && (linear_base_ || bar(0))) map_linear_window();
+    // The window follows CR58 bits 1-0 and the enable bit as well.
+    map_linear_window();
     if (!mmio_mapped_ && bar(1)) map_mmio_window();
 }
 
@@ -1128,20 +1155,35 @@ u32 S3Trio64::display_start_word() const {
     return low | (u32(crtc_[0x31] & 0x30) << 14) | (u32(crtc_[0x51] & 0x03) << 18);
 }
 
-u32 S3Trio64::cpu_base() const {
-    if (!(crtc_[0x31] & 0x01)) return 0;
-    // CR6A bits 5-0 are CPU base address bits 19-14.  The S3 VBE BIOS has two
-    // conventions for the A0000 window (see its 4F05 handler):
+u32 S3Trio64::cpu_page() const {
+    // CR6A bits 5-0 are CPU base address bits 19-14, used whenever the field
+    // is non-zero; the old CPU base bits CR35/CR51 are then ignored.  The S3
+    // VBE BIOS has two conventions for the A0000 window (see its 4F05
+    // handler):
     //   - chain-4 modes: CR6A holds the VBE bank number directly, i.e. a
     //     64 KiB page (800x600x8 reports 64 KiB granularity and 8 banks);
     //   - planar modes: the BIOS writes bank*4, giving the documented 16 KiB
     //     unit.
-    // CR35 bits 3-0 / CR51 bits 3-2 are the old CPU base bits 19-16.
-    if (crtc_[0x6A] & 0x3F) {
-        const u32 page = u32(crtc_[0x6A] & 0x3F);
-        return (seq_[0x04] & 0x08) ? (page << 16) : (page << 14);
-    }
-    return (u32(crtc_[0x35] & 0x0F) | (u32(crtc_[0x51] & 0x0C) >> 2)) << 16;
+    if (crtc_[0x6A] & 0x3F) return u32(crtc_[0x6A] & 0x3F);
+    // CR35 bits 3-0 hold address bits 17-14 and CR51 bits 3-2 address bits
+    // 19-18 (CR35 and CR6A descriptions): the low and the high half of the
+    // same 64 KiB page number.
+    return u32(crtc_[0x35] & 0x0F) | (u32(crtc_[0x51] & 0x0C) << 2);
+}
+
+u32 S3Trio64::cpu_base() const {
+    if (!(crtc_[0x31] & 0x01)) return 0;
+    // With a doubleword memory address one unit is four bytes, i.e. 64 KiB.
+    if (crtc_[0x6A] & 0x3F) return dword_addressing() ? (cpu_page() << 16) : (cpu_page() << 14);
+    return cpu_page() << 16;
+}
+
+bool S3Trio64::dword_addressing() const {
+    // CPU accesses to the A0000h window are byte-linear whenever the memory
+    // address is a doubleword address: chain-4 (SR4.3) selects it, and so does
+    // the enhanced mode memory mapping CR31.3, which "forces operation in
+    // doubleword mode" (Table 11-3) whatever SR4 says.
+    return (seq_[0x04] & 0x08) != 0 || (crtc_[0x31] & 0x08) != 0;
 }
 
 bool S3Trio64::screen_enabled() const { return !(seq_[0x01] & 0x20); }
@@ -1510,7 +1552,8 @@ void S3Trio64::legacy_write(u32 off, u8 data) {
     const u32 eff = aperture_offset(off, (crtc_[0x31] & 0x08) ? 0x04 : gfx_[0x06]);
     if (eff == 0xffffffffu) return;
     const u32 mask = pow2_mask(u32(vram_.size()));
-    const bool chain4 = (seq_[0x04] & 0x08) != 0;
+    // Byte-linear addressing for chain-4 and for the enhanced mode mapping.
+    const bool chain4 = dword_addressing();
     const bool seq_mode = (seq_[0x04] & 0x04) != 0;
     const bool odd_even = !chain4 && !seq_mode;
     const int write_mode = gfx_[0x05] & 0x03;
@@ -1623,7 +1666,7 @@ u8 S3Trio64::legacy_read(u32 off) const {
                               : ((cpu_base() + u32(p) * kVramPlaneSize + poff) % u32(vram_.size()));
         return vram_[addr];
     };
-    if (seq_[0x04] & 0x08) {
+    if (dword_addressing()) {
         // Chain-4: CPU address bits A1-A0 select the plane and the rest is
         // the byte address inside the plane.  The VRAM image is stored
         // interleaved (one CPU byte per element), so the read is the direct
@@ -2184,6 +2227,7 @@ void S3Trio64::set_text_mode() {
     s3_unlocked_ = sys_unlocked_ = cfg_unlocked_ = exseq_unlocked_ = false;
     cursor_x_ = cursor_y_ = 0;
     dirty_ = true;
+    map_linear_window();
     update_timing();
     commit_palette();
     render_frame();
@@ -2216,6 +2260,7 @@ void S3Trio64::set_mode13h() {
     mmio_enabled_ = false;
     s3_unlocked_ = sys_unlocked_ = cfg_unlocked_ = exseq_unlocked_ = false;
     dirty_ = true;
+    map_linear_window();
     update_timing();
     commit_palette();
     render_frame();
@@ -2644,6 +2689,32 @@ void S3Trio64::engine_trapezoid_bres(u16 cmd) {
 static constexpr int kDirX[8] = { 1, 1, 0, -1, -1, -1, 0, 1 };
 static constexpr int kDirY[8] = { 0, -1, -1, -1, 0, 1, 1, 1 };
 
+std::size_t S3Trio64::stream_line_cost(u32 bits, unsigned unit, bool byte_units) const {
+    // Bytes a CPU-fed line occupies in the pixel stream.  The line ends with
+    // its last pixel; because every line starts on a fresh transfer unit
+    // (CMD BUS SIZE, Section 18-16), whatever the completing write put in the
+    // rest of that unit is padding.  A line that ends with a byte or word
+    // write therefore has no padding at all: the Windows 95 driver feeds a
+    // 16-pixel mask line as one word under BUS SIZE = 32.  Returns 0 while
+    // the CPU has not written the whole line.
+    const std::size_t need = (std::size_t(bits) + 7u) / 8u;
+    const std::size_t avail = eng_.stream.size() - eng_.stream_pos;
+    if (avail < need) return 0;
+    const std::size_t pad = byte_units ? 0u : (std::size_t(unit) - need % unit) % unit;
+    return need + std::min(pad, avail - need);
+}
+
+// BYTE SWP = 0 delivers every transfer unit high byte first.  When lines
+// start on unit boundaries (`partial_units`) the last group of a line may be
+// narrower than a unit, since only the bytes the CPU wrote are there.
+void S3Trio64::stream_swap_units(std::vector<u8>& data, unsigned unit, bool partial_units) {
+    for (std::size_t i = 0; i < data.size(); i += unit) {
+        const std::size_t n = std::min<std::size_t>(unit, data.size() - i);
+        if (n == 1 || (n != unit && !partial_units)) continue;
+        std::reverse(data.begin() + std::ptrdiff_t(i), data.begin() + std::ptrdiff_t(i + n));
+    }
+}
+
 void S3Trio64::engine_line(u16 cmd) {
     const bool draw = (cmd & 0x0010) != 0;
     const bool last_off = (cmd & 0x0004) != 0;
@@ -2679,10 +2750,8 @@ void S3Trio64::engine_line(u16 cmd) {
     if (textured) {
         const unsigned bus = (cmd >> 9) & 0x3;
         const unsigned unit = bus == 0 ? 1 : bus == 1 ? 2 : 4;
-        const u32 bits = u32(major);
-        const u32 cost = (bus == 3) ? (bits + 7) / 8
-                                    : ((bits + 8u * unit - 1u) / (8u * unit)) * unit;
-        if (eng_.stream.size() - eng_.stream_pos < cost) {
+        const std::size_t cost = stream_line_cost(u32(major), unit, bus == 3);
+        if (cost == 0) {
             eng_.pending = true;
             eng_.pending_cmd = cmd;
             return;
@@ -2690,11 +2759,7 @@ void S3Trio64::engine_line(u16 cmd) {
         mask.assign(eng_.stream.begin() + std::ptrdiff_t(eng_.stream_pos),
                     eng_.stream.begin() + std::ptrdiff_t(eng_.stream_pos + cost));
         eng_.stream_pos += cost;
-        if (!(cmd & 0x1000) && unit > 1) {
-            for (u32 i = 0; i + unit <= cost; i += unit)
-                std::reverse(mask.begin() + std::ptrdiff_t(i),
-                             mask.begin() + std::ptrdiff_t(i + unit));
-        }
+        if (!(cmd & 0x1000) && unit > 1) stream_swap_units(mask, unit, bus != 3);
     }
     auto mask_bit = [&](int i) -> bool {
         const std::size_t byte = std::size_t(i) / 8u;
@@ -2783,21 +2848,16 @@ void S3Trio64::engine_image_transfer(u16 cmd) {
                             : mode_.bpp == 24 ? 24u : mode_.bpp == 32 ? 32u : 8u;
     const u32 line_bits = across ? width : width * bppbits;
     const u32 line_bytes = (line_bits + 7u) / 8u;
-    const u32 line_cost = bus == 3 ? line_bytes
-                                   : ((line_bytes + unit - 1u) / unit) * unit;
     eng_.pending = true;
     eng_.pending_cmd = cmd;
     const bool swap = (cmd & 0x1000) != 0;
     while (eng_.xfer_pos < width * height) {
-        if (eng_.stream.size() - eng_.stream_pos < line_cost) return; // wait for CPU
+        const std::size_t cost = stream_line_cost(line_bits, unit, bus == 3);
+        if (cost == 0) return; // wait for CPU
         std::vector<u8> line(eng_.stream.begin() + std::ptrdiff_t(eng_.stream_pos),
-                             eng_.stream.begin() + std::ptrdiff_t(eng_.stream_pos + line_cost));
-        eng_.stream_pos += line_cost;
-        if (!swap && unit > 1) {
-            for (u32 i = 0; i + unit <= line_cost; i += unit)
-                std::reverse(line.begin() + std::ptrdiff_t(i),
-                             line.begin() + std::ptrdiff_t(i + unit));
-        }
+                             eng_.stream.begin() + std::ptrdiff_t(eng_.stream_pos + cost));
+        eng_.stream_pos += cost;
+        if (!swap && unit > 1) stream_swap_units(line, unit, bus != 3);
         const u32 row = eng_.xfer_pos / width;
         for (u32 px = 0; px < width; ++px) {
             const int x = int(eng_.cur_x) + int(px);

@@ -633,6 +633,37 @@ TEST(press_key_combo_sends_modifiers_down_then_up) {
     CHECK_EQ(int(kbd.io_read8(0x64) & 0x01), 0); // queue drained
 }
 
+TEST(press_key_combo_hold_runs_the_machine_before_release) {
+    const std::string bios = find_asset("assets/bios/EP-ZXA.bin");
+    if (bios.empty()) {
+        std::printf("[ SKIP ] press_key_combo_hold: assets/bios/EP-ZXA.bin missing\n");
+        return;
+    }
+    SystemConfig cfg;
+    cfg.firmware.bios_path = bios;
+    cfg.headless = true;
+    cfg.no_sdl_audio = true;
+    cfg.audio.enabled = false;
+    cfg.video.voodoo_enabled = false;
+    Machine machine(cfg);
+    machine.reset();
+    Keyboard& kbd = machine.piix4().keyboard();
+    for (int i = 0; i < 64 && (kbd.io_read8(0x64) & 0x01); ++i) (void)kbd.io_read8(0x60);
+
+    // ctrl+esc held for 50 ms: the machine runs for the hold between the make
+    // codes (1D, 01) and the break codes (81, 9D).
+    const double t0 = machine.emulated_seconds();
+    const u64 i0 = machine.cpu().instruction_count();
+    press_key_combo(machine, "ctrl+esc", 0.05);
+    CHECK(machine.emulated_seconds() >= t0 + 0.05);
+    CHECK(machine.cpu().instruction_count() > i0);
+    CHECK_EQ(int(kbd.io_read8(0x60)), 0x1d);
+    CHECK_EQ(int(kbd.io_read8(0x60)), 0x01);
+    CHECK_EQ(int(kbd.io_read8(0x60)), 0x81);
+    CHECK_EQ(int(kbd.io_read8(0x60)), 0x9d);
+    CHECK_EQ(int(kbd.io_read8(0x64) & 0x01), 0); // queue drained
+}
+
 TEST(scripted_key_options_parse_with_key_at) {
     char a0[] = "oldbox";
     char a1[] = "--key-at";
@@ -661,4 +692,23 @@ TEST(scripted_key_option_defaults_to_type_delay) {
     CHECK_EQ(cli.config.scripted_keys.size(), 1u);
     CHECK_EQ(cli.config.scripted_keys[0].first, 42.0);
     CHECK_EQ(cli.config.scripted_keys[0].second, "enter");
+}
+
+TEST(scripted_key_hold_option_parses) {
+    char a0[] = "oldbox";
+    char a1[] = "--key-hold";
+    char a2[] = "0.08";
+    char a3[] = "--key-at";
+    char a4[] = "3.3";
+    char a5[] = "--key";
+    char a6[] = "ctrl+esc";
+    char* argv[] = {a0, a1, a2, a3, a4, a5, a6};
+    const CommandLine cli = parse_command_line(7, argv);
+    CHECK_EQ(cli.config.key_hold, 0.08);
+    CHECK_EQ(cli.config.scripted_keys.size(), 1u);
+    CHECK_EQ(cli.config.scripted_keys[0].first, 3.3);
+    CHECK_EQ(cli.config.scripted_keys[0].second, "ctrl+esc");
+    // Without --key-hold the combo is released at once.
+    char* plain[] = {a0, a5, a6};
+    CHECK_EQ(parse_command_line(3, plain).config.key_hold, 0.0);
 }

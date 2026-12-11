@@ -188,11 +188,12 @@ TEST(s3_bars_linear_window_and_mmio) {
     f.set_bar_windows();
     CHECK_EQ(f.s3.config_read32(0x10), 0xE0000000u);
     CHECK_EQ(f.s3.config_read32(0x14), 0xF0000000u);
-    CHECK_EQ(f.bus.read8(0xE0000000), 0x00); // VRAM is mapped by the BAR write
+    CHECK_EQ(f.bus.read8(0xE0000000), 0xFF); // CR58.4 clear: no linear decode yet
     f.unlock();
     f.crtc(0x58, 0x13);                   // linear enable
     f.crtc(0x53, 0x10);                   // MMIO enable
     f.crtc(0x40, 0x31);                   // enable the enhanced register file
+    CHECK_EQ(f.bus.read8(0xE0000000), 0x00); // VRAM is mapped by now
     f.bus.write8(0xE0000000, 0x5A);
     CHECK_EQ(f.s3.read_vram8(0), 0x5A);
     CHECK_EQ(f.bus.read8(0xE0000000), 0x5A);
@@ -1565,6 +1566,138 @@ TEST(s3_engine_image_transfer_bus_padding) {
     CHECK_EQ(f.bus.read16(0xF00086E8), 50);
 }
 
+// Monochrome (across the plane) setup used by the three tests below: a set
+// bit writes colour 5A through FRGD_MIX, a clear bit colour 00 through BKGD_MIX.
+static void mono_image_setup(Fix& f, u32 x, u32 y, u32 pcnt, u16 cmd) {
+    f.bus.write32(0xF000A2E8, 0x00000000);      // BKGD_COLOR 00
+    f.bus.write32(0xF000A6E8, 0x0000005A);      // FRGD_COLOR 5A
+    f.bus.write16(0xF000B6E8, 0x0007);          // background colour, NEW
+    f.bus.write16(0xF000BAE8, 0x0027);          // foreground colour, NEW
+    f.bus.write32(0xF0008140, 0x0000A080);      // CPU data selects the mix
+    f.bus.write32(0xF0008100, (x << 16) | y);        // ALT_CURXY: X in the high word
+    f.bus.write32(0xF0008148, pcnt);
+    f.bus.write16(0xF0008118, cmd);
+}
+
+// Pixel px of a 16-bit monochrome word written with BYTE SWP = 1 (low byte
+// first, MSB first inside each byte): fg for a set bit, bg for a clear one.
+static void check_mono_pixel(Fix& f, u32 x, u32 y, u16 bits, u32 px, u32 fg, u32 bg) {
+    const u8 byte = px < 8 ? u8(bits) : u8(bits >> 8);
+    const bool set = ((byte >> u32(7 - (px & 7u))) & 1u) != 0;
+    CHECK_EQ(f.s3.read_vram8(u32(y * 640 + x + px)), set ? fg : bg);
+}
+
+TEST(s3_engine_image_transfer_line_ends_with_its_last_pixel) {
+    Fix f;
+    f.set_bar_windows();
+    f.linear_mode(8);
+    (void)f.s3.frame();
+    // Windows 95 s3.drv (02ef:1d27) draws a 16x16 monochrome image with BUS
+    // SIZE = 32 and one 16-bit word per line: the two bytes hold all sixteen
+    // pixels of the line, so nothing has to be padded (Section 18-16: all
+    // doubleword bits beyond the image rectangle width are discarded).
+    static constexpr u16 mask[16] = {
+        0xFFFF, 0x03FC, 0x01F8, 0x01F0, 0x01F0, 0x01F0, 0x01F0, 0x01F0,
+        0x00F0, 0x00F0, 0x00E0, 0x00E0, 0x01C0, 0x0380, 0x0780, 0xFFFF,
+    };
+    mono_image_setup(f, 40, 50, (15u << 16) | 15u, 0x55B3);
+    for (int row = 0; row < 16; ++row) {
+        f.bus.write16(0xF0000000, mask[row]);    // one word, not a doubleword
+        // Every line but the last leaves the graphics engine busy.
+        CHECK_EQ(f.rr(0x9AE8) & 0x0200u, row == 15 ? 0u : 0x0200u);
+    }
+    for (int row = 0; row < 16; ++row)
+        for (int px = 0; px < 16; ++px) check_mono_pixel(f, 40, u32(50 + row), mask[row], u32(px), 0x5A, 0x00);
+    // BUS SIZE 10 leaves the position one pixel below the lower-left corner.
+    CHECK_EQ(f.bus.read16(0xF00086E8), 40);
+    CHECK_EQ(f.bus.read16(0xF00082E8), 66);
+}
+
+TEST(s3_engine_image_transfer_narrow_writes_in_32bit_bus) {
+    Fix f;
+    f.set_bar_windows();
+    f.linear_mode(8);
+    (void)f.s3.frame();
+    // The driver's line loops write cx/4 doublewords and the remainder as
+    // one byte (cx % 4 == 1) or one word (cx % 4 == 2) -- 8x2 image, one
+    // byte per line.
+    mono_image_setup(f, 40, 50, (7u << 16) | 1u, 0x55B3);
+    f.bus.write8(0xF0000000, 0xF0);
+    CHECK((f.rr(0x9AE8) & 0x0200u) != 0u);
+    f.bus.write8(0xF0000000, 0x0F);
+    CHECK_EQ(f.rr(0x9AE8) & 0x0200u, 0u);
+    for (int px = 0; px < 8; ++px) {
+        check_mono_pixel(f, 40, 50, u16(0x00F0), u32(px), 0x5A, 0x00);   // F0: 4 set, 4 clear
+        check_mono_pixel(f, 40, 51, u16(0x000F), u32(px), 0x5A, 0x00);   // 0F: 4 clear, 4 set
+    }
+    // 40x2 image: a doubleword followed by a byte per line.
+    mono_image_setup(f, 40, 60, (39u << 16) | 1u, 0x55B3);
+    f.bus.write32(0xF0000000, 0xFFFFFFFF);
+    CHECK((f.rr(0x9AE8) & 0x0200u) != 0u);
+    f.bus.write8(0xF0000000, 0xF0);
+    f.bus.write32(0xF0000000, 0x00000000);
+    f.bus.write8(0xF0000000, 0x0F);
+    CHECK_EQ(f.rr(0x9AE8) & 0x0200u, 0u);
+    for (int px = 0; px < 40; ++px) {
+        const u32 word0 = px < 32 ? 0xFFFFFFFFu : (0xF0u << 24);
+        const u32 word1 = px < 32 ? 0x00000000u : (0x0Fu << 24);
+        const u32 shift = px < 32 ? u32(31 - px) : u32(31 - (px - 32));
+        CHECK_EQ(f.s3.read_vram8(u32(60 * 640 + 40 + px)), ((word0 >> shift) & 1u) ? 0x5A : 0x00);
+        CHECK_EQ(f.s3.read_vram8(u32(61 * 640 + 40 + px)), ((word1 >> shift) & 1u) ? 0x5A : 0x00);
+    }
+    CHECK_EQ(f.bus.read16(0xF00082E8), 62);
+}
+
+TEST(s3_engine_image_transfer_padding_is_discarded_per_line) {
+    Fix f;
+    f.set_bar_windows();
+    f.linear_mode(8);
+    (void)f.s3.frame();
+    // 24x3 image fed as one doubleword per line: the fourth byte of each
+    // doubleword is padding and must not leak into the next line.
+    mono_image_setup(f, 40, 50, (23u << 16) | 2u, 0x55B3);
+    f.bus.write32(0xF0000000, 0x00FFFFFF);      // FF FF FF, pad 00
+    f.bus.write32(0xF0000000, 0xFF000000);      // 00 00 00, pad FF
+    CHECK((f.rr(0x9AE8) & 0x0200u) != 0u);
+    f.bus.write32(0xF0000000, 0xFF0000F0);      // F0 00 00, pad FF
+    CHECK_EQ(f.rr(0x9AE8) & 0x0200u, 0u);
+    for (int px = 0; px < 24; ++px) {
+        CHECK_EQ(f.s3.read_vram8(u32(50 * 640 + 40 + px)), 0x5A);
+        CHECK_EQ(f.s3.read_vram8(u32(51 * 640 + 40 + px)), 0x00);
+        CHECK_EQ(f.s3.read_vram8(u32(52 * 640 + 40 + px)), px < 4 ? 0x5A : 0x00);
+    }
+    // A 16-bit bus pads to words: one byte of image plus one pad byte.
+    mono_image_setup(f, 40, 60, (7u << 16) | 0u, 0x53B3);
+    f.ww(0xE2E8, 0x00F0);                       // F0, pad 00
+    CHECK_EQ(f.rr(0x9AE8) & 0x0200u, 0u);
+    for (int px = 0; px < 8; ++px)
+        CHECK_EQ(f.s3.read_vram8(u32(60 * 640 + 40 + px)), px < 4 ? 0x5A : 0x00);
+}
+
+TEST(s3_engine_textured_line_ends_with_its_last_pixel) {
+    Fix f;
+    f.set_bar_windows();
+    f.linear_mode(8);
+    (void)f.s3.frame();
+    f.bus.write32(0xF000A2E8, 0x00000000);
+    f.bus.write32(0xF000A6E8, 0x0000005A);
+    f.bus.write16(0xF000B6E8, 0x0007);
+    f.bus.write16(0xF000BAE8, 0x0027);
+    f.bus.write32(0xF0008140, 0x0000A080);      // CPU supplies the mask bits
+    f.bus.write32(0xF0008100, (40u << 16) | 50u);
+    f.bus.write32(0xF00096E8, 15);              // 16 pixels
+    f.bus.write32(0xF0008AE8, 0);               // axial = 0
+    f.bus.write32(0xF0008EE8, 0);               // diagonal = 0
+    f.bus.write32(0xF00092E8, 0);               // error = 0
+    // Draw line, wait for data, 32-bit bus, +Y / X major / +X, draw, multi-pixel.
+    f.bus.write16(0xF0008118, 0x25B3);
+    f.bus.write16(0xF0000000, 0xFF00);          // the line fits in one word
+    CHECK_EQ(f.rr(0x9AE8) & 0x0200u, 0u);
+    for (int px = 0; px < 16; ++px)
+        CHECK_EQ(f.s3.read_vram8(u32(50 * 640 + 40 + px)), px < 8 ? 0x5A : 0x00);
+    CHECK_EQ(f.s3.read_vram8(u32(50 * 640 + 56)), 0x00);
+}
+
 TEST(s3_engine_rsf_word_access_to_32bit_colors) {
     Fix f;
     f.set_bar_windows();
@@ -1973,4 +2106,203 @@ TEST(s3_hw_cursor_words_are_msb_first) {
     CHECK_EQ(fr.pixels[50 * fr.stride + 100], 0x00665544u); // pixel 0: bg colour
     CHECK_EQ(fr.pixels[50 * fr.stride + 107], 0x00FF0000u); // pixel 7: transparent
     CHECK_EQ(fr.pixels[51 * fr.stride + 100], 0x0000FFFFu); // row 1 pixel 0: inverted
+}
+
+// ---------------------------------------------------------------------------
+// Windows 95 aperture banking (S3 display driver + VDD)
+// ---------------------------------------------------------------------------
+
+// A byte store standing in for a chipset window that shares its range with a
+// device mapping (the PAM shadow under the option ROM, the SMRAM/VGA window).
+struct ByteStore : MemoryDevice {
+    std::vector<u8> bytes;
+    explicit ByteStore(u32 size) : bytes(size, 0xA5) {}
+    u8 read8(u32 off) override { return off < bytes.size() ? bytes[off] : 0xFF; }
+    void write8(u32 off, u8 value) override { if (off < bytes.size()) bytes[off] = value; }
+};
+
+int regions_at(const Bus& bus, u32 base) {
+    int n = 0;
+    for (const auto& r : bus.regions()) n += int(r.base == base);
+    return n;
+}
+
+// Windows 95's S3 driver runs 8 bpp enhanced mode with the sequencer left
+// unchained (SR4 = 03h) and reaches the screen only through the 64 KiB window
+// at A0000h.  While GDI stores pixel bytes there the driver has CR58 = 10h
+// (linear addressing enabled, 64 KiB window) with CR59/CR5A = 000Ah and MMIO
+// off (CR53 = 00h); the VDD page-fault handler selects the 64 KiB page with
+// CR35/CR51.  The engine phase swaps to CR58 = 00h / CR53 = 10h.
+void windows95_aperture_mode(Fix& f) {
+    f.set_bar_windows();
+    f.unlock();
+    f.w(0x3C2, 0xEF);                       // RAM enable
+    f.crtc(0x40, 0x31);
+    f.crtc(0x31, 0x09);                     // CPU base offset + enhanced mapping
+    f.crtc(0x59, 0x00);
+    f.crtc(0x5A, 0x0A);                     // window position A0000h
+    f.crtc(0x53, 0x00);                     // MMIO off
+    f.crtc(0x6A, 0x00);                     // CR6A clear: CR35/CR51 select the page
+    f.crtc(0x58, 0x10);                     // linear addressing on, 64 KiB window
+    f.seq(0x02, 0x0F);
+    f.seq(0x04, 0x03);                      // unchained; odd/even mode selected
+    f.gfx(0x00, 0x00); f.gfx(0x01, 0x00); f.gfx(0x03, 0x00);
+    f.gfx(0x05, 0x40); f.gfx(0x06, 0x0E); f.gfx(0x08, 0xFF);
+}
+
+// CR31.3 (ENH MAP) forces doubleword addressing (Table 11-3): CPU byte N of
+// the A0000h window is byte N of the selected 64 KiB page.  The VGA odd/even
+// data path selected by SR4 = 03h does not apply to it.  A dword store that
+// went through that path landed halved in two planes of the page and twice
+// more in the planes above: the Start menu and every window Windows 95 drew
+// through the aperture came out as squeezed strips in the wrong rows.
+TEST(s3_windows95_banked_aperture_is_byte_linear) {
+    Fix f;
+    windows95_aperture_mode(f);
+    u32 tag = 0x40302010u;
+    for (u32 bank = 0; bank < 8; ++bank) {
+        f.crtc(0x35, u8(bank));             // what the VDD page-fault handler writes
+        f.crtc(0x51, 0x00);
+        f.bus.write32(0xA0000 + 0x7020u, tag);
+        f.bus.write16(0xA0000 + 0x0420u, u16(tag >> 16));
+        const u32 page = bank << 16;
+        CHECK_EQ(f.s3.read_vram8(page + 0x7020u), u8(tag));
+        CHECK_EQ(f.s3.read_vram8(page + 0x7021u), u8(tag >> 8));
+        CHECK_EQ(f.s3.read_vram8(page + 0x7022u), u8(tag >> 16));
+        CHECK_EQ(f.s3.read_vram8(page + 0x7023u), u8(tag >> 24));
+        CHECK_EQ(f.s3.read_vram8(page + 0x0420u), u8(tag >> 16));
+        CHECK_EQ(f.s3.read_vram8(page + 0x0421u), u8(tag >> 24));
+        CHECK_EQ(f.bus.read32(0xA0000 + 0x7020u), tag);
+        tag += 0x03030303u;
+    }
+    // Bits 19-18 of the page number come from CR51 bits 3-2.
+    f.crtc(0x35, 0x04);
+    f.crtc(0x51, 0x04);                     // page 20
+    f.bus.write8(0xA0000 + 0x10u, 0x77);
+    CHECK_EQ(f.s3.read_vram8((20u << 16) | 0x10u), 0x77);
+
+    // Every byte of the window is one byte of one page: nothing is duplicated
+    // into the other planes or pages.
+    u32 written = 0;
+    for (u32 i = 0; i < 4u * MB; ++i) written += u32(f.s3.read_vram8(i) != 0);
+    CHECK_EQ(written, 8u * 6u + 1u);
+}
+
+// CR58.4 ENB LA: "0 = Disable linear addressing (Default)".  A programmed
+// window position alone does not decode; the window must also not stay mapped
+// once the driver clears the bit.
+TEST(s3_linear_window_decodes_only_while_enabled) {
+    Fix f;
+    f.set_bar_windows();
+    f.unlock();
+    f.crtc(0x40, 0x31);
+    f.crtc(0x58, 0x01);                     // LAW size 1 MiB, enable bit clear
+    CHECK_EQ(f.bus.read8(0xE0000000), 0xFF);
+    f.bus.write8(0xE0000000, 0x5A);
+    CHECK_EQ(f.s3.read_vram8(0), 0x00);
+
+    f.crtc(0x58, 0x01 + 0x10);              // ENB LA
+    f.bus.write8(0xE0000000, 0x5A);
+    CHECK_EQ(f.s3.read_vram8(0), 0x5A);
+    CHECK_EQ(f.bus.read8(0xE0000000), 0x5A);
+
+    f.crtc(0x58, 0x01);                     // disabled again
+    CHECK_EQ(f.bus.read8(0xE0000000), 0xFF);
+
+    // 4AE8h bit 4 is ORed with CR58 bit 4.
+    f.w(0x4AE8, 0x10);
+    CHECK_EQ(f.bus.read8(0xE0000000), 0x5A);
+    f.w(0x4AE8, 0x00);
+    CHECK_EQ(f.bus.read8(0xE0000000), 0xFF);
+}
+
+// CR58: "Enabling linear addressing disables access to the A000H-AFFFH region
+// unless banking is enabled via bit 0 of CR31, the window size is set to 64K
+// via bits 1-0 of this register and A000H is specified as the base in
+// CR59-5A."  That is the configuration Windows 95 works in, so A0000h-AFFFFh
+// is one decode - the aperture with its page register and its MMIO overlay -
+// and the linear window must not be laid over it as a second region.  Two
+// regions at one base are resolved by sort order: after a snapshot load the
+// window won, and every aperture access went to page 0 as plain VRAM while
+// the engine never saw a command.
+TEST(s3_64k_window_at_a0000_keeps_the_aperture_decode) {
+    Fix f;
+    const int aperture_regions = regions_at(f.bus, 0xA0000);
+    f.linear_mode(8);                        // 640x480x8, BAR windows
+    (void)f.s3.frame();
+    f.w(0x4AE8, 0x01);                       // enhanced functions only: LA follows CR58
+    f.crtc(0x59, 0x00);
+    f.crtc(0x5A, 0x0A);                      // the position Windows 95 programs
+    f.crtc(0x6A, 0x00);
+    f.crtc(0x53, 0x10);                      // MMIO on: engine phase
+    f.crtc(0x58, 0x10);                      // linear addressing on: 64 KiB window
+    CHECK_EQ(regions_at(f.bus, 0xA0000), aperture_regions);
+    CHECK_EQ(regions_at(f.bus, 0xE0000000), 0);
+
+    // Engine phase: the enhanced registers through the A0000h overlay
+    // (A0000h + register offset, Table 13-1).
+    f.crtc(0x58, 0x00);
+    CHECK_EQ(regions_at(f.bus, 0xA0000), aperture_regions);
+    f.bus.write16(0xA86E8, 0x0123);
+    CHECK_EQ(f.rr(0x86E8), 0x0123);
+    f.bus.write32(0xAA2E8, 0x00000022);
+    f.bus.write32(0xAA6E8, 0x00000011);
+    f.bus.write32(0xA8134, 0x00270007);      // fg mix NEW, bg mix NEW
+    f.bus.write32(0xA8140, 0x0000A000);      // pixel control: fg mix always
+    f.bus.write32(0xAAAE8, 0xFFFFFFFF);      // write mask
+    f.bus.write32(0xA8148, (3u << 16) | 3u); // width-1, height-1
+    f.bus.write32(0xA8100, (10u << 16) | 20u);
+    f.bus.write16(0xA8118, 0x40B1);          // rectangle fill
+    for (int y = 0; y < 4; ++y)
+        for (int x = 0; x < 4; ++x)
+            CHECK_EQ(f.s3.read_vram8(u32((20 + y) * 640 + 10 + x)), 0x11);
+
+    // Banked phase: the same range is the window into the selected page.
+    f.crtc(0x58, 0x10);
+    f.crtc(0x53, 0x00);
+    f.seq(0x04, 0x03);
+    f.crtc(0x35, 0x06);
+    f.bus.write32(0xA0000 + 0x7020u, 0x11223344u);
+    CHECK_EQ(f.s3.read_vram8(0x67020u), 0x44);
+    CHECK_EQ(f.s3.read_vram8(0x67023u), 0x11);
+    CHECK_EQ(f.s3.read_vram8(0x07020u), 0x00);
+
+    // A non-zero CR6A overrides the old CPU base bits (CR6A description).
+    f.crtc(0x6A, 0x02);
+    f.bus.write8(0xA0000 + 0x1234u, 0x99);
+    CHECK_EQ(f.s3.read_vram8(0x21234u), 0x99);
+    f.crtc(0x6A, 0x00);
+}
+
+// Bus::unmap() removes every region overlapping its range.  The S3 maps its
+// option ROM under the PAM shadow window at C0000h and moves its BAR windows
+// over ranges other decodes may own, so it may only take its own mapping away.
+TEST(s3_unmapping_windows_spares_overlapping_regions) {
+    Fix f;
+    ByteStore shadow(0x40000);
+    f.bus.map_mmio(0xC0000, 0x40000, &shadow, "PAM BIOS shadow");
+    std::vector<u8> rom(0x8000, 0x90);
+    rom[0] = 0x55;
+    rom[1] = 0xAA;
+    f.s3.load_option_rom(rom);
+    f.s3.config_write32(0x30, 0x000C0001u);
+    CHECK_EQ(f.bus.read8(0xC0000), 0x55);   // option ROM decode
+    CHECK_EQ(f.bus.read8(0xC8000), 0xA5);   // system part of the shadow window
+    f.s3.config_write32(0x30, 0x00000000u); // decode disabled
+    CHECK_EQ(f.bus.read8(0xC0000), 0xA5);
+    CHECK_EQ(f.bus.read8(0xC7FFF), 0xA5);
+
+    ByteStore bus_master(0x200000);
+    f.bus.map_mmio(0xDFF00000, 0x200000, &bus_master, "bus master window");
+    f.set_bar_windows();
+    f.bus.write8(0xE0000000, 0x33);         // not decoded by the S3
+    f.unlock();
+    f.crtc(0x40, 0x31);
+    f.crtc(0x58, 0x13);                     // 4 MiB window at BAR0
+    f.bus.write8(0xE0000000, 0x5A);
+    CHECK_EQ(f.s3.read_vram8(0), 0x5A);
+    f.s3.config_write32(0x10, 0xE4000000u); // BAR0 moved (64 MiB aligned)
+    CHECK_EQ(f.bus.read8(0xE0000000), 0x33); // the other decode is still there
+    CHECK_EQ(f.s3.read_vram8(0), 0x5A);
+    CHECK_EQ(f.bus.read8(0xE4000000), 0x5A);
 }

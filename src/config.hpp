@@ -98,6 +98,7 @@ struct SystemConfig {
     // queues a press at the most recent --key-at time (default type_delay).
     std::vector<std::pair<double, std::string>> scripted_keys;
     double key_at = -1.0;
+    double key_hold = 0.0; // seconds a scripted combo stays down (0 = at once)
     bool dump_pcs = false;
     bool dump_control = false;
     bool stop_mkdir = false;

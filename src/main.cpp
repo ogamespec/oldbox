@@ -178,9 +178,10 @@ int main(int argc, char** argv) {
                 machine.type_text(cli.config.type_text);
                 break;
             case 4: // press a key combo (console `key` syntax)
-                press_key_combo(machine, ev.combo);
+                press_key_combo(machine, ev.combo, cli.config.key_hold);
+                // The press itself advanced emulated time by the hold.
                 run_slice(0.1);
-                now += 0.1;
+                now += 0.1 + cli.config.key_hold;
                 break;
             default: break;
             }

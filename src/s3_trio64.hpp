@@ -86,9 +86,11 @@ public:
     // Memory windows (mapped by Machine through the PCI BARs).
     class Window : public MemoryDevice {
     public:
-        // linear: PCI BAR0, direct VRAM bytes (no VGA raster ops).
+        // linear: PCI BAR0, direct VRAM bytes (no VGA raster ops); decodes
+        //         only while linear addressing is enabled (CR58.4 / 4AE8.4).
         // mmio:   PCI BAR1, pixel-transfer area plus enhanced registers.
         // legacy: 0xA0000-0xBFFFF VGA aperture with the full planar data path.
+        //         A 64 KiB linear window positioned at A0000h is this window.
         enum Kind { linear, mmio, legacy };
         Window(S3Trio64& owner, Kind kind) : owner_(owner), kind_(kind) {}
         u8 read8(u32 off) override;
@@ -298,7 +300,11 @@ private:
     // ---- PCI / linear window ----
     void sync_bar_from_crtc();
     [[nodiscard]] u32 law_size() const;
+    [[nodiscard]] u32 law_base() const;
     [[nodiscard]] u32 linear_page_offset() const;
+    void map_option_rom();
+    // Removes the device's own bus mappings and nothing that overlaps them.
+    void release_mappings();
 
     // ---- VGA/S3 register file ----
     void engine_reset();
@@ -324,6 +330,10 @@ private:
     void engine_trapezoid4(u16 cmd);
     void engine_trapezoid_bres(u16 cmd);
     void engine_image_transfer(u16 cmd);
+    // Bytes a CPU-fed line of `bits` pixels takes from the pixel stream
+    // (0 = the line has not fully arrived yet).
+    [[nodiscard]] std::size_t stream_line_cost(u32 bits, unsigned unit, bool byte_units) const;
+    static void stream_swap_units(std::vector<u8>& data, unsigned unit, bool partial_units);
     void engine_fill_span(int y, int x0, int x1, u16 cmd, bool pattern, int pat_x, int pat_y);
     [[nodiscard]] u32 engine_read_pixel(int x, int y, bool dst = false) const;
     void engine_write_pixel(int x, int y, u32 value);
@@ -360,7 +370,9 @@ private:
     void map_linear_window();
     void map_mmio_window();
     [[nodiscard]] bool screen_enabled() const;
+    [[nodiscard]] u32 cpu_page() const;
     [[nodiscard]] u32 cpu_base() const;
+    [[nodiscard]] bool dword_addressing() const;
     [[nodiscard]] u32 display_start_word() const;
     [[nodiscard]] u32 plane_base(int plane) const;
     [[nodiscard]] u32 plane_addr(int plane, u32 off) const;

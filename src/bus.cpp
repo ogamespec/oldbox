@@ -74,6 +74,13 @@ void Bus::unmap_device(u32 base, u32 size, MemoryDevice* device) {
     cached_region_ = nullptr;
     rebuild_fast_map();
 }
+void Bus::unmap_rom(u32 base, u32 size, const u8* host) {
+    regions_.erase(std::remove_if(regions_.begin(), regions_.end(), [&](const auto& r) {
+        return r.device == nullptr && r.readonly && r.ram == host && r.base == base && r.size == size;
+    }), regions_.end());
+    cached_region_ = nullptr;
+    rebuild_fast_map();
+}
 void Bus::map_io(u16 base, u16 size, IoDevice* device, const char* name) {
     for (u32 i = 0; i < size; ++i) {
         const u32 p = u32(base) + i;

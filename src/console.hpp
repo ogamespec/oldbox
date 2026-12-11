@@ -9,9 +9,10 @@ class Machine;
 
 // Presses a "+"-joined key combo with the console `key` syntax (for example
 // "alt+l" or "ctrl+alt+del"): all named keys go down, then up in reverse
-// order, through the 8042 model.  Shared by the console `key` command and the
-// --key command-line scripting option.
-void press_key_combo(Machine& machine, std::string_view combo);
+// order, through the 8042 model.  `hold` keeps them down for that many
+// emulated seconds first (0 = release at once).  Shared by the console `key`
+// command and the --key command-line scripting option.
+void press_key_combo(Machine& machine, std::string_view combo, double hold = 0.0);
 
 // Text command console for a running machine ("CLI").  It is deliberately
 // frontend-independent: the SDL window renders log() in an overlay and feeds

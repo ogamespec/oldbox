@@ -747,14 +747,10 @@ private:
     }
     static void load_s3(S3Trio64& s, StateReader& r) {
         // Drop the live mappings first; the saved registers and BARs below
-        // recreate exactly the windows the guest had at save time.
-        if (s.linear_mapped_) s.bus_.unmap(s.linear_map_base_, s.linear_map_size_);
-        if (s.mmio_mapped_) s.bus_.unmap(s.mmio_map_base_, s.mmio_map_size_);
-        if (s.rom_mapped_) s.bus_.unmap(s.rom_map_base_, s.rom_map_size_);
-        s.linear_mapped_ = s.mmio_mapped_ = s.rom_mapped_ = false;
-        s.linear_map_base_ = s.linear_map_size_ = 0;
-        s.mmio_map_base_ = s.mmio_map_size_ = 0;
-        s.rom_map_base_ = s.rom_map_size_ = 0;
+        // recreate exactly the windows the guest had at save time.  Only the
+        // device's own mappings go: the aperture and PAM shadow windows that
+        // share those ranges belong to the machine.
+        s.release_mappings();
         load_pci_base(s, r);
         r.vec(s.vram_); r.vec(s.rom_);
         r.pod(s.frames_); r.pod(s.tick_acc_); r.pod(s.width_); r.pod(s.height_);
@@ -793,17 +789,9 @@ private:
         s.dirty_ = true;
         s.irq_asserted_ = false;
         s.update_irq();
-        s.linear_mapped_ = false;
-        s.mmio_mapped_ = false;
-        s.rom_mapped_ = false;
-        s.map_linear_window();
+        s.update_mapping();
         s.map_mmio_window();
-        if (s.rom_bar_ && !s.rom_.empty()) {
-            s.bus_.map_rom(s.rom_bar_, u32(s.rom_.size()), s.rom_.data(), "S3 option ROM");
-            s.rom_mapped_ = true;
-            s.rom_map_base_ = s.rom_bar_;
-            s.rom_map_size_ = u32(s.rom_.size());
-        }
+        s.map_option_rom();
     }
 
     static void save_ide_drive(const AtaController::IdeDrive& d, StateWriter& w) {

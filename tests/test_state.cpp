@@ -104,6 +104,64 @@ TEST(state_round_trip_restores_cpu_memory_and_devices) {
     std::error_code ec;
     std::filesystem::remove(path, ec);
 }
+
+// Windows 95 leaves the S3 with its 64 KiB linear window positioned at A0000h
+// (CR58 = 10h, CR59/CR5A = 000Ah, CR31 = 09h).  A snapshot taken in that
+// state was restored without the A0000h aperture: unmap()ing the window
+// before the restore also removed the overlapping SMRAM/VGA region, so every
+// aperture access then went to page 0 as plain VRAM and the engine never saw
+// a command through the A0000h overlay.
+TEST(state_load_keeps_the_vga_aperture_under_the_linear_window) {
+    const std::string bios = find_asset("assets/bios/EP-ZXA.bin");
+    if (bios.empty()) {
+        std::printf("[ SKIP ] state aperture: assets/bios/EP-ZXA.bin missing\n");
+        return;
+    }
+    const auto program = [](Machine& m) {
+        Bus& bus = m.bus();
+        auto out = [&](u16 port, u8 value) { bus.io_write8(port, value); };
+        auto crtc = [&](u8 index, u8 value) { out(0x3D4, index); out(0x3D5, value); };
+        out(0x3C2, 0xEF);
+        crtc(0x38, 0x48); crtc(0x39, 0xA5);
+        crtc(0x40, 0x31);
+        crtc(0x31, 0x09);                     // CPU base offset + enhanced mapping
+        crtc(0x59, 0x00); crtc(0x5A, 0x0A);   // window position A0000h
+        crtc(0x6A, 0x00); crtc(0x53, 0x00);   // MMIO off
+        crtc(0x58, 0x10);                     // linear addressing on, 64 KiB window
+        out(0x3C4, 0x02); out(0x3C5, 0x0F);
+        out(0x3C4, 0x04); out(0x3C5, 0x03);
+        out(0x3CE, 0x05); out(0x3CF, 0x40);
+        out(0x3CE, 0x06); out(0x3CF, 0x0E);
+        out(0x3CE, 0x08); out(0x3CF, 0xFF);
+    };
+    SystemConfig cfg = base_config(bios);
+    Machine a(cfg);
+    Machine b(cfg);
+    program(a);
+    a.bus().io_write8(0x3D4, 0x35);
+    a.bus().io_write8(0x3D5, 0x03);
+    a.bus().write32(0xA0000 + 0x7020u, 0x11223344u);
+    CHECK_EQ(a.s3().read_vram8(0x37020u), 0x44);
+
+    const std::string path = unique_state("aperture");
+    a.save_state(path);
+    b.load_state(path);
+    CHECK_EQ(b.s3().read_vram8(0x37020u), 0x44);
+
+    // The aperture still follows the page register...
+    b.bus().io_write8(0x3D4, 0x35);
+    b.bus().io_write8(0x3D5, 0x05);
+    b.bus().write32(0xA0000 + 0x10u, 0xAABBCCDDu);
+    CHECK_EQ(b.s3().read_vram8(0x50010u), 0xDD);
+    CHECK_EQ(b.s3().read_vram8(0x00010u), 0x00);
+    // ...and the engine phase still reaches the registers through A0000h.
+    b.bus().io_write8(0x3D4, 0x53);
+    b.bus().io_write8(0x3D5, 0x10);
+    b.bus().write16(0xA86E8, 0x0123);
+    CHECK_EQ(b.bus().io_read16(0x86E8), 0x0123);
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+}
 #endif  // RTL-speed test
 
 #ifndef OLDBOX_WITH_Z86

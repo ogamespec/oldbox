@@ -73,6 +73,8 @@ public:
     // happens to share the range is left untouched.  Used by the chipset to
     // add/remove the FDHC/TSEG PCI holes over the static RAM mapping.
     void unmap_device(u32 base, u32 size, MemoryDevice* device);
+    // Removes only the ROM mapping that map_rom(base, size, host, ...) created.
+    void unmap_rom(u32 base, u32 size, const u8* host);
     void map_io(u16 base, u16 size, IoDevice* device, const char* name);
     void unmap_io(u16 base, u16 size);
 
