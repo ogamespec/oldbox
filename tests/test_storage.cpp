@@ -510,7 +510,7 @@ TEST(atapi_inquiry_and_iso_read) {
 
     drop(path);
 }
-TEST(ata_pci_config_and_native_ports) {
+TEST(ata_pci_config_compat_channels) {
     const std::string path = make_image("ata_pci", 1024u * 1024);
     Bus bus(2u * 1024 * 1024);
     IrqLog irq;
@@ -521,32 +521,35 @@ TEST(ata_pci_config_and_native_ports) {
     CHECK_EQ(int(ata.device_id()), 0x7111);
     CHECK_EQ(int(ata.class_code()), 0x01);
     CHECK_EQ(int(ata.subclass()), 0x01);
-    CHECK_EQ(int(ata.config_read8(0x09)), 0x80); // bus-master capable
-    CHECK_EQ(int(ata.bar_size(0)), 8);
-    CHECK_EQ(int(ata.bar_size(1)), 4);
-    CHECK_EQ(int(ata.bar_size(2)), 8);
-    CHECK_EQ(int(ata.bar_size(3)), 4);
+    CHECK_EQ(int(ata.config_read8(0x09)), 0x80); // bus-master capable, ISA compat
 
-    // BAR sizing probes.
+    // Per the 82371AB datasheet (section 5.1) the IDE function has no
+    // channel BARs: offsets 10h-1Fh read as hardwired zero and ignore
+    // writes.  A movable BAR there makes the PCI arbiter treat the AT
+    // control block (e.g. 3F4h-3F7h) as a relocatable PCI window, which
+    // collides with the 82077AA floppy ports; Windows 95 then fails the
+    // resource assignment for the whole function and esdi_506.pdr aborts
+    // init on both channels, leaving no protected-mode IDE and no CDFS
+    // CD-ROM drive letter.
+    for (u8 off = 0x10; off <= 0x1c; off += 4) CHECK_EQ(ata.config_read32(off), 0u);
     ata.config_write32(0x10, 0xFFFFFFFFu);
-    CHECK_EQ(ata.config_read32(0x10), 0xFFFFFFF9u);
-    ata.config_write32(0x14, 0xFFFFFFFFu);
-    CHECK_EQ(ata.config_read32(0x14), 0xFFFFFFFDu);
+    ata.config_write32(0x14, 0x000003F4u);
+    ata.config_write32(0x1C, 0x00000374u);
+    for (u8 off = 0x10; off <= 0x1c; off += 4) CHECK_EQ(ata.config_read32(off), 0u);
 
-    // Switch to native decode and relocate all four BARs.
-    ata.config_write32(0x04, 0x00000005u); // I/O space + bus master
-    ata.config_write32(0x10, 0x00002000u);
-    ata.config_write32(0x14, 0x00002010u);
-    ata.config_write32(0x18, 0x00002100u);
-    ata.config_write32(0x1C, 0x00002110u);
+    // BMIA (20h-23h) is the only base address register: 16 I/O bytes.
+    CHECK_EQ(int(ata.bar_size(4)), 16);
+    ata.config_write32(0x20, 0xFFFFFFFFu);
+    CHECK_EQ(ata.config_read32(0x20), 0xFFFFFFF1u); // 16-byte BAR probe
     ata.config_write32(0x20, 0x00002200u);
+    ata.config_write32(0x04, 0x00000005u); // IOSE + BME
 
-    // IDENTIFY through the native primary command block.
-    bus.io_write8(0x2006, 0xA0);
-    const auto id = read_identify(bus, 0x2000);
+    // The command/control blocks stay at the compatibility addresses
+    // regardless of the BAR probe above; BMIA decodes while IOSE is set.
+    const auto id = read_identify(bus, 0x1F0);
     CHECK_EQ(identify_string(id.data(), 27, 20), std::string("OLDBOX VIRTUAL HDD"));
     CHECK_EQ(u32(id[60]) | (u32(id[61]) << 16), 2048u);
-    CHECK((bus.io_read8(0x2010) & 0x40) != 0); // native alternate status
+    CHECK((bus.io_read8(0x3F6) & 0x40) != 0); // alternate status
 
     // Bus-master register block is decoded, even though PIO is used.
     bus.io_write32(0x2204, 0x12345678u);
@@ -554,9 +557,10 @@ TEST(ata_pci_config_and_native_ports) {
     bus.io_write8(0x2202, 0x40); // drive 1 DMA capable bit
     CHECK_EQ(int(bus.io_read8(0x2202)), 0x40);
 
-    // Disabling I/O removes the native mapping but leaves compatibility mode.
+    // Disabling I/O removes the BMIA decode but compatibility-mode ports
+    // keep answering: the legacy ranges are not gated by PCICMD.IOSE.
     ata.config_write32(0x04, 0x00000000u);
-    CHECK_EQ(int(bus.io_read8(0x2007)), 0xFF);
+    CHECK_EQ(int(bus.io_read8(0x2204)), 0xFF);
     CHECK((bus.io_read8(0x1F7) & 0x40) != 0);
     drop(path);
 }

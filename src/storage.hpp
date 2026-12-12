@@ -107,7 +107,8 @@ public:
     void on_bar_written(u8 index, u32 value, u32 size) override;
     void pci_reset() override { reset(); }
 
-    // PCI configuration space (IDE decode enable / native BAR decode).
+    // PCI configuration space (IOSE gate for the BMIA window; the IDE
+    // function has no channel BARs — see 82371AB section 5.1).
     u8 config_read8(u8 off) override;
     u16 config_read16(u8 off) override;
     u32 config_read32(u8 off) override;

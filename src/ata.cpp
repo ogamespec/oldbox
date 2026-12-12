@@ -303,26 +303,18 @@ AtaController::AtaController(Bus& bus, IrqFn irq)
     : PciDevice(0x8086, 0x7111, 0x01, 0x01, 0x80, 0x01),
       bus_(bus), irq_(std::move(irq)) {
     set_name("PIIX4 IDE");
-    set_bar(0, 8, true);
-    set_bar(1, 4, true);
-    set_bar(2, 8, true);
-    set_bar(3, 4, true);
+    // Per the 82371AB datasheet (order 290552-001, section 5.1) the IDE
+    // function exposes exactly one base address register: BMIA, the 16-byte
+    // bus-master IDE interface at offsets 20h-23h.  There are no channel
+    // BARs: in the PIIX4 the command and control blocks are hardwired to the
+    // ISA compatibility ranges (1F0h/3F6h, 170h/376h) and are not reported
+    // as PCI resources.  Fictional relocatable channel BARs make the PCI
+    // arbiter treat e.g. 3F4h-3F7h as a movable PCI window, which collides
+    // with the 82077AA floppy range; Windows 95 then fails the resource
+    // assignment for the whole function and esdi_506.pdr (both channels)
+    // aborts init ("Init Failure esdi_506.pdr" in BOOTLOG.TXT), leaving no
+    // protected-mode IDE and no CDFS CD-ROM drive letter.
     set_bar(4, 16, true);
-
-    // Compatibility-mode defaults. The command block BARs point at the legacy
-    // ranges; the control BARs use the AT control block at 0x3F6/0x376.
-    auto set_default_bar = [&](int idx, u32 addr) {
-        bars_[idx] = addr | 1u;
-        cfg_[0x10 + idx * 4 + 0] = u8(bars_[idx]);
-        cfg_[0x10 + idx * 4 + 1] = u8(bars_[idx] >> 8);
-        cfg_[0x10 + idx * 4 + 2] = u8(bars_[idx] >> 16);
-        cfg_[0x10 + idx * 4 + 3] = u8(bars_[idx] >> 24);
-    };
-    set_default_bar(0, kPrimaryCmd);
-    set_default_bar(1, kPrimaryCtrl);
-    set_default_bar(2, kSecondaryCmd);
-    set_default_bar(3, kSecondaryCtrl);
-    set_default_bar(4, 0); // Bus-master interface, assigned by the BIOS.
 
     cfg_[6] = 0x80;  // medium DEVSEL timing + fast back-to-back
     cfg_[7] = 0x02;
@@ -370,6 +362,14 @@ AtaController::~AtaController() {
 
 u8 AtaController::config_read8(u8 off) {
     switch (off) {
+    case 0x10: case 0x11: case 0x12: case 0x13:
+    case 0x14: case 0x15: case 0x16: case 0x17:
+    case 0x18: case 0x19: case 0x1a: case 0x1b:
+    case 0x1c: case 0x1d: case 0x1e: case 0x1f:
+        // No channel BARs exist on the PIIX4 IDE function (82371AB section
+        // 5.1); the header is hardwired to zero between HEDT (0Eh) and BMIA
+        // (20h).  Writes to this window are also ignored.
+        return 0;
     case 0x04: return u8(cfg_[0x04] & 0x05u); // IOSE + BME only
     case 0x05: return 0;
     case 0x06: return 0x80; // FBC = 1
@@ -409,6 +409,7 @@ u32 AtaController::config_read32(u8 off) {
 }
 
 void AtaController::config_write8(u8 off, u8 value) {
+    if (off >= 0x10 && off <= 0x1f) return; // no channel BARs (see config_read8)
     switch (off) {
     case 0x04:
         cfg_[0x04] = u8(value & 0x05u);
@@ -438,6 +439,7 @@ void AtaController::config_write8(u8 off, u8 value) {
 }
 
 void AtaController::config_write16(u8 off, u16 value) {
+    if (off >= 0x10 && off <= 0x1f) return; // no channel BARs (see config_read8)
     if (off == 0x04) value &= 0x0005;
     if (off >= 0x40 && off <= 0x4b) {
         config_write8(off, u8(value));
@@ -455,6 +457,7 @@ void AtaController::config_write16(u8 off, u16 value) {
 }
 
 void AtaController::config_write32(u8 off, u32 value) {
+    if ((off & 0xfcu) >= 0x10 && (off & 0xfcu) <= 0x1c) return; // no channel BARs
     if ((off & 0xfcu) == 0x04) {
         value = (value & 0x00000005u) | (config_read32(0x04) & 0xFFFF0000u);
     }
@@ -481,37 +484,22 @@ void AtaController::unmap_bar(int idx) {
 }
 
 void AtaController::map_bar(int idx) {
-    static constexpr u16 cmd_legacy[2] = {kPrimaryCmd, kSecondaryCmd};
-    static constexpr u16 ctrl_aligned[2] = {0x3F4, 0x374};
+    if (idx != 4) return; // only the bus-master interface (BMIA) is a real BAR
     unmap_bar(idx);
     if (!io_enabled_) return;
-    u16 addr = 0;
-    u16 size = 0;
-    if (idx < 4) {
-        addr = u16(bars_[idx] & ~3u);
-        size = u16(idx & 1 ? 4 : 8);
-        if (addr == 0) return;
-        if ((idx & 1) == 0) {
-            if (addr == cmd_legacy[idx / 2]) return;
-        } else {
-            if (addr == ctrl_aligned[idx / 2]) return;
-        }
-    } else {
-        addr = u16(bars_[4] & ~3u);
-        size = 16;
-        if (addr == 0) return;
-    }
-    bus_.map_io(addr, size, this, "PIIX4 IDE native");
+    const u16 addr = u16(bars_[4] & ~3u);
+    if (addr == 0) return;
+    bus_.map_io(addr, 16, this, "PIIX4 IDE bus master");
     mapped_bar_[idx] = addr;
-    mapped_size_[idx] = size;
+    mapped_size_[idx] = 16;
 }
 
 void AtaController::remap_bars() {
-    for (int i = 0; i < 5; ++i) map_bar(i);
+    map_bar(4);
 }
 
 void AtaController::on_bar_written(u8 index, u32 /*value*/, u32 /*size*/) {
-    if (index < 5) map_bar(index);
+    if (index == 4) map_bar(index);
 }
 
 // ---------------------------------------------------------------------------
@@ -590,6 +578,9 @@ void AtaController::tick(u64 cpu_cycles) {
 
 AtaController::Channel* AtaController::channel_for_port(u16 port, u16& reg, int& drive, bool& control) {
     control = false;
+    // The PIIX4 IDE command and control blocks are hardwired to the ISA
+    // compatibility ranges (82371AB section 5.1); there are no relocatable
+    // channel BARs to dispatch on.
     for (int i = 0; i < 2; ++i) {
         const u16 cb = (i == 0) ? kPrimaryCmd : kSecondaryCmd;
         const u16 ctl = (i == 0) ? kPrimaryCtrl : kSecondaryCtrl;
@@ -603,25 +594,6 @@ AtaController::Channel* AtaController::channel_for_port(u16 port, u16& reg, int&
             control = true;
             drive = channels_[i].selected;
             return &channels_[i];
-        }
-    }
-    if (io_enabled_) {
-        for (int i = 0; i < 2; ++i) {
-            const u16 cb = u16(bars_[i * 2] & ~3u);
-            const u16 ctl = u16(bars_[i * 2 + 1] & ~3u);
-            const u16 legacy_ctl = (i == 0) ? 0x3F4 : 0x374;
-            if (cb != 0 && cb != ((i == 0) ? kPrimaryCmd : kSecondaryCmd) &&
-                port >= cb && port < u16(cb + 8)) {
-                reg = u16(port - cb);
-                drive = channels_[i].selected;
-                return &channels_[i];
-            }
-            if (ctl != 0 && ctl != legacy_ctl && port >= ctl && port < u16(ctl + 4)) {
-                reg = u16(port - ctl);
-                control = true;
-                drive = channels_[i].selected;
-                return &channels_[i];
-            }
         }
     }
     return nullptr;
@@ -2612,9 +2584,8 @@ std::string AtaController::status() const {
     };
     std::ostringstream o;
     o << "PIIX4 IDE 8086:7111 class 0101 irq 14/15\n";
-    o << std::format("  BAR0={:04x} BAR1={:04x} BAR2={:04x} BAR3={:04x} BAR4={:04x} {}\n",
-                     bars_[0] & ~3u, bars_[1] & ~3u, bars_[2] & ~3u, bars_[3] & ~3u,
-                     bars_[4] & ~3u, io_enabled_ ? "native-io" : "compat");
+    o << std::format("  ports 1f0/3f6 170/376 (compat), BAR4(BMIA)={:04x} {}\n",
+                     bars_[4] & ~3u, io_enabled_ ? "io-on" : "io-off");
     o << std::format("  pri master: {}\n  pri slave : {}\n",
                      describe(channels_[0].drives[0]), describe(channels_[0].drives[1]));
     o << std::format("  sec master: {}\n  sec slave : {}\n",
