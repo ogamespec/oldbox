@@ -327,6 +327,35 @@ TEST(voodoo_solid_triangle_frame_and_swap) {
     CHECK_EQ((g.voodoo.status() >> 10) & 3u, 1u);
 }
 
+TEST(voodoo_display_swap_generation_tracks_visible_swaps) {
+    Bus bus(16u * 1024u * 1024u);
+    Voodoo v(bus, 2);
+    const u64 initial_generation = v.display_swap_generation();
+    v.write_reg(0x128, 0); // Swap while VGA passthrough is selected.
+    CHECK_EQ(v.frames(), 1u);
+    CHECK_EQ(v.display_swap_generation(), initial_generation);
+
+    v.write_reg(0x210, 0); // Select Voodoo output for the next swap.
+    CHECK(!v.output_active());
+    CHECK_EQ(v.display_swap_generation(), initial_generation);
+    v.write_reg(0x128, 0);
+    CHECK(v.output_active());
+    CHECK_EQ(v.display_swap_generation(), initial_generation + 1);
+
+    v.tick(4'000'000);
+    CHECK_EQ(v.frames(), 3u);
+    CHECK_EQ(v.display_swap_generation(), initial_generation + 1);
+    v.write_reg(0x128, 0);
+    CHECK_EQ(v.display_swap_generation(), initial_generation + 2);
+
+    v.reset();
+    CHECK_EQ(v.frames(), 0u);
+    CHECK_EQ(v.display_swap_generation(), initial_generation + 2);
+    v.write_reg(0x210, 0);
+    v.write_reg(0x128, 0);
+    CHECK_EQ(v.display_swap_generation(), initial_generation + 3);
+}
+
 TEST(voodoo_relative_buffers_keep_back_draws_off_scanout_until_swap) {
     Gpu g;
     g.voodoo.write_reg(0x148, 0xff0000);
@@ -773,6 +802,79 @@ TEST(voodoo_video_dimensions) {
     CHECK_EQ(g.pixel(10, 10), 0x000000ffu);
 }
 
+TEST(voodoo_programmed_geometry_covers_last_column_and_line) {
+    constexpr u32 dimensions = (480u << 16) | 639u;
+    constexpr u32 init1 = 10u << 4;
+    constexpr u32 init2 = 150u << 11;
+    for (const u32 last : {0x20cu, 0x214u, 0x218u}) {
+        Gpu g;
+        for (const auto [reg, value] : std::array{
+                 std::pair{0x20cu, dimensions}, std::pair{0x214u, init1}, std::pair{0x218u, init2}}) {
+            if (reg != last) g.voodoo.write_reg(reg, value);
+        }
+        g.voodoo.write_reg(last, last == 0x20cu ? dimensions : last == 0x214u ? init1 : init2);
+        CHECK_EQ(g.voodoo.read_reg(0x20c), dimensions);
+        CHECK_EQ(g.voodoo.read_reg(0x214), init1);
+        CHECK_EQ(g.voodoo.read_reg(0x218), init2);
+        CHECK_EQ(g.voodoo.frame().width, 640);
+        CHECK_EQ(g.voodoo.frame().height, 480);
+        CHECK_EQ(g.voodoo.frame().stride, 640);
+
+        g.set_clip(639, 640, 479, 480);
+        g.voodoo.write_reg(0x148, 0x00ff00u);
+        g.voodoo.write_reg(0x124, 0);
+        g.swap();
+        CHECK_EQ(g.pixel(639, 479), 0x00ff00u);
+        CHECK_EQ(g.pixel(638, 479), 0u);
+        CHECK_EQ(g.pixel(639, 478), 0u);
+
+        const auto serial = g.voodoo.frame().serial;
+        g.voodoo.write_reg(0x214, init1);
+        g.voodoo.write_reg(0x218, init2);
+        CHECK_EQ(g.voodoo.frame().serial, serial);
+        CHECK_EQ(g.pixel(639, 479), 0x00ff00u);
+        CHECK_EQ((g.voodoo.status() >> 10) & 3u, 1u);
+    }
+}
+
+TEST(voodoo_programmed_geometry_keeps_literal_extents_without_both_matches) {
+    Gpu g;
+    g.voodoo.write_reg(0x20c, (480u << 16) | 639u);
+    g.voodoo.write_reg(0x214, 10u << 4);
+    // Aligned fallback spacing happens to match the wide plane.
+    CHECK_EQ(g.voodoo.frame().width, 639);
+    g.set_clip(0, 640, 0, 480);
+    g.voodoo.write_reg(0x218, 151u << 11);
+    CHECK_EQ(g.voodoo.frame().width, 639);
+    g.voodoo.write_reg(0x214, 9u << 4);
+    g.voodoo.write_reg(0x218, 150u << 11);
+    CHECK_EQ(g.voodoo.frame().width, 639);
+    g.voodoo.write_reg(0x214, 10u << 4);
+    g.voodoo.write_reg(0x20c, (480u << 16) | 640u);
+    CHECK_EQ(g.voodoo.frame().width, 640);
+}
+
+TEST(voodoo_programmed_geometry_drains_old_pitch_and_keeps_explicit_clip) {
+    Gpu g;
+    g.voodoo.write_reg(0x20c, (32u << 16) | 127u);
+    g.voodoo.write_reg(0x214, 2u << 4);
+    g.set_clip(0, 127, 1, 2); // Right equals the synthesized narrow default.
+    g.fbz(1u << 9);          // RGB writes to the front buffer.
+    g.voodoo.write_reg(0x148, 0xff0000u);
+    g.voodoo.write_reg(0x124, 0);
+    CHECK_EQ(g.voodoo.raster_stats().batches, 0u);
+
+    // Two pages are also the old fallback stride. The pitch alone changes.
+    g.voodoo.write_reg(0x218, 2u << 11);
+    CHECK_EQ(g.voodoo.frame().width, 128);
+    CHECK_EQ(g.voodoo.raster_stats().batches, 1u);
+    CHECK_EQ(g.voodoo.read_reg(0x118), 127u);
+    CHECK_EQ(g.voodoo.read_reg(0x11c), (1u << 16) | 2u);
+    // The queued fill began at row 1 with the old physical pitch.
+    CHECK_EQ(g.voodoo.read16(0x400000u + 127u * 2), 0xf800u);
+    CHECK_EQ(g.voodoo.read16(0x400000u + 126u * 2), 0u);
+}
+
 TEST(voodoo_passthrough_and_init_enable) {
     Bus bus(16u * 1024u * 1024u);
     Voodoo v(bus, 2);
@@ -1043,6 +1145,79 @@ TEST(voodoo_texture_bilinear_wraps_coordinates_and_texture_memory) {
         textured_triangle(g);
         g.swap();
         CHECK_EQ(g.pixel(5, 5), 0x00bdffbdu);
+    }
+}
+
+TEST(voodoo_texture_bilinear_matches_reference_at_subtexel_rounding_boundaries) {
+    const auto sample_red = [](u32 memory_mb, unsigned format) {
+        Gpu g(Voodoo::TextureLodLayout::Sst1, memory_mb, 1);
+        setup_texture(g, (format << 8) | (1u << 2));
+        if (format == 5) {
+            g.voodoo.write32(0x800000, 0x0504);
+            g.voodoo.write32(0x800200, 0x0706);
+            g.voodoo.write_reg(0x334, 0x82260000u);
+            g.voodoo.write_reg(0x338, 0x82070000u);
+            g.voodoo.write_reg(0x334, 0x83a80000u);
+            g.voodoo.write_reg(0x338, 0x83110000u);
+            g.set_st(0.5f + 130164.0f / 262144.0f, 0.5f + 62888.0f / 262144.0f);
+        } else {
+            g.voodoo.write32(Gpu::texture_load16(0, 0), (3u << 27) | (7u << 11));
+            g.voodoo.write32(Gpu::texture_load16(0, 1), (5u << 27) | (30u << 11));
+            g.set_st(0.5f + 110723.0f / 262144.0f, 0.5f + 135497.0f / 262144.0f);
+        }
+        textured_triangle(g);
+        g.swap();
+        return g.pixel(5, 5);
+    };
+
+    // These fixed18 phases distinguish fused from split interpolation even
+    // after RGB565 writeback. The 3 MiB sampler uses the generic scalar path.
+    const u32 p8_reference = sample_red(3, 5);
+    CHECK(p8_reference == 0x00210000u || p8_reference == 0x00290000u);
+    CHECK_EQ(sample_red(4, 5), p8_reference);
+    const u32 rgb565_reference = sample_red(3, 10);
+    CHECK(rgb565_reference == 0x00630000u || rgb565_reference == 0x006b0000u);
+    CHECK_EQ(sample_red(4, 10), rgb565_reference);
+}
+
+TEST(voodoo_texture_bilinear_matches_exact_argb_channels_at_wrapped_borders) {
+    constexpr u32 bilinear_argb4444 = (12u << 8) | (1u << 2);
+    for (const u32 memory_mb : {3u, 4u}) {
+        Gpu g(Voodoo::TextureLodLayout::Sst1, memory_mb, 1);
+        setup_texture(g, bilinear_argb4444);
+        const auto memory = g.voodoo.texture_memory();
+        const std::size_t base = memory.size() - 8;
+        g.voodoo.write_reg(0x30c, u32(base / 8));
+        const auto put = [&](int s, int t, u16 argb) {
+            const std::size_t addr = (base + 2 * std::size_t(t * 256 + s)) % memory.size();
+            memory[addr] = u8(argb);
+            memory[addr + 1] = u8(argb >> 8);
+        };
+        put(255, 255, 0x172cu);
+        put(0, 255, 0x45b7u);
+        put(255, 0, 0x986du);
+        put(0, 0, 0xe126u);
+        g.set_st(0.0f, 0.0f); // Four equal weights, including exact half ties.
+
+        const auto check_argb = [&](u32 mode, u32 argb) {
+            g.voodoo.write_reg(0x300, mode);
+            g.voodoo.write_reg(0x104, (1u << 27) | 5u); // Texture RGB and alpha.
+            g.voodoo.write_reg(0x10c, (argb & 0xff000000u) | 5u); // Alpha equals reference.
+            const u32 pixels_out = g.voodoo.read_reg(0x15c);
+            textured_triangle(g);
+            CHECK(g.voodoo.read_reg(0x15c) > pixels_out);
+
+            g.fbz(0x00004202u); // Match RGB before RGB565 writeback.
+            g.voodoo.write_reg(0x134, argb & 0x00ffffffu);
+            const u32 rejected = g.voodoo.read_reg(0x150);
+            textured_triangle(g);
+            CHECK(g.voodoo.read_reg(0x150) > rejected);
+            g.fbz(0x00004200u);
+        };
+        check_argb(bilinear_argb4444, 0x775959a2u); // Wrap both axes.
+        check_argb(bilinear_argb4444 | (1u << 6), 0x99336f6fu); // Clamp S.
+        check_argb(bilinear_argb4444 | (1u << 7), 0xc44d44a2u); // Clamp T.
+        check_argb(bilinear_argb4444 | (3u << 6), 0xee112266u); // Clamp both.
     }
 }
 
@@ -1484,12 +1659,17 @@ TEST(voodoo_parallel_save_and_load_pending_commands) {
     // Save without a read, swap, or tick to make the preceding draws visible.
     source.save_state(snapshot);
     CHECK(v.raster_stats().worker_pixels > 0);
+    v.write_reg(0x128, 0);
+    const u64 live_swap_generation = v.display_swap_generation();
+    CHECK_EQ(v.frames(), 1u);
     // Worker copies now differ from the saved red TMU and green framebuffer.
     // Queue another draw to exercise the load barrier as well.
     v.write32(0x800000, 0x001f001fu);
     v.write_reg(0x080, 0);
     CHECK_EQ(v.read32(0x800000), 0x001f001fu);
     source.load_state(snapshot);
+    CHECK_EQ(v.frames(), 0u);
+    CHECK_EQ(v.display_swap_generation(), live_swap_generation);
     CHECK_EQ(v.read32(0x800000), 0xf800f800u);
     CHECK_EQ(v.read32(0x400000u + 2 * (10 * 640 + 10)), 0x07e007e0u);
     CHECK_EQ(v.triangles(), 1u);

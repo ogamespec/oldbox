@@ -19,6 +19,10 @@
 #include <thread>
 #include <variant>
 
+#if defined(__APPLE__) && defined(__aarch64__) && defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
+
 namespace oldbox {
 namespace {
 
@@ -1015,11 +1019,11 @@ void Voodoo::write_reg_internal(u32 index, u32 value, bool force) {
     case reg_fbi_init3:
         set_reg(index, value & ~fbi_strap_mask);
         return;
-    case reg_fbi_init2:
-        if ((reg(index) ^ value) & (0x1ffu << 11)) flush_raster();
-        set_reg(index, value);
-        return;
     case reg_fbi_init1:
+    case reg_fbi_init2:
+    case reg_video_dimensions:
+        write_geometry_reg(index, value);
+        return;
     case reg_fbi_init4:
     case reg_backporch:
     case reg_hsync:
@@ -1032,23 +1036,6 @@ void Voodoo::write_reg_internal(u32 index, u32 value, bool force) {
         const u8 port = u8((value >> 8) & 7u);
         if (value & 0x0800u) dac_read_latch_ = dac_.read(port);
         else dac_.write(port, u8(value));
-        return;
-    }
-
-    case reg_video_dimensions: {
-        set_reg(index, value);
-        const int w = int(value & 0x3ffu);
-        const int h = int((value >> 16) & 0x3ffu);
-        if (w >= 16 && h >= 16 && w <= 1024 && h <= 1024) {
-            flush_raster();
-            width_ = w;
-            height_ = h;
-            output_.assign(std::size_t(width_) * std::size_t(height_), 0xff000000u);
-            set_reg(reg_clip_lr, u32(width_));
-            set_reg(reg_clip_y, u32(height_));
-            draw_buffer_ = 0;
-            display_buffer_ = 0;
-        }
         return;
     }
 
@@ -1111,6 +1098,107 @@ void Voodoo::write_reg_internal(u32 index, u32 value, bool force) {
 // Framebuffer helpers
 // ---------------------------------------------------------------------------
 
+namespace {
+
+struct VideoDimensions {
+    int width, height;
+
+    [[nodiscard]] bool valid() const {
+        return width >= 16 && width <= 1024 && height >= 16 && height <= 1024;
+    }
+};
+
+VideoDimensions video_dimensions(u32 value) {
+    return {int(value & 0x3ffu), int((value >> 16) & 0x3ffu)};
+}
+
+u32 programmed_plane_stride(u32 init2) {
+    return ((init2 >> 11) & 0x1ffu) * 0x1000u;
+}
+
+int effective_video_width(VideoDimensions dimensions, u32 init1, u32 init2) {
+    // SST-1 §§5.41, 5.43 and 5.44: X extent, number of 64x16 tiles per
+    // row, and explicit buffer offset in 4 KiB pages. Accept a last-column
+    // value only when both layout registers corroborate the complete row.
+    const int tile_width = int((init1 >> 4) & 0xfu) * 64;
+    if (dimensions.width + 1 == tile_width &&
+        programmed_plane_stride(init2) == u32(tile_width * dimensions.height * 2))
+        return tile_width;
+    return dimensions.width;
+}
+
+} // namespace
+
+void Voodoo::write_geometry_reg(u32 index, u32 value) {
+    const bool write_dimensions = index == reg_video_dimensions;
+    const auto dimensions = video_dimensions(write_dimensions ? value : reg(reg_video_dimensions));
+    const u32 old_init1 = reg(reg_fbi_init1);
+    const u32 init1 = index == reg_fbi_init1 ? value : old_init1;
+    const u32 old_init2 = reg(reg_fbi_init2);
+    const u32 init2 = index == reg_fbi_init2 ? value : old_init2;
+    const int width = effective_video_width(dimensions, init1, init2);
+    const bool stride_changed = programmed_plane_stride(old_init2) != programmed_plane_stride(init2);
+    const bool tiles_changed = ((old_init1 ^ init1) & (0xfu << 4)) != 0;
+    const bool resize = width != width_ || dimensions.height != height_;
+    const bool apply_mode = dimensions.valid() && (write_dimensions || (resize && (tiles_changed || stride_changed)));
+
+    if (apply_mode || stride_changed) flush_raster();
+    set_reg(index, value);
+    if (!apply_mode) return;
+
+    width_ = width;
+    height_ = dimensions.height;
+    output_.assign(std::size_t(width_) * std::size_t(height_), 0xff000000u);
+    if (write_dimensions) {
+        set_reg(reg_clip_lr, u32(width_));
+        set_reg(reg_clip_y, u32(height_));
+        draw_buffer_ = 0;
+        display_buffer_ = 0;
+    }
+}
+
+void Voodoo::restore_frame_geometry(int width, int height, std::vector<u32> output) {
+    if (!VideoDimensions{width, height}.valid() ||
+        output.size() != std::size_t(width) * std::size_t(height))
+        throw Error("invalid Voodoo save-state scanout dimensions");
+
+    const auto dimensions = video_dimensions(reg(reg_video_dimensions));
+    const u32 init2 = reg(reg_fbi_init2);
+    const int new_width = effective_video_width(dimensions, reg(reg_fbi_init1), init2);
+    const std::size_t stride = programmed_plane_stride(init2);
+    const std::size_t new_pitch = std::size_t(new_width) * 2;
+    constexpr std::size_t planes = 3; // Two color planes and the depth plane.
+    // The saved effective width distinguishes the old packed rows from a
+    // snapshot already using the resolved width. Retain the narrow layout
+    // if widening would overlap planes or lose samples past installed RAM.
+    if (width == dimensions.width && height == dimensions.height && new_width > width &&
+        new_pitch * std::size_t(height) == stride && stride <= fbi_.size() / planes) {
+        const std::size_t old_pitch = std::size_t(width) * 2;
+
+        // Scanout may predate the current contents of the displayed plane.
+        std::vector<u32> widened_output(std::size_t(new_width) * std::size_t(height), 0xff000000u);
+        for (std::size_t row = 0; row < std::size_t(height); ++row)
+            std::copy_n(output.data() + row * std::size_t(width), width,
+                        widened_output.data() + row * std::size_t(new_width));
+
+        // Move rows from the end so expanding them in place keeps their input intact.
+        for (std::size_t plane = 0; plane < planes; ++plane) {
+            u8* const base = fbi_.data() + plane * stride;
+            for (std::size_t row = std::size_t(height); row-- > 0;) {
+                u8* const dst = base + row * new_pitch;
+                std::memmove(dst, base + row * old_pitch, old_pitch);
+                std::fill(dst + old_pitch, dst + new_pitch, u8(0));
+            }
+        }
+        output = std::move(widened_output);
+        width = new_width;
+    }
+
+    width_ = width;
+    height_ = height;
+    output_ = std::move(output);
+}
+
 u32 Voodoo::color_bytes() const {
     return u32(std::size_t(std::max(width_, 1)) * std::size_t(std::max(height_, 1)) * 2);
 }
@@ -1118,7 +1206,7 @@ u32 Voodoo::color_bytes() const {
 u32 Voodoo::buffer_stride() const {
     // fbiInit2(19:11) is the video buffer offset in 4K units (150 for
     // 640x480).  Fall back to the natural buffer size when it is zero.
-    const u32 configured = ((reg(reg_fbi_init2) >> 11) & 0x1ffu) * 0x1000u;
+    const u32 configured = programmed_plane_stride(reg(reg_fbi_init2));
     if (configured) return configured;
     return align_up(color_bytes(), 0x1000u);
 }
@@ -1488,6 +1576,49 @@ u8 ncc_y(const std::array<u32, 12>& table, unsigned index) {
     if (index >= 16) index = 15;
     return u8(table[index / 4] >> ((index % 4) * 8));
 }
+
+#if defined(__APPLE__) && defined(__aarch64__) && defined(__ARM_NEON)
+// On little-endian arm64, interleave two byte pairs per tap into B, G, R, A.
+uint8x16_t interleave_texture_channels(uint8x8_t br, uint8x8_t ga) {
+    return vzip1q_u8(vcombine_u8(br, vdup_n_u8(0)), vcombine_u8(ga, vdup_n_u8(0)));
+}
+
+uint8x16_t expand_rgb565_taps(uint16x4_t taps) {
+    // Align the high bits of each component with the top of its output byte,
+    // then copy them into the low bits as expand5 and expand6 do.
+    const auto blue = vand_u16(vshl_n_u16(taps, 3), vdup_n_u16(0x00f8));
+    const auto red = vand_u16(taps, vdup_n_u16(0xf800));
+    const auto br = vreinterpret_u8_u16(vorr_u16(blue, red));
+    const auto ga = vreinterpret_u8_u16(vand_u16(vshr_n_u16(taps, 3), vdup_n_u16(0x00fc)));
+    return interleave_texture_channels(vsri_n_u8(br, br, 5), vsri_n_u8(ga, ga, 6));
+}
+
+uint8x16_t expand_argb4444_taps(uint16x4_t taps) {
+    const auto bytes = vreinterpret_u8_u16(taps);
+    const auto br = vand_u8(bytes, vdup_n_u8(0x0f));
+    const auto ga = vshr_n_u8(bytes, 4);
+    const auto bgra = interleave_texture_channels(br, ga);
+    return vsliq_n_u8(bgra, bgra, 4);
+}
+
+u32 bilinear_bgra(uint8x16_t taps, float fu, float fv) {
+    const auto row0 = vmovl_u8(vget_low_u8(taps));
+    const auto row1 = vmovl_high_u8(taps);
+    const auto c00 = vcvtq_f32_u32(vmovl_u16(vget_low_u16(row0)));
+    const auto c10 = vcvtq_f32_u32(vmovl_high_u16(row0));
+    const auto c01 = vcvtq_f32_u32(vmovl_u16(vget_low_u16(row1)));
+    const auto c11 = vcvtq_f32_u32(vmovl_high_u16(row1));
+
+    // Apple arm64 contracts the scalar multiply-adds. Keep the same two
+    // interpolation stages and lround's ties-away rule in all four lanes.
+    const auto top = vfmaq_n_f32(c00, vsubq_f32(c10, c00), fu);
+    const auto bottom = vfmaq_n_f32(c01, vsubq_f32(c11, c01), fu);
+    const auto result = vfmaq_n_f32(top, vsubq_f32(bottom, top), fv);
+    const auto rounded = vcvtaq_s32_f32(result);
+    const auto clamped = vqmovn_u16(vcombine_u16(vqmovun_s32(rounded), vdup_n_u16(0)));
+    return vget_lane_u32(vreinterpret_u32_u8(clamped), 0);
+}
+#endif
 } // namespace
 
 Voodoo::Texel Voodoo::decode_texture_rgb565(u16 value) {
@@ -1623,6 +1754,34 @@ Voodoo::Texel Voodoo::RasterContext::sample_level(const TextureSampler& sampler,
         return std::array{fetch(row0 + col0), fetch(row0 + col1),
                           fetch(row1 + col0), fetch(row1 + col1)};
     };
+#if defined(__APPLE__) && defined(__aarch64__) && defined(__ARM_NEON)
+    if (const std::size_t mask = sampler.mask) {
+        const u8* memory = texture.data();
+        if (sampler.format == 5) {
+            // Palette entries already have the required B, G, R byte order.
+            const auto taps = gather([&](std::size_t address) {
+                return device.clut_[memory[address & mask]];
+            });
+            const u32 bgra = bilinear_bgra(vreinterpretq_u8_u32(vld1q_u32(taps.data())), fu, fv);
+            return {u8(bgra >> 16), u8(bgra >> 8), u8(bgra), 255};
+        }
+        if (sampler.format == 10 || sampler.format == 12) {
+            const auto taps = gather([&](std::size_t address) {
+                // The mask preserves the even 16-bit texel address, including
+                // the last texel in RAM. Apple arm64 is little-endian.
+                u16 value;
+                std::memcpy(&value, memory + (address & mask), sizeof(value));
+                return value;
+            });
+            const auto packed = vld1_u16(taps.data());
+            const bool opaque = sampler.format == 10;
+            const auto channels = opaque ? expand_rgb565_taps(packed) : expand_argb4444_taps(packed);
+            const u32 bgra = bilinear_bgra(channels, fu, fv);
+            return {u8(bgra >> 16), u8(bgra >> 8), u8(bgra), opaque ? u8(255) : u8(bgra >> 24)};
+        }
+    }
+    const auto [c00, c10, c01, c11] = gather([&](std::size_t address) { return fetch_texel(sampler, address); });
+#else
     const auto [c00, c10, c01, c11] = [&] {
         const std::size_t mask = sampler.mask;
         if (mask) {
@@ -1650,6 +1809,7 @@ Voodoo::Texel Voodoo::RasterContext::sample_level(const TextureSampler& sampler,
         }
         return gather([&](std::size_t address) { return fetch_texel(sampler, address); });
     }();
+#endif
     const auto lerp = [&](u8 a, u8 b, u8 c, u8 d) {
         const float top = float(a) + (float(b) - float(a)) * fu;
         const float bottom = float(c) + (float(d) - float(c)) * fu;
@@ -2238,7 +2398,10 @@ void Voodoo::swap_buffers() {
     // of the relative draw selection in fbzMode.
     display_buffer_ = color_buffer(1);
     draw_buffer_ = display_buffer_;
-    if (!passthrough_) output_enabled_ = true;
+    if (!passthrough_) {
+        output_enabled_ = true;
+        ++display_swap_generation_;
+    }
     update_output();
     ++frames_;
 }

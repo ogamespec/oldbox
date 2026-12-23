@@ -35,6 +35,7 @@ public:
     [[nodiscard]] bool output_active() const override { return output_enabled_; }
     [[nodiscard]] bool passthrough() const { return passthrough_; }
     [[nodiscard]] u64 frames() const { return frames_; }
+    [[nodiscard]] u64 display_swap_generation() const { return display_swap_generation_; }
     [[nodiscard]] u64 triangles() const { return triangles_; }
     [[nodiscard]] u32 status() const;
     [[nodiscard]] RasterStats raster_stats() const;
@@ -115,6 +116,8 @@ private:
     [[nodiscard]] u32 status_value() const;
 
     // ---- frame buffer geometry ----------------------------------------
+    void write_geometry_reg(u32 index, u32 value);
+    void restore_frame_geometry(int width, int height, std::vector<u32> output);
     [[nodiscard]] u32 color_bytes() const;
     [[nodiscard]] u32 buffer_stride() const;
     [[nodiscard]] int color_buffer(int relative) const;
@@ -174,6 +177,8 @@ private:
     mutable PixelCounts pixel_counts_;
     u64 triangles_ = 0;
     u64 frames_ = 0;
+    // Host presentation marker. It survives guest resets and snapshot loads.
+    u64 display_swap_generation_ = 0;
     u64 tick_acc_ = 0;
     bool output_enabled_ = false;
     bool passthrough_ = true;

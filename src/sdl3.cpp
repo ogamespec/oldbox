@@ -810,11 +810,15 @@ int run_sdl_frontend(Machine& machine) {
         const u64 cycles_before = machine.cpu().state().cycles;
         const u64 instr_before = machine.cpu().instruction_count();
         perf().begin_frame();
-        const int frames_run = run_sdl_guest_frames(next_frame, service_events, running,
+        const auto batch = run_sdl_guest_frames(next_frame, service_events, running,
             [&] { return console.paused(); },
             [&] {
+                const auto* voodoo = machine.voodoo();
+                const u64 swap_before = voodoo ? voodoo->display_swap_generation() : 0;
                 machine.run_frame();
                 push_audio(st, machine);
+                return voodoo && voodoo->display_swap_generation() != swap_before &&
+                       machine.active_video() == voodoo;
             }, SDL_GetTicksNS);
         if (running()) {
             render_frame(st, machine);
@@ -842,10 +846,10 @@ int run_sdl_frontend(Machine& machine) {
             }
             const u64 now = SDL_GetTicksNS();
             PerfScope scope(PerfNode::Idle);
-            if (next_frame > now) SDL_DelayNS(next_frame - now);
-            else if (now - next_frame > 100'000'000ull) next_frame = now;
+            if (const u64 delay = pace_sdl_frame(next_frame, now, batch.deferred_frames))
+                SDL_DelayNS(delay);
         }
-        if (frames_run > 0) {
+        if (batch.frames_run > 0) {
             const u64 cycles_after = machine.cpu().state().cycles;
             const u64 instr_after = machine.cpu().instruction_count();
             // A guest-requested reset restarts the cycle/instruction counters;
