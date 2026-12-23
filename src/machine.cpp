@@ -59,13 +59,7 @@ Machine::Machine(SystemConfig cfg)
       ata_(bus_, [this](int irq, bool level) { piix4_.pic().set_line(irq, level); }),
       floppy_(bus_, piix4_.dma(), [this](int irq, bool level) { piix4_.pic().set_line(irq, level); }),
       usb_(bus_, &piix4_) {
-#ifndef OLDBOX_WITH_Z86
-    if (cfg_.cpu == CpuModel::z86)
-        throw Error("the z86 CPU backend needs an OLDBOX_WITH_Z86=ON build (Linux, Verilator >= 5.04)");
-#endif
-#ifndef OLDBOX_WITH_Z86
     cpu_.set_jit_enabled(!cfg_.no_jit);
-#endif
     usb_.set_cpu_mhz(sched_mhz_);
     cpu_.set_tsc_mhz(cpu_mhz_);
     // The north bridge owns the SMRAM/SMM decode (it needs to know whether
@@ -747,11 +741,9 @@ void Machine::run_to(u64 target_cycles) {
     // from an I/O port write); the profiler subtracts the latter.
     perf().begin_cpu_phase();
     while (running_ && cpu_.state().cycles < target_cycles) {
-#ifndef OLDBOX_WITH_Z86
         const u64 deadline = cpu_.state().cycles +
             std::min(target_cycles - cpu_.state().cycles, 512 - (cpu_.state().cycles - last_tick));
         if (!cpu_.try_jit_block(deadline, cfg_.max_instructions))
-#endif
             cpu_.step();
         // Service the latched INIT#/RESET# pins at a safe point.
         if (cpu_.state().reset_pending) {
@@ -911,11 +903,9 @@ std::string Machine::status_text() const {
     o << std::format("Storage {}\n", ata_.status());
     o << std::format("Floppy  {}\n", floppy_.status());
     o << std::format("Time    {:.3f} s, {} frames, {} instructions\n", emulated_seconds(), frames_, cpu_.instruction_count());
-#ifndef OLDBOX_WITH_Z86
     const auto jit = cpu_.jit_stats();
     o << std::format("CPU JIT blocks={} instructions={} x87={}\n",
                      jit.blocks, jit.instructions, jit.x87);
-#endif
     if (voodoo_) {
         const auto raster = voodoo_->raster_stats();
         o << std::format("Voodoo raster threads={} batches={} worker_pixels={} serial_fallbacks={}\n",

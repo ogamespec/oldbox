@@ -12,11 +12,7 @@ class Machine;
 // little-endian host order.  Payloads only contain trivially copyable values
 // and explicit container element streams, so a state is independent of host
 // pointer values and std::function callbacks.
-#ifdef OLDBOX_WITH_Z86
-constexpr u32 state_version = 108; // z86 backend: the CPU section carries the RTL architectural shadow only (v8 base + 100)
-#else
 constexpr u32 state_version = 8; // v8: IdeDrive carries atapi_bc_limit (the host byte count limit captured at PACKET)
-#endif
 constexpr char state_magic[8] = {'O', 'L', 'D', 'B', 'O', 'X', 'S', 'T'};
 
 struct StateHeader {

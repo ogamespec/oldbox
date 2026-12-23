@@ -73,7 +73,6 @@ void add_trace_specs(AccessTraceConfig& config, TraceSpace space, std::string_vi
 std::string cpu_name(CpuModel model) {
     switch (model) {
         case CpuModel::pentium2_333: return "Pentium II 333 MHz (Deschutes)";
-        case CpuModel::z86: return "z86 (Verilator RTL, nand2mario/z86)";
         default: return "Pentium II 233 MHz (Klamath)";
     }
 }
@@ -91,7 +90,6 @@ CommandLine parse_command_line(int argc, char** argv, SystemConfig defaults) {
             auto v = need(a);
             if (v == "233" || v == "p2-233") c.cpu = CpuModel::pentium2_233;
             else if (v == "333" || v == "p2-333") c.cpu = CpuModel::pentium2_333;
-            else if (v == "z86") c.cpu = CpuModel::z86;
             else throw Error("unknown CPU: " + v);
         }
         else if (a == "--memory" || a == "--ram") c.memory.size_mb = parse_u32(need(a), "memory size");
@@ -281,7 +279,7 @@ void print_usage(const char* argv0) {
         "       %s                      (no options, or --launcher: open the game library)\n\n"
         "  --voodoo-threads N     Raster threads, 1..4 (default 4, 1 uses serial rasterization)\n"
         "  --no-jit               Use the interpreter for all CPU instructions\n"
-        "  --cpu 233|333|z86      Pentium II model, or the Verilated z86 RTL core (OLDBOX_WITH_Z86 build, Linux)\n"
+        "  --cpu 233|333          Pentium II model (Klamath 233 / Deschutes 333)\n"
         "  --memory MiB           SDRAM size, power of two (default 64)\n"
         "  --sched MHz            CPU scheduler clock (default 48 for 233, 64 for 333;\n"
         "                         the nominal 233/333 MHz is CPUID-only; 32/48 are\n"
