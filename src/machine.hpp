@@ -3,15 +3,7 @@
 #include "bus.hpp"
 #include "pci.hpp"
 #include "cpu.hpp"
-#ifdef OLDBOX_WITH_Z86
-#include "cpu_z86.hpp"
-// z86 (Verilator RTL) backend for the same Slot 1 pin contract, selected with
-// --cpu z86; the machine code goes through CpuBackend, whose
-// interpreter-shaped surface is documented in docs/cpu-z86.md.
-using CpuBackend = oldbox::Z86Cpu;
-#else
 using CpuBackend = oldbox::Cpu;
-#endif
 #include "chipset.hpp"
 #include "w83877tf.hpp"
 #include "cpu_apic.hpp"

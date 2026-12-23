@@ -271,8 +271,8 @@ int main(int argc, char** argv) {
             // --save-when-idle: wait for the guest to reach a halt-idle with
             // IF set before snapshotting.  A checkpoint taken at an arbitrary
             // instruction boundary can land inside a BIOS call or a CLI
-            // critical section - a state an out-of-order core cannot resume
-            // from (see docs/cpu-z86.md, checkpoint handoff).
+            // critical section - a state the guest cannot resume from
+            // deterministically.
             if (cli.config.save_when_idle) {
                 const double idle_budget = 10.0;
                 for (double waited = 0.0; waited < idle_budget && machine.running(); waited += 0.05) {

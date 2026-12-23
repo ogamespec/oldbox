@@ -109,7 +109,6 @@ bool same_cpu(const CpuState& a, const CpuState& b) {
 
 } // namespace
 
-#ifndef OLDBOX_WITH_Z86
 TEST(state_round_trip_restores_cpu_memory_and_devices) {
     const std::string bios = find_asset("assets/bios/EP-ZXA.bin");
     if (bios.empty()) {
@@ -221,9 +220,7 @@ TEST(state_load_keeps_the_vga_aperture_under_the_linear_window) {
     std::error_code ec;
     std::filesystem::remove(path, ec);
 }
-#endif  // RTL-speed test
 
-#ifndef OLDBOX_WITH_Z86
 TEST(state_console_save_load_and_bad_file) {
     const std::string bios = find_asset("assets/bios/EP-ZXA.bin");
     if (bios.empty()) {
@@ -250,7 +247,6 @@ TEST(state_console_save_load_and_bad_file) {
     std::filesystem::remove(path, ec);
     std::filesystem::remove(bad, ec);
 }
-#endif  // RTL-speed test
 
 TEST(state_cli_options_parse) {
     char a0[] = "oldbox";
