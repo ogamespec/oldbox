@@ -541,6 +541,8 @@ void AtaController::reset_drive(IdeDrive& d) {
     d.atapi_phase_cmd = false;
     d.atapi_phase_data = false;
     d.atapi_check = false;
+    // The reset protocol ends with the PACKET signature on an ATAPI device.
+    if (d.atapi) present_packet_signature(d);
     // A device reset also stops the CD-DA transport.
     d.cd_play = CdPlayback{};
 }
@@ -694,6 +696,29 @@ void AtaController::abort_command(Channel& ch, IdeDrive& d, u8 err) {
     d.atapi_phase_cmd = false;
     d.atapi_phase_data = false;
     raise_irq(ch);
+}
+
+void AtaController::present_packet_signature(IdeDrive& d) {
+    // A PACKET device shows itself in the task file with the signature
+    // 01h/01h/14h/EBh in Sector Count/Sector Number/Cylinder Low/Cylinder
+    // High.  The last two registers are shared with the packet byte count,
+    // so the signature lasts only until a PACKET command claims them.
+    d.sector_count = 0x01;
+    d.lba_low = 0x01;
+    d.lba_mid = 0x14;
+    d.lba_high = 0xEB;
+}
+
+void AtaController::abort_ata_command(Channel& ch, IdeDrive& d) {
+    // A PACKET device does not implement the ATA command set.  An ATA-only
+    // command is rejected with ABRT and the device presents its signature
+    // again: that is how a host that has not issued IDENTIFY PACKET DEVICE
+    // tells an ATAPI drive from a failed ATA drive.  OAKCDROM.SYS overwrites
+    // Cylinder Low with 00h during its register test, issues IDENTIFY DEVICE
+    // and requires EBh/14h on the aborted command before it registers the
+    // unit; without the signature it reports "No drives found".
+    abort_command(ch, d);
+    present_packet_signature(d);
 }
 
 bool AtaController::read_sector(const IdeDrive& d, u64 lba, u8* out) const {
@@ -1454,35 +1479,35 @@ void AtaController::write_command(Channel& ch, int drv, u8 command) {
         raise_irq(ch);
         break;
     case 0x20: case 0x21: // READ SECTOR(S), with/without retry
-        if (d.atapi) abort_command(ch, d);
+        if (d.atapi) abort_ata_command(ch, d);
         else start_ata_read(ch, drv, false, false);
         break;
     case 0x24: // READ SECTOR(S) EXT
-        if (d.atapi) abort_command(ch, d);
+        if (d.atapi) abort_ata_command(ch, d);
         else start_ata_read(ch, drv, true, false);
         break;
     case 0x30: case 0x31: // WRITE SECTOR(S)
-        if (d.atapi) abort_command(ch, d);
+        if (d.atapi) abort_ata_command(ch, d);
         else start_ata_write(ch, drv, false, false);
         break;
     case 0x34: // WRITE SECTOR(S) EXT
-        if (d.atapi) abort_command(ch, d);
+        if (d.atapi) abort_ata_command(ch, d);
         else start_ata_write(ch, drv, true, false);
         break;
     case 0xC4: // READ MULTIPLE
-        if (d.atapi) abort_command(ch, d);
+        if (d.atapi) abort_ata_command(ch, d);
         else start_ata_read(ch, drv, false, true);
         break;
     case 0x29: // READ MULTIPLE EXT
-        if (d.atapi) abort_command(ch, d);
+        if (d.atapi) abort_ata_command(ch, d);
         else start_ata_read(ch, drv, true, true);
         break;
     case 0xC5: // WRITE MULTIPLE
-        if (d.atapi) abort_command(ch, d);
+        if (d.atapi) abort_ata_command(ch, d);
         else start_ata_write(ch, drv, false, true);
         break;
     case 0x39: // WRITE MULTIPLE EXT
-        if (d.atapi) abort_command(ch, d);
+        if (d.atapi) abort_ata_command(ch, d);
         else start_ata_write(ch, drv, true, true);
         break;
     case 0x40: case 0x41: { // READ VERIFY SECTOR(S)
@@ -1636,7 +1661,7 @@ void AtaController::write_command(Channel& ch, int drv, u8 command) {
         break;
     }
     case 0xEC: // IDENTIFY DEVICE
-        if (d.atapi) abort_command(ch, d);
+        if (d.atapi) abort_ata_command(ch, d);
         else start_identify(ch, drv, false);
         break;
     case 0xA1: // IDENTIFY PACKET DEVICE
@@ -1659,10 +1684,14 @@ void AtaController::write_command(Channel& ch, int drv, u8 command) {
     }
     case 0xC8: case 0xCA: case 0xCB: // READ/WRITE DMA
     case 0x25: case 0x35:          // READ/WRITE DMA EXT
-        abort_command(ch, d);      // bus-master DMA not offered
+        // Bus-master DMA is not offered.  On a PACKET device these are
+        // ATA-only commands and end with the signature like the others.
+        if (d.atapi) abort_ata_command(ch, d);
+        else abort_command(ch, d);
         break;
     default:
-        abort_command(ch, d);
+        if (d.atapi) abort_ata_command(ch, d);
+        else abort_command(ch, d);
         break;
     }
 }
@@ -2098,7 +2127,17 @@ void AtaController::atapi_execute(Channel& ch, int drv) {
 
     case 0x43: { // READ TOC/PMA/ATIP
         const bool use_msf = (p[1] & 0x02) != 0;
-        const u8 format = u8(p[2] & 0x0F);
+        // SFF-8020i (ATAPI 1.2) carries the Format in bits 7:6 of byte 9 and
+        // leaves byte 2 reserved; MMC moved it to the low nibble of byte 2 and
+        // turned byte 9 into the Control byte.  OAKCDROM.SYS builds the ATAPI
+        // 1.2 packet: 43h 02h 00h ... 0Ch 40h asks for the multi-session format
+        // with a 12-byte allocation, and its transfer loop stops only when
+        // TOC Data Length + 2 bytes have arrived.  Answered as format 0 that
+        // reply claims 18 bytes, the loop reports a premature completion and
+        // DOS ends up with "CDR101: Not Ready" on the first disc access.
+        // MMC hosts leave bits 7:6 of the Control byte clear, so the ATAPI 1.2
+        // field is consulted only when byte 2 asks for format 0.
+        const u8 format = (p[2] & 0x0F) != 0 ? u8(p[2] & 0x0F) : u8((p[9] >> 6) & 0x03);
         const size_t alloc = size_t(p[7]) << 8 | p[8];
         const auto& tracks = d.cd.tracks;
         const u8 first_track = tracks.empty() ? 1 : u8(tracks.front().number);

@@ -472,6 +472,22 @@ ATAPI-устройством и отвечает `NOT READY / 3Ah`, пока л�
   [Спецификация диапазона FSIN и FCOS](specs/x87-trigonometric-range.md)
   В Full Tilt! Pinball работают запуск шара и набор очков.
   [Проверка движения, частоты кадров и времени](docs/x87-pinball.md)
+- **Загрузочный CD «Реаниматор XP» доходит до графического меню** (El Torito
+  → текстовое меню → DOS 7.1 с образа дискеты на диске → OAKCDROM.SYS +
+  MSCDEX → `W:\reanim\menu.bat` → DJGPP-программа `vesa.exe` под CWSDPMI,
+  VBE 640×480).  Причина заполнения экрана сообщением «Диск задан
+  неправильно» была тройной: привод ATAPI не показывал сигнатуру PACKET
+  (01h/01h/14h/EBh) после сброса и отклонённой ATA-команды, и OAKCDROM.SYS
+  не находил ни одного привода (MSCDEX не создавал диск W:); READ TOC
+  понимал поле Format только по MMC (байт 2), тогда как драйвер шлёт пакет
+  ATAPI 1.2 с Format в битах 7:6 байта 9 — multi-session-запрос получал
+  список треков и заканчивался «CDR101: Not Ready»; `SHLD r16,r16,CL` с
+  count 17..31 обнулял результат, из-за чего CWSDPMI строил таблицы страниц
+  по адресу 0000:0000 поверх IVT и меню гасло.  Обе модели —
+  [specs/ata-ide.md](specs/ata-ide.md) и [docs/cpu-audit.md](docs/cpu-audit.md);
+  тесты `atapi_presents_packet_signature_after_reset_and_aborted_ata_command`,
+  `atapi_read_toc_accepts_sff8020i_format_field_in_byte_9`,
+  `cpu_shld_shrd_16bit_count_above_operand_size`.
 - **Передача 64-битных целых x87** — `FILD m64int` и `FISTP m64int`
   сохраняют точность на Apple Silicon, включая перенос через регистры,
   80-битный формат и снимки машины. Покрыто тестами интерпретатора и JIT.

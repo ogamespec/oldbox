@@ -270,6 +270,10 @@ private:
 
     void write_command(Channel& ch, int drv, u8 command);
     void abort_command(Channel& ch, IdeDrive& d, u8 err = 0x04);
+    // Rejects an ATA-only command on a PACKET device: ABRT plus the PACKET
+    // task-file signature.
+    void abort_ata_command(Channel& ch, IdeDrive& d);
+    static void present_packet_signature(IdeDrive& d);
     void start_ata_read(Channel& ch, int drv, bool lba48, bool multiple);
     void start_ata_write(Channel& ch, int drv, bool lba48, bool multiple);
     void prepare_read_block(Channel& ch, int drv);

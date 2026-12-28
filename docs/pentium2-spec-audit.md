@@ -48,6 +48,7 @@ SYSENTER/SYSEXIT. Для этих дополнений использована 
 | SYSENTER/SYSEXIT | Читались GDT-дескрипторы, неверно изменялся IF. Теперь фиксированные flat CS/SS, проверки PE/CS/CPL, SYSENTER очищает IF, SYSEXIT его сохраняет | `sysenter_sysexit_*` |
 | VERR/VERW | P=0 ошибочно означал отказ. Проверка доступности не зависит от Present | `verr_verw_ignore_present_bit` |
 | SHLD/SHRD | Не вычислялся определённый OF при count=1 | `shld_shrd_define_overflow_for_count_one` |
+| SHLD/SHRD | Для 16-разрядных операндов count 17..31 (в PRM «undefined») записывал 0. Барельный сдвигатель продолжает сдвигать пару {dst,src} как одно 32-битное значение и возвращает половину назначения: результат — источник, сдвинутый на излишек count−16 (count 16 копирует источник). Иначе CWSDPMI строит сегмент таблиц страниц командой `shld dx,ax,24` и попадает на 0000:0000 | `cpu_shld_shrd_16bit_count_above_operand_size` |
 | 32-битный TSS | ES/CS/SS/DS/FS/GS читались и сохранялись с шагом 2 вместо 4. Правильные смещения: 48/4C/50/54/58/5C hex | `tss_selector_slots_and_io_map_are_independent`, существующие task-switch/V86-тесты |
 | I/O bitmap | Offset читался из 64h (поле T), с обнулением младшего бита. Теперь 66h, нечётные адреса допустимы; у 16-битного TSS bitmap отсутствует | тот же тест, `mode_v86_*`, `cpu_io_bitmap_*` |
 | Paging | Не выставлялись A/D. Добавлены A для PDE/PTE и D для листа, в том числе при первой записи после TLB-read-hit; запрещённая запись не выставляет D | `paging_sets_accessed_and_dirty_on_tlb_hit`, `paging_denied_write_does_not_set_dirty` |
