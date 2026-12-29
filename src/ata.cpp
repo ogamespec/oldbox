@@ -15,14 +15,6 @@
 namespace oldbox {
 
 namespace {
-// A real ATA/ATAPI drive spends hundreds of microseconds to milliseconds
-// executing a command before asserting INTRQ.  The instant assertion turns
-// the CD-ROM polling loop into an IRQ storm; DOS/4GW then receives an IRQ
-// inside its brief A20-off window and corrupts its VMM state (Error [35] in
-// the HoMM2 installer).
-constexpr u64 kCommandLatency = 50000;
-}
-namespace {
 
 constexpr u8 ST_BSY  = 0x80;
 constexpr u8 ST_DRDY = 0x40;
@@ -541,6 +533,8 @@ void AtaController::reset_drive(IdeDrive& d) {
     d.atapi_phase_cmd = false;
     d.atapi_phase_data = false;
     d.atapi_check = false;
+    // The reset protocol ends with the PACKET signature on an ATAPI device.
+    if (d.atapi) present_packet_signature(d);
     // A device reset also stops the CD-DA transport.
     d.cd_play = CdPlayback{};
 }
@@ -676,11 +670,15 @@ u8 AtaController::drive_status(const IdeDrive& d) const {
     return s;
 }
 
-void AtaController::raise_irq(Channel& ch) {
+void AtaController::raise_irq(Channel& ch, u64 latency) {
     ch.irq_pending = true;
     ch.bm_status |= 0x04;
-    if (ch.irq_due_at == 0) ch.irq_due_at = tick_acc_ + kCommandLatency;
+    if (ch.irq_due_at == 0) ch.irq_due_at = tick_acc_ + latency;
     update_irq(ch);
+}
+
+u64 AtaController::block_latency(u32 sectors) const {
+    return u64(sectors) * (512 / 2) * kPioCycleNs * (cd_clock_hz_ / 1'000'000ull) / 1000ull;
 }
 
 void AtaController::clear_irq(Channel& ch) {
@@ -707,7 +705,30 @@ void AtaController::abort_command(Channel& ch, IdeDrive& d, u8 err) {
     d.current_block = 0;
     d.atapi_phase_cmd = false;
     d.atapi_phase_data = false;
-    raise_irq(ch);
+    raise_irq(ch, kCommandLatency);
+}
+
+void AtaController::present_packet_signature(IdeDrive& d) {
+    // A PACKET device shows itself in the task file with the signature
+    // 01h/01h/14h/EBh in Sector Count/Sector Number/Cylinder Low/Cylinder
+    // High.  The last two registers are shared with the packet byte count,
+    // so the signature lasts only until a PACKET command claims them.
+    d.sector_count = 0x01;
+    d.lba_low = 0x01;
+    d.lba_mid = 0x14;
+    d.lba_high = 0xEB;
+}
+
+void AtaController::abort_ata_command(Channel& ch, IdeDrive& d) {
+    // A PACKET device does not implement the ATA command set.  An ATA-only
+    // command is rejected with ABRT and the device presents its signature
+    // again: that is how a host that has not issued IDENTIFY PACKET DEVICE
+    // tells an ATAPI drive from a failed ATA drive.  OAKCDROM.SYS overwrites
+    // Cylinder Low with 00h during its register test, issues IDENTIFY DEVICE
+    // and requires EBh/14h on the aborted command before it registers the
+    // unit; without the signature it reports "No drives found".
+    abort_command(ch, d);
+    present_packet_signature(d);
 }
 
 bool AtaController::read_sector(const IdeDrive& d, u64 lba, u8* out) const {
@@ -1260,7 +1281,7 @@ void AtaController::flush_all() {
 // ATA data transfers
 // ---------------------------------------------------------------------------
 
-void AtaController::prepare_read_block(Channel& ch, int drv) {
+void AtaController::prepare_read_block(Channel& ch, int drv, bool continuation) {
     // Copying a sector block out of the drive image happens in the guest's
     // data-port read path; the ATA node owns that time, not the CPU.
     PerfScope scope(PerfNode::Ata);
@@ -1281,10 +1302,15 @@ void AtaController::prepare_read_block(Channel& ch, int drv) {
     d.data_in = true;
     d.drq = true;
     d.atapi_phase_data = false;
-    raise_irq(ch);
+    // The seek and command processing are over: once the first block has
+    // been read the next ones stream out of the drive buffer, and a host
+    // that waits for INTRQ on every block (the Award INT 13h handler, the
+    // classic Linux IDE driver) gets them at the transfer rate rather than
+    // one command latency per sector.
+    raise_irq(ch, continuation ? block_latency(n) : kCommandLatency);
 }
 
-void AtaController::prepare_write_block(Channel& ch, int drv) {
+void AtaController::prepare_write_block(Channel& ch, int drv, bool continuation) {
     IdeDrive& d = ch.drives[drv];
     const u32 n = std::min<u32>(d.block_sectors, d.transfer_remaining);
     d.current_block = n;
@@ -1294,7 +1320,9 @@ void AtaController::prepare_write_block(Channel& ch, int drv) {
     d.data_in = false;
     d.drq = true;
     d.atapi_phase_data = false;
-    raise_irq(ch);
+    // The write buffer takes the next block as soon as the previous one is
+    // in; only the completion of the whole command is a full latency below.
+    raise_irq(ch, continuation ? block_latency(n) : kCommandLatency);
 }
 
 void AtaController::finish_read_block(Channel& ch, int drv) {
@@ -1305,7 +1333,7 @@ void AtaController::finish_read_block(Channel& ch, int drv) {
     d.buffer.clear();
     d.buf_pos = 0;
     d.drq = false;
-    if (d.transfer_remaining > 0) prepare_read_block(ch, drv);
+    if (d.transfer_remaining > 0) prepare_read_block(ch, drv, true);
     else d.phase = Phase::idle;
 }
 
@@ -1327,10 +1355,10 @@ void AtaController::finish_write_block(Channel& ch, int drv) {
     d.buffer.clear();
     d.buf_pos = 0;
     d.drq = false;
-    if (d.transfer_remaining > 0) prepare_write_block(ch, drv);
+    if (d.transfer_remaining > 0) prepare_write_block(ch, drv, true);
     else {
         d.phase = Phase::idle;
-        raise_irq(ch);
+        raise_irq(ch, kCommandLatency);
     }
 }
 
@@ -1352,7 +1380,7 @@ void AtaController::start_ata_read(Channel& ch, int drv, bool lba48, bool multip
     d.transfer_lba = lba;
     d.current_block = 0;
     d.buf_pos = 0;
-    prepare_read_block(ch, drv);
+    prepare_read_block(ch, drv, false);
 }
 
 void AtaController::start_ata_write(Channel& ch, int drv, bool lba48, bool multiple) {
@@ -1373,7 +1401,7 @@ void AtaController::start_ata_write(Channel& ch, int drv, bool lba48, bool multi
     d.transfer_lba = lba;
     d.current_block = 0;
     d.buf_pos = 0;
-    prepare_write_block(ch, drv);
+    prepare_write_block(ch, drv, false);
 }
 
 void AtaController::start_identify(Channel& ch, int drv, bool atapi) {
@@ -1388,7 +1416,7 @@ void AtaController::start_identify(Channel& ch, int drv, bool atapi) {
     d.phase = Phase::identify;
     d.atapi_phase_cmd = false;
     d.atapi_phase_data = false;
-    raise_irq(ch);
+    raise_irq(ch, kCommandLatency);
 }
 
 u8 AtaController::read_data_byte(Channel& ch, int drv) {
@@ -1461,42 +1489,42 @@ void AtaController::write_command(Channel& ch, int drv, u8 command) {
     const u8 f = d.feature;
     switch (command) {
     case 0x00: // NOP
-        raise_irq(ch);
+        raise_irq(ch, kCommandLatency);
         break;
     case 0x08: // DEVICE RESET
         reset_drive(d);
-        raise_irq(ch);
+        raise_irq(ch, kCommandLatency);
         break;
     case 0x20: case 0x21: // READ SECTOR(S), with/without retry
-        if (d.atapi) abort_command(ch, d);
+        if (d.atapi) abort_ata_command(ch, d);
         else start_ata_read(ch, drv, false, false);
         break;
     case 0x24: // READ SECTOR(S) EXT
-        if (d.atapi) abort_command(ch, d);
+        if (d.atapi) abort_ata_command(ch, d);
         else start_ata_read(ch, drv, true, false);
         break;
     case 0x30: case 0x31: // WRITE SECTOR(S)
-        if (d.atapi) abort_command(ch, d);
+        if (d.atapi) abort_ata_command(ch, d);
         else start_ata_write(ch, drv, false, false);
         break;
     case 0x34: // WRITE SECTOR(S) EXT
-        if (d.atapi) abort_command(ch, d);
+        if (d.atapi) abort_ata_command(ch, d);
         else start_ata_write(ch, drv, true, false);
         break;
     case 0xC4: // READ MULTIPLE
-        if (d.atapi) abort_command(ch, d);
+        if (d.atapi) abort_ata_command(ch, d);
         else start_ata_read(ch, drv, false, true);
         break;
     case 0x29: // READ MULTIPLE EXT
-        if (d.atapi) abort_command(ch, d);
+        if (d.atapi) abort_ata_command(ch, d);
         else start_ata_read(ch, drv, true, true);
         break;
     case 0xC5: // WRITE MULTIPLE
-        if (d.atapi) abort_command(ch, d);
+        if (d.atapi) abort_ata_command(ch, d);
         else start_ata_write(ch, drv, false, true);
         break;
     case 0x39: // WRITE MULTIPLE EXT
-        if (d.atapi) abort_command(ch, d);
+        if (d.atapi) abort_ata_command(ch, d);
         else start_ata_write(ch, drv, true, true);
         break;
     case 0x40: case 0x41: { // READ VERIFY SECTOR(S)
@@ -1506,7 +1534,7 @@ void AtaController::write_command(Channel& ch, int drv, u8 command) {
         if (lba == ~u64(0) || lba > d.sectors || u64(count) > d.sectors - lba)
             abort_command(ch, d, ER_IDNF);
         else
-            raise_irq(ch);
+            raise_irq(ch, kCommandLatency);
         break;
     }
     case 0x42: { // READ VERIFY SECTOR(S) EXT
@@ -1516,14 +1544,14 @@ void AtaController::write_command(Channel& ch, int drv, u8 command) {
         if (lba == ~u64(0) || lba > d.sectors || u64(count) > d.sectors - lba)
             abort_command(ch, d, ER_IDNF);
         else
-            raise_irq(ch);
+            raise_irq(ch, kCommandLatency);
         break;
     }
     case 0x70: { // SEEK
         d.lba48 = false;
         const u64 lba = selected_lba(d);
         if (lba == ~u64(0) || lba >= d.sectors) abort_command(ch, d, ER_IDNF);
-        else raise_irq(ch);
+        else raise_irq(ch, kCommandLatency);
         break;
     }
     case 0x90: { // EXECUTE DEVICE DIAGNOSTIC
@@ -1531,7 +1559,7 @@ void AtaController::write_command(Channel& ch, int drv, u8 command) {
         // registers of both devices, exactly like a hardware reset.
         reset_drive(ch.drives[0]);
         reset_drive(ch.drives[1]);
-        raise_irq(ch);
+        raise_irq(ch, kCommandLatency);
         break;
     }
     case 0x91: { // INITIALIZE DEVICE PARAMETERS
@@ -1550,7 +1578,7 @@ void AtaController::write_command(Channel& ch, int drv, u8 command) {
             d.cylinders = u32(cyl);
         }
         build_identify(d, false);
-        raise_irq(ch);
+        raise_irq(ch, kCommandLatency);
         break;
     }
     case 0xC6: { // SET MULTIPLE MODE
@@ -1559,7 +1587,7 @@ void AtaController::write_command(Channel& ch, int drv, u8 command) {
             d.multiple_sectors = m ? m : 1;
             d.identify[47] = u16(0x0110 | ((d.multiple_sectors & 0x1F) << 8));
             d.identify[59] = u16(0x0010 | ((d.multiple_sectors & 0x1F) << 8));
-            raise_irq(ch);
+            raise_irq(ch, kCommandLatency);
         } else {
             abort_command(ch, d);
         }
@@ -1570,22 +1598,22 @@ void AtaController::write_command(Channel& ch, int drv, u8 command) {
         flush_drive(d);
         // The post-reset diagnostic code 01h is not a command failure.
         if (d.error != 0x00 && d.error != 0x01) abort_command(ch, d);
-        else raise_irq(ch);
+        else raise_irq(ch, kCommandLatency);
         break;
     case 0xE0: // STANDBY IMMEDIATE
     case 0xE2: // STANDBY
         d.standby = true;
-        raise_irq(ch);
+        raise_irq(ch, kCommandLatency);
         break;
     case 0xE1: // IDLE IMMEDIATE
     case 0xE3: // IDLE
     case 0xE6: // SLEEP
         d.standby = (command == 0xE6);
-        raise_irq(ch);
+        raise_irq(ch, kCommandLatency);
         break;
     case 0xE5: // CHECK POWER MODE
         d.sector_count = d.standby ? 0xFF : 0x00;
-        raise_irq(ch);
+        raise_irq(ch, kCommandLatency);
         break;
     case 0xEF: { // SET FEATURES
         switch (f) {
@@ -1602,7 +1630,7 @@ void AtaController::write_command(Channel& ch, int drv, u8 command) {
                 d.write_cache = false;
                 d.identify[85] &= u16(~0x0020);
             }
-            raise_irq(ch);
+            raise_irq(ch, kCommandLatency);
             break;
         case 0x03: { // SET TRANSFER MODE
             const u8 mode = d.sector_count;
@@ -1614,7 +1642,7 @@ void AtaController::write_command(Channel& ch, int drv, u8 command) {
                 }
                 d.pio_mode = pio;
                 build_identify(d, false);
-                raise_irq(ch);
+                raise_irq(ch, kCommandLatency);
             } else if ((mode & 0xE0) == 0x20 || (mode & 0xE0) == 0x40) {
                 // Multiword DMA / UDMA are intentionally not offered.
                 abort_command(ch, d);
@@ -1635,7 +1663,7 @@ void AtaController::write_command(Channel& ch, int drv, u8 command) {
         d.lba_mid = u8(last >> 8);
         d.lba_high = u8(last >> 16);
         d.device = u8((d.device & 0xF0) | ((last >> 24) & 0x0F));
-        raise_irq(ch);
+        raise_irq(ch, kCommandLatency);
         break;
     }
     case 0x27: { // READ NATIVE MAX ADDRESS EXT
@@ -1646,11 +1674,11 @@ void AtaController::write_command(Channel& ch, int drv, u8 command) {
         d.lba_mid_hi = u8(last >> 32);
         d.lba_high = u8(last >> 16);
         d.lba_high_hi = u8(last >> 40);
-        raise_irq(ch);
+        raise_irq(ch, kCommandLatency);
         break;
     }
     case 0xEC: // IDENTIFY DEVICE
-        if (d.atapi) abort_command(ch, d);
+        if (d.atapi) abort_ata_command(ch, d);
         else start_identify(ch, drv, false);
         break;
     case 0xA1: // IDENTIFY PACKET DEVICE
@@ -1673,10 +1701,14 @@ void AtaController::write_command(Channel& ch, int drv, u8 command) {
     }
     case 0xC8: case 0xCA: case 0xCB: // READ/WRITE DMA
     case 0x25: case 0x35:          // READ/WRITE DMA EXT
-        abort_command(ch, d);      // bus-master DMA not offered
+        // Bus-master DMA is not offered.  On a PACKET device these are
+        // ATA-only commands and end with the signature like the others.
+        if (d.atapi) abort_ata_command(ch, d);
+        else abort_command(ch, d);
         break;
     default:
-        abort_command(ch, d);
+        if (d.atapi) abort_ata_command(ch, d);
+        else abort_command(ch, d);
         break;
     }
 }
@@ -1715,7 +1747,7 @@ void AtaController::atapi_command(Channel& ch, int drv) {
     d.sector_count = 0x01;
     d.lba_mid = 0x0C;
     d.lba_high = 0x00;
-    raise_irq(ch);
+    raise_irq(ch, kCommandLatency);
 }
 
 void AtaController::atapi_complete(Channel& ch, int drv) {
@@ -1732,7 +1764,7 @@ void AtaController::atapi_complete(Channel& ch, int drv) {
     d.buffer.clear();
     d.buf_pos = 0;
     d.error = 0;
-    raise_irq(ch);
+    raise_irq(ch, kCommandLatency);
 }
 
 void AtaController::atapi_error(Channel& ch, int drv, u8 key, u8 asc, u8 ascq) {
@@ -1750,7 +1782,7 @@ void AtaController::atapi_error(Channel& ch, int drv, u8 key, u8 asc, u8 ascq) {
     d.lba_high = 0x00;
     d.buffer.clear();
     d.buf_pos = 0;
-    raise_irq(ch);
+    raise_irq(ch, kCommandLatency);
 }
 
 void AtaController::atapi_data_in(Channel& ch, int drv, std::vector<u8> data) {
@@ -1767,7 +1799,7 @@ void AtaController::atapi_data_in(Channel& ch, int drv, std::vector<u8> data) {
     // registers are answered dynamically in io_read8() so they always reflect
     // the rest of the current DRQ data block.
     d.sector_count = 0x02;
-    raise_irq(ch);
+    raise_irq(ch, kCommandLatency);
 }
 
 u32 AtaController::atapi_batch_bytes(const IdeDrive& d) {
@@ -2112,7 +2144,17 @@ void AtaController::atapi_execute(Channel& ch, int drv) {
 
     case 0x43: { // READ TOC/PMA/ATIP
         const bool use_msf = (p[1] & 0x02) != 0;
-        const u8 format = u8(p[2] & 0x0F);
+        // SFF-8020i (ATAPI 1.2) carries the Format in bits 7:6 of byte 9 and
+        // leaves byte 2 reserved; MMC moved it to the low nibble of byte 2 and
+        // turned byte 9 into the Control byte.  OAKCDROM.SYS builds the ATAPI
+        // 1.2 packet: 43h 02h 00h ... 0Ch 40h asks for the multi-session format
+        // with a 12-byte allocation, and its transfer loop stops only when
+        // TOC Data Length + 2 bytes have arrived.  Answered as format 0 that
+        // reply claims 18 bytes, the loop reports a premature completion and
+        // DOS ends up with "CDR101: Not Ready" on the first disc access.
+        // MMC hosts leave bits 7:6 of the Control byte clear, so the ATAPI 1.2
+        // field is consulted only when byte 2 asks for format 0.
+        const u8 format = (p[2] & 0x0F) != 0 ? u8(p[2] & 0x0F) : u8((p[9] >> 6) & 0x03);
         const size_t alloc = size_t(p[7]) << 8 | p[8];
         const auto& tracks = d.cd.tracks;
         const u8 first_track = tracks.empty() ? 1 : u8(tracks.front().number);

@@ -432,36 +432,28 @@ void Cpu::execute_0f() {
         u32 src = read_reg_field(m, size);
         const u32 mask = size_mask(size);
         const int bits = size * 8;
-        if (count) {
-            if (count > u32(bits)) {
-                // Undefined by the architecture; keep the shift well-defined.
-                set_flag(CF, false);
-                set_szp(0, size);
-                write_rm(m, 0, size);
-                break;
-            }
-            if (op == 0xa4 || op == 0xa5) {
-                u64 r;
-                if (count == u32(bits)) { r = src & mask; set_flag(CF, (dst & 1u) != 0); }
-                else {
-                    r = ((u64(dst) << count) | (u64(src) >> (bits - count))) & mask;
-                    set_flag(CF, ((dst >> (bits - count)) & 1) != 0);
-                }
-                set_szp(u32(r), size);
-                if (count == 1) set_flag(OF, ((dst ^ u32(r)) & sign_bit(size)) != 0);
-                write_rm(m, u32(r), size);
-            } else {
-                u64 r;
-                if (count == u32(bits)) { r = src & mask; set_flag(CF, (dst & sign_bit(size)) != 0); }
-                else {
-                    r = ((u64(dst) >> count) | (u64(src) << (bits - count))) & mask;
-                    set_flag(CF, ((dst >> (count - 1)) & 1) != 0);
-                }
-                set_szp(u32(r), size);
-                if (count == 1) set_flag(OF, ((dst ^ u32(r)) & sign_bit(size)) != 0);
-                write_rm(m, u32(r), size);
-            }
-        }
+        // A zero count leaves the destination and the flags alone.
+        if (count == 0) break;
+        // The barrel shifter works on the pair {destination, source} shifted
+        // as one 2*bits-bit value and returns the half the destination came
+        // from.  For a count below the operand size that is the documented
+        // double shift; for the 16-bit operand size the manual calls a count
+        // of 16 to 31 undefined, but the silicon keeps going and the second
+        // half takes over: count 16 copies the source, a larger count shifts
+        // it by the excess.  CWSDPMI (the DPMI host every DJGPP program starts
+        // under plain DOS) computes the segment of its page tables with
+        // `shld dx,ax,24` on a page number, so a zero or a count modulo 16
+        // lands the tables on the IVT instead and the machine dies.
+        const bool left = (op == 0xa4 || op == 0xa5);
+        const u64 pair = left ? (u64(dst) << bits) | src : (u64(src) << bits) | dst;
+        const u64 window = bits == 32 ? ~u64(0) : (u64(1) << (2 * bits)) - 1; // the pair is 2*bits wide
+        const u64 shifted = left ? ((pair << count) & window) : (pair >> count);
+        const u32 r = left ? (u32(shifted >> bits) & mask) : (u32(shifted) & mask);
+        set_flag(CF, left ? (((pair << (count - 1)) >> (2 * bits - 1)) & 1) != 0
+                          : ((pair >> (count - 1)) & 1) != 0);
+        set_szp(r, size);
+        if (count == 1) set_flag(OF, ((dst ^ r) & sign_bit(size)) != 0);
+        write_rm(m, r, size);
         break;
     }
     case 0xa8: push_value(state_.seg[unsigned(SegReg::gs)].selector, opsize()); break;
@@ -496,7 +488,7 @@ void Cpu::execute_0f() {
     case 0xb2: case 0xb4: case 0xb5: { // LSS/LFS/LGS
         const int psize = opsize();
         const ModRm m = decode_modrm(psize);
-        if (m.is_register) exception_gp(0);
+        if (m.is_register) raise_exception(6); // register form is #UD, as for LDS/LES
         const u32 off = read_mem(m.offset, psize, m.segment);
         const u16 sel = u16(read_mem(m.offset + u32(psize), 2, m.segment));
         const SegReg s = op == 0xb2 ? SegReg::ss : (op == 0xb4 ? SegReg::fs : SegReg::gs);

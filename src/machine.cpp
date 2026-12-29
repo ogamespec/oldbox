@@ -541,6 +541,9 @@ void Machine::reset() {
     port80_last_ = 0;
     post_text_.clear();
     bus_.reset();
+    // Power-on CMOS: the battery-backed RAM starts with the RTC's defaults.
+    // The chipset resets below (and Machine::hard_reset()) keep it.
+    piix4_.rtc().reset();
     pci_.reset();
     piix4_.reset();
     superio_.reset();
@@ -577,6 +580,7 @@ void Machine::reset() {
         if (rom_size >= shadow)
             std::memcpy(bus_.ram_data() + 0x100000 - shadow, flash_->data() + rom_size - shadow, shadow);
     }
+    const double at = emulated_seconds(); // cpu_.reset() restarts the cycle counter
     cpu_.reset();
     ata_.rebase_cd_clock();
     // The PIIX4 owns the A20 gate (port 92h FAST_A20 + 8042 A20GATE); after
@@ -584,7 +588,7 @@ void Machine::reset() {
     // and the bus mask agree again without touching them here.
     start_cycles_ = cpu_.state().cycles;
     time_offset_seconds_ = 0.0;
-    log(LogLevel::info, "machine", "reset; CPU starts at F000:FFF0");
+    log(LogLevel::info, "machine", std::format("reset at {:.3f} s; CPU starts at F000:FFF0", at));
 }
 
 void Machine::configure_primary_master_cmos(bool force) {
@@ -619,8 +623,25 @@ void Machine::configure_primary_master_cmos(bool force) {
 }
 
 void Machine::ensure_primary_master_cmos() {
+    auto& rtc = piix4_.rtc();
+    // Award's "Auto" drive entries (CMOS[19h] = 2Eh) re-detect the drive at
+    // every POST and store the detected parameters.  A stale entry saved for
+    // a different disk keeps its old head count: INT 13h then translates CHS
+    // with heads the file system never used, and a CHS boot sector reads
+    // past its own root directory ("NTLDR is missing").
+    if (rtc.cmos(0x19) == 0x2e && ata_.hdd_present() && ata_.hdd_cylinders() != 0) {
+        const u32 cyl = std::min<u32>(ata_.hdd_cylinders(), 0xffffu);
+        const u32 heads = std::min<u32>(ata_.hdd_heads(), 0xffu);
+        const u32 spt = std::min<u32>(ata_.hdd_spt(), 0xffu);
+        if (rtc.cmos(0x26) != u8(cyl) || rtc.cmos(0x27) != u8(cyl >> 8) ||
+            rtc.cmos(0x28) != u8(heads) || rtc.cmos(0x2d) != u8(spt)) {
+            configure_primary_master_cmos(true);
+            rtc.refresh_checksum();
+            return;
+        }
+    }
     configure_primary_master_cmos(false);
-    piix4_.rtc().refresh_checksum();
+    rtc.refresh_checksum();
 }
 
 void Machine::hard_reset() {
@@ -630,28 +651,45 @@ void Machine::hard_reset() {
     // PCIRST#: the host bridge returns PAM to its reset value, so the reset
     // vector comes from the flash again until the firmware re-shadows it.
     northbridge_.pci_reset();
-    piix4_.reset_control_state();
-    // Chipset devices reset, but the RTC/CMOS does not: it is battery-backed
-    // and holds both the user's settings and Award's warm-boot marker.
-    piix4_.pic().reset();
-    piix4_.pit().reset();
-    piix4_.dma().reset();
-    piix4_.keyboard().reset();
-    piix4_.smbus().reset();
-    usb_.pci_reset();
-    s3_.reset();
+    // RSTDRV reaches the flash chip as well.  The POST leaves the chip in
+    // program mode after writing the ESCD (AAh/55h/A0h, then the data); the
+    // real device returns to read mode when the write is done.  The boot
+    // block that runs next identifies it with AAh/55h/80h, AAh/55h/60h: with
+    // the latch still set, those command bytes became array writes and the
+    // boot block found a corrupted main BIOS ("BIOS ROM checksum error").
+    if (flash_) flash_->reset_session();
+    // PIIX4 hard reset: CPURST, PCIRST# and RSTDRV are asserted and the core
+    // and suspend well logic are reset (datasheet 4.2.7.4), so the PIC, PIT,
+    // DMA, 8042, SMBus, Port 92h (A20), the PM/SMI state and function 0's
+    // configuration space return to their defaults.  The RTC/CMOS does not:
+    // it is battery-backed and holds both the user's settings and Award's
+    // warm-boot marker.  PCIRST# resets the remaining PCI functions (IDE,
+    // USB, SMBus, video) the same way, so every device goes through
+    // pci_reset(); the PIIX4's is its full reset.
+    pci_.reset();
+    // The processor comes out of reset with the vector reachable, as after
+    // power-on (Bus::reset() releases the mask there).  The 440BX reserves the
+    // High BIOS area for "the A20 alias of the system BIOS" (4.1.1.2), but
+    // nothing decodes that alias here, so the mask stays off until the
+    // firmware programs A20.  This must follow pci_.reset(): the PIIX4's A20
+    // output went low with Port 92h and the 8042 gate.
+    bus_.set_a20(true);
     s3_.set_text_mode();
-    if (voodoo_) voodoo_->reset();
-    ata_.reset();
     floppy_.reset();
     if (audio_) audio_->reset();
     speaker_.reset();
     if (apic_) apic_->reset();
+    // The time in the message is what a key script needs after a guest reboot:
+    // --key-at/--mouse-at count from the start of the run, so the Reanimator
+    // menu of a boot CD appears so many seconds later than this.  cpu_.reset()
+    // restarts the cycle counter the machine time comes from, so read it first.
+    const double at = emulated_seconds();
     cpu_.reset();
     ata_.rebase_cd_clock();
     start_cycles_ = cpu_.state().cycles;
     time_offset_seconds_ = 0.0;
-    log(LogLevel::info, "machine", "hard reset; CPU starts at F000:FFF0 (DRAM and CMOS preserved)");
+    log(LogLevel::info, "machine", std::format(
+        "hard reset at {:.3f} s; CPU starts at F000:FFF0 (DRAM and CMOS preserved)", at));
 }
 
 void Machine::init() {
@@ -659,12 +697,15 @@ void Machine::init() {
     // 4.2.7.4), so DRAM, CMOS, PCI configuration, PAM and the device models
     // keep their state.  The 8042 reset command (RCIN#) and port 92h
     // FAST_INIT request exactly this; the CPU restarts at F000:FFF0.
+    // cpu_.reset() restarts the cycle counter the machine time comes from.
+    const double at = emulated_seconds();
     ata_.sync_cd_clock();
     cpu_.reset();
     ata_.rebase_cd_clock();
     start_cycles_ = cpu_.state().cycles;
     time_offset_seconds_ = 0.0;
-    log(LogLevel::info, "machine", "INIT; CPU starts at F000:FFF0 (memory and CMOS preserved)");
+    log(LogLevel::info, "machine", std::format(
+        "INIT at {:.3f} s; CPU starts at F000:FFF0 (memory and CMOS preserved)", at));
 }
 
 u64 Machine::cycles_per_second() const { return u64(sched_mhz_) * 1'000'000ull; }

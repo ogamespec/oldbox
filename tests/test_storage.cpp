@@ -336,6 +336,84 @@ TEST(ata_sector_roundtrip) {
     drop(path);
 }
 
+TEST(ata_pio_blocks_follow_at_transfer_rate) {
+    // READ/WRITE SECTOR(S) move one DRQ data block per sector, and a drive
+    // asserts INTRQ for every block.  The first block comes after the command
+    // latency (seek, processing); the rest stream out of the drive buffer,
+    // separated from the previous block only by the time a sector needs on
+    // the interface: 256 words at the 120 ns cycle of PIO mode 4 that the
+    // IDENTIFY data advertises.  A host that waits for INTRQ before taking
+    // the next sector (the Award INT 13h handler, the classic Linux IDE
+    // driver) would otherwise pay the command latency per sector, one sector
+    // per millisecond: the WINNT.EXE of the Reanimator CD sat on "Copying:
+    // ntldr" for minutes because of it.
+    const std::string path = make_image("ata_block_pace", 64u * 1024);
+    Bus bus(4u * 1024 * 1024);
+    IrqLog irq;
+    AtaController ata(bus, irq.ata());
+    CHECK(ata.attach_primary_master(path));
+    constexpr u64 command_latency = 50'000;
+    constexpr u64 block_latency = 256 * 120 * 48 / 1000; // at the default 48 MHz clock
+    auto sector_word = [](int sector, int i) { return u16(0x1100 + sector * 0x100 + i); };
+    auto read_sector = [&](int sector) {
+        for (int i = 0; i < 256; ++i) CHECK_EQ(int(bus.io_read16(0x1F0)), int(sector_word(sector, i)));
+    };
+    auto write_sector = [&](int sector) {
+        for (int i = 0; i < 256; ++i) bus.io_write16(0x1F0, sector_word(sector, i));
+    };
+
+    // Writes: the buffer takes each next block at the interface pace;
+    // committing the last one is the command completion with its full latency.
+    ata_set_lba(bus, 0x1F0, 3, 4);
+    bus.io_write8(0x1F7, 0x30);
+    ata.tick(command_latency - 1);
+    CHECK_EQ(irq.assertions, 0);
+    ata.tick(1);
+    CHECK_EQ(irq.assertions, 1); // first block ready for data
+    for (int sector = 0; sector < 4; ++sector) {
+        CHECK_EQ(int(bus.io_read8(0x1F7)) & 0x08, 0x08); // DRQ, and INTRQ cleared
+        CHECK_EQ(irq.level, false);
+        write_sector(sector);
+        if (sector < 3) {
+            // The next block's INTRQ is one sector time away, not a command.
+            ata.tick(block_latency - 1);
+            CHECK_EQ(irq.assertions, 1 + sector);
+            ata.tick(1);
+            CHECK_EQ(irq.assertions, 2 + sector);
+        }
+    }
+    ata.tick(block_latency + 1000);
+    CHECK_EQ(irq.assertions, 4); // still committing the last block
+    ata.tick(command_latency);
+    CHECK_EQ(irq.assertions, 5);
+    const u8 done = bus.io_read8(0x1F7);
+    CHECK_EQ(int(done) & 0x09, 0x00); // DRQ clear, no error
+
+    // Reads: the same four blocks come back in order, each with INTRQ.
+    ata_set_lba(bus, 0x1F0, 3, 4);
+    bus.io_write8(0x1F7, 0x20);
+    ata.tick(command_latency - 1);
+    CHECK_EQ(irq.assertions, 5); // the first block waits for the command
+    ata.tick(1);
+    CHECK_EQ(irq.assertions, 6);
+    for (int sector = 0; sector < 4; ++sector) {
+        CHECK_EQ(int(bus.io_read8(0x1F7)) & 0x08, 0x08);
+        CHECK_EQ(irq.level, false);
+        read_sector(sector);
+        if (sector < 3) {
+            ata.tick(block_latency - 1);
+            CHECK_EQ(irq.assertions, 6 + sector);
+            ata.tick(1);
+            CHECK_EQ(irq.assertions, 7 + sector);
+        }
+    }
+    // The last block completes the command: no further interrupt.
+    CHECK_EQ(int(bus.io_read8(0x1F7)) & 0x08, 0x00);
+    ata.tick(command_latency);
+    CHECK_EQ(irq.assertions, 9);
+    drop(path);
+}
+
 TEST(ata_missing_drive) {
     Bus bus(1u * 1024 * 1024);
     IrqLog irq;
@@ -638,6 +716,162 @@ TEST(atapi_data_in_reports_byte_count_and_interrupt_reason) {
     CHECK_EQ(int(bus.io_read8(0x174)), 0x00);
     CHECK_EQ(int(bus.io_read8(0x175)), 0x00);
     drop(path);
+}
+
+TEST(atapi_presents_packet_signature_after_reset_and_aborted_ata_command) {
+    // A PACKET device identifies itself through the task file, not only
+    // through INQUIRY.  After a reset a real ATAPI drive holds the PACKET
+    // signature 01h/01h/14h/EBh in Sector Count/Sector Number/Cylinder Low/
+    // Cylinder High, and presents it again whenever it aborts an ATA-only
+    // command.  OAKCDROM.SYS (the Oak Technology D91X driver of every
+    // Windows 95/98 boot disk) relies on exactly this: it selects the
+    // drive, overwrites Cylinder Low during its register liveness test
+    // (write 55h, read back, write 00h), issues IDENTIFY DEVICE (ECh) and
+    // on ERR|ABRT requires EBh/14h in Cylinder High/Low.  Without the
+    // signature the driver reports "No drives found, aborting installation",
+    // MSCDEX prints "Device driver not found" and the CD gets no drive
+    // letter.
+    constexpr u32 iso_sectors = 20;
+    std::vector<u8> iso(size_t(iso_sectors) * 2048, 0);
+    u8* pvd = iso.data() + 16 * 2048;
+    pvd[0] = 0x01;
+    std::memcpy(pvd + 1, "CD001", 5);
+    pvd[6] = 0x01;
+    put_le32(pvd + 80, iso_sectors);
+    put_le32(pvd + 84, iso_sectors);
+    const std::string cd = unique_path("atapi");
+    const std::string hdd = make_image("ata_signature", 1024u * 1024);
+    write_file(cd, iso);
+
+    Bus bus(4u * 1024 * 1024);
+    IrqLog irq;
+    AtaController ata(bus, irq.ata());
+    CHECK(ata.attach_primary_master(hdd));
+    CHECK(ata.mount_cdrom(cd));
+    // Sector Count, Sector Number, Cylinder Low, Cylinder High as one word.
+    auto task_file = [&](u16 base) {
+        return (u32(bus.io_read8(u16(base + 2))) << 24) | (u32(bus.io_read8(u16(base + 3))) << 16) |
+               (u32(bus.io_read8(u16(base + 4))) << 8) | bus.io_read8(u16(base + 5));
+    };
+    constexpr u32 packet_signature = 0x010114EBu;
+    ata_select(bus, 0x170, 0xA0);
+
+    // Power-on reset: the PACKET signature is in the task file.
+    CHECK_EQ(task_file(0x170), packet_signature);
+
+    // SRST through the Device Control register repeats it.
+    bus.io_write8(0x376, 0x04);
+    bus.io_write8(0x376, 0x00);
+    CHECK_EQ(task_file(0x170), packet_signature);
+
+    // The host overwrites Cylinder Low with 00h before IDENTIFY DEVICE (the
+    // driver's liveness test), so a signature left over from the reset alone
+    // cannot satisfy it: the aborted command has to present it again.
+    bus.io_write8(0x174, 0x55);
+    CHECK_EQ(int(bus.io_read8(0x174)), 0x55);
+    bus.io_write8(0x174, 0x00);
+    bus.io_write8(0x177, 0xEC); // IDENTIFY DEVICE is not a PACKET command
+    ata.tick(100'000);
+    CHECK_EQ(int(bus.io_read8(0x177)) & 0x59, 0x51); // ERR | RDY, DRQ clear
+    CHECK_EQ(int(bus.io_read8(0x171)), 0x04);        // ABRT
+    CHECK_EQ(task_file(0x170), packet_signature);
+
+    // Any other ATA-only command aborts the same way.
+    bus.io_write8(0x172, 1);
+    bus.io_write8(0x177, 0x20); // READ SECTOR(S)
+    ata.tick(100'000);
+    CHECK_EQ(int(bus.io_read8(0x171)), 0x04);
+    CHECK_EQ(task_file(0x170), packet_signature);
+
+    // DEVICE RESET runs the reset protocol: diagnostic code and signature.
+    bus.io_write8(0x174, 0x00);
+    bus.io_write8(0x175, 0x00);
+    bus.io_write8(0x177, 0x08);
+    ata.tick(100'000);
+    CHECK_EQ(int(bus.io_read8(0x171)), 0x01);
+    CHECK_EQ(task_file(0x170), packet_signature);
+
+    // A PACKET command takes these registers over for the interrupt reason
+    // and byte count, so the signature is only visible while no packet
+    // transfer is in progress.
+    bus.io_write8(0x177, 0xA0);
+    ata.tick(100'000);
+    CHECK_EQ(int(bus.io_read8(0x172)), 0x01); // CoD=1
+    CHECK_EQ(int(bus.io_read8(0x174)), 0x0C); // byte count 12
+    CHECK_EQ(int(bus.io_read8(0x175)), 0x00);
+    const u8 inquiry[12] = {0x12, 0, 0, 0, 36, 0, 0, 0, 0, 0, 0, 0};
+    for (u8 b : inquiry) bus.io_write8(0x170, b);
+    for (int i = 0; i < 36; ++i) (void)bus.io_read8(0x170);
+    (void)bus.io_read8(0x177);
+
+    // The signature is the ATAPI discriminator: an ATA disk never shows it.
+    CHECK(task_file(0x1F0) != packet_signature);
+    drop(cd);
+    drop(hdd);
+}
+
+TEST(atapi_read_toc_accepts_sff8020i_format_field_in_byte_9) {
+    // SFF-8020i (ATAPI 1.2) places the READ TOC Format in bits 7:6 of byte 9;
+    // MMC moved it to byte 2 and reserved byte 9 again.  OAKCDROM.SYS sends
+    // the ATAPI 1.2 packet 43h 02h 00h.. 0Ch 40h: multi-session format, MSF
+    // addresses, 12-byte allocation and a 12-byte byte-count limit.  The
+    // reply is a fixed 12 bytes with TOC Data Length 0Ah (SFF-8020i Table 113
+    // and the example in 9.8.20.2).  The driver reads DRQ blocks until TOC
+    // Data Length + 2 bytes have arrived and fails the unit with "not ready"
+    // when the device completes earlier, so the packet must not be mistaken
+    // for a format 0 request: its 20-byte list does not fit the allocation.
+    constexpr u32 iso_sectors = 20;
+    std::vector<u8> iso(size_t(iso_sectors) * 2048, 0);
+    u8* pvd = iso.data() + 16 * 2048;
+    pvd[0] = 0x01;
+    std::memcpy(pvd + 1, "CD001", 5);
+    pvd[6] = 0x01;
+    put_le32(pvd + 80, iso_sectors);
+    put_le32(pvd + 84, iso_sectors);
+    const std::string cd = unique_path("atapi");
+    write_file(cd, iso);
+
+    Bus bus(4u * 1024 * 1024);
+    IrqLog irq;
+    AtaController ata(bus, irq.ata());
+    CHECK(ata.mount_cdrom(cd));
+    ata_select(bus, 0x170, 0xA0);
+
+    // The OAKCDROM.SYS packet, with the byte-count limit it programs.
+    bus.io_write8(0x174, 0x0C);
+    bus.io_write8(0x175, 0x00);
+    atapi_packet(bus, 0x170, {0x43, 0x02, 0x00, 0, 0, 0, 0, 0, 0x0C, 0x40, 0, 0});
+    CHECK_EQ(int(bus.io_read8(0x172)), 0x02); // data-in
+    CHECK_EQ(int(bus.io_read8(0x174)), 0x0C); // byte count: the whole reply
+    const auto toc = atapi_read(bus, 0x170, 12);
+    const u8 expected[12] = {0x00, 0x0A,                   // TOC Data Length
+                             0x01, 0x01,                   // first and last session
+                             0x00, 0x14,                   // reserved, ADR=1 data
+                             0x01, 0x00,                   // first track, reserved
+                             0x00, 0x00, 0x02, 0x00};      // 00:02:00 (MSF)
+    CHECK_EQ(std::memcmp(toc.data(), expected, sizeof(expected)), 0);
+    // That is all the driver expects: the command is finished instead of
+    // still holding back the rest of a 20-byte track list.
+    CHECK_EQ(int(bus.io_read8(0x172)), 0x03);
+    CHECK_EQ(int(bus.io_read8(0x177)) & 0x09, 0x00); // DRQ and ERR clear
+
+    // The MMC encoding of the same request is unchanged.
+    atapi_packet(bus, 0x170, {0x43, 0x02, 0x01, 0, 0, 0, 0, 0, 0x0C, 0x00, 0, 0});
+    const auto toc_mmc = atapi_read(bus, 0x170, 12);
+    CHECK_EQ(std::memcmp(toc_mmc.data(), expected, sizeof(expected)), 0);
+
+    // Byte 9 clear keeps selecting the plain track list, 2 + 8 * 2 bytes.
+    atapi_packet(bus, 0x170, {0x43, 0x02, 0x00, 0, 0, 0, 0, 0, 20, 0x00, 0, 0});
+    const auto toc_list = atapi_read(bus, 0x170, 20);
+    CHECK_EQ(int(toc_list[0]), 0x00);
+    CHECK_EQ(int(toc_list[1]), 0x12);
+    CHECK_EQ(int(toc_list[6]), 0x01); // track 1
+    CHECK_EQ(int(toc_list[14]), 0xAA); // lead-out at 00:02:20
+    CHECK_EQ(int(toc_list[16]), 0x00);
+    CHECK_EQ(int(toc_list[17]), 0x00);
+    CHECK_EQ(int(toc_list[18]), 0x02);
+    CHECK_EQ(int(toc_list[19]), 20);
+    drop(cd);
 }
 
 TEST(atapi_byte_count_limit_splits_large_read_into_blocks) {

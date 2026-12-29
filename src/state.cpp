@@ -223,7 +223,9 @@ private:
         w.pod(c.smm_saved_tr_base_); w.pod(c.smm_saved_tr_limit_);
         w.pod(c.smm_saved_tr_selector_); w.pod(c.smm_saved_tr_32bit_);
         w.deque(c.apic_vectors_);
-        w.pod(c.vme_policy_fault_);
+        // v9 kept a VME policy-fault latch here; the latch is gone (a software
+        // INT that must trap raises #GP like any other), the byte keeps the layout.
+        w.pod(bool(false));
         w.pod(c.ldt_base_); w.pod(c.ldt_limit_);
         w.pod(c.tr_base_); w.pod(c.tr_limit_);
         w.pod(c.tr_selector_); w.pod(c.tr_32bit_);
@@ -273,7 +275,10 @@ private:
         r.pod(c.smm_saved_tr_base_); r.pod(c.smm_saved_tr_limit_);
         r.pod(c.smm_saved_tr_selector_); r.pod(c.smm_saved_tr_32bit_);
         r.deque(c.apic_vectors_);
-        r.pod(c.vme_policy_fault_);
+        {
+            bool unused_vme_policy_fault = false;
+            r.pod(unused_vme_policy_fault);
+        }
         r.pod(c.ldt_base_); r.pod(c.ldt_limit_);
         r.pod(c.tr_base_); r.pod(c.tr_limit_);
         r.pod(c.tr_selector_); r.pod(c.tr_32bit_);
@@ -315,12 +320,20 @@ private:
     }
 
     static void save_flash(const Flash& f, StateWriter& w) {
-        w.vec(f.data_); w.pod(f.dirty_); w.pod(f.id_mode_); w.pod(f.program_mode_);
+        w.vec(f.data_); w.pod(f.dirty_); w.pod(f.id_mode_); w.pod(f.mode_);
         w.pod(f.unlock_); w.pod(f.erase_unlock_);
     }
     static void load_flash(Flash& f, StateReader& r) {
         r.vec(f.data_);
-        r.pod(f.dirty_); r.pod(f.id_mode_); r.pod(f.program_mode_);
+        r.pod(f.dirty_); r.pod(f.id_mode_);
+        // Bit 0 (data protection disabled) survives the snapshot.  An open
+        // page load (bit 1) does not: its page address is not saved, so the
+        // load ends here as it would 150 us later on the chip.  Snapshots
+        // of the former model stored a bool here, 1 for an open "program
+        // mode", which was really read mode with the protection disabled.
+        r.pod(f.mode_);
+        f.mode_ &= Flash::kModeSdpOff;
+        f.page_count_ = 0;
         r.pod(f.unlock_); r.pod(f.erase_unlock_);
     }
 

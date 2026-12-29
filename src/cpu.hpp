@@ -318,7 +318,10 @@ public:
     [[nodiscard]] u32 translate_slow(u32 linear, bool write, bool supervisor);
 
     void raise_exception(int vector, u32 error = 0, bool has_error = false);
-    void deliver_interrupt(int vector, bool software = false);
+    // external: the event is a maskable hardware interrupt (INTR/APIC), as
+    // opposed to an exception or NMI.  In V86 mode under VME this is the only
+    // kind of event the redirection bit map may send to the 8086 program.
+    void deliver_interrupt(int vector, bool software = false, bool external = false);
     [[nodiscard]] u32 get_flag(u32 f) const { return state_.eflags & f; }
     void set_flag(u32 f, bool v) { if (v) state_.eflags |= f; else state_.eflags &= ~f; }
 
@@ -620,7 +623,6 @@ private:
     void do_sti();
     void v86_redirect_interrupt(u8 vector);
     [[nodiscard]] bool v86_redirect_bit(u8 vector);
-    bool vme_policy_fault_ = false;
     [[nodiscard]] InstructionResult execute_one();
     void execute_0f();
     void execute_grp1(u8 modrm_byte);

@@ -92,6 +92,13 @@ constexpr KeyDef kKeys[] = {
     {"semicolon", 0x27, false},  {"apostrophe", 0x28, false},
     {"grave", 0x29, false},      {"bracketleft", 0x1a, false},
     {"bracketright", 0x1b, false},
+    // Numeric keypad digits (Num Lock on): set-1 make codes without E0.  A
+    // Windows Alt+numeric code is entered with these, not with the top row.
+    {"kp0", 0x52, false},        {"kp1", 0x4f, false},
+    {"kp2", 0x50, false},        {"kp3", 0x53, false},
+    {"kp4", 0x4b, false},        {"kp5", 0x4c, false},
+    {"kp6", 0x4d, false},        {"kp7", 0x47, false},
+    {"kp8", 0x48, false},        {"kp9", 0x49, false},
 };
 
 struct KeyPress {
@@ -110,7 +117,7 @@ std::optional<KeyPress> named_key(std::string_view name_in) {
     if (name.size() == 1) {
         const char c = name[0];
         if (c >= 'a' && c <= 'z') return KeyPress{letters[c - 'a'], false};
-        if (c >= '1' && c <= '9') return KeyPress{u8(0x01 + (c - '1')), false};
+        if (c >= '1' && c <= '9') return KeyPress{u8(0x02 + (c - '1')), false}; // set 1: 1 = 02h
         if (c == '0') return KeyPress{0x0b, false};
         switch (c) {
         case '-': return KeyPress{0x0c, false};
@@ -673,11 +680,32 @@ void hold_key_combo(Machine& machine, std::string_view combo, bool down) {
         start = plus + 1;
     }
     if (keys.empty()) throw Error("key expects at least one key name");
+    // Distinct keys in order of first appearance; a key named twice in one
+    // combo (alt+kp0+kp7+kp7, a Windows Alt code with a repeated digit) is
+    // pressed again in sequence and comes up once.
+    std::vector<KeyPress> held;
+    for (const KeyPress& k : keys) {
+        const bool already = std::any_of(held.begin(), held.end(), [&](const KeyPress& h) {
+            return h.code == k.code && h.extended == k.extended;
+        });
+        if (!already) held.push_back(k);
+    }
     if (down) {
-        for (const KeyPress& k : keys) machine.set1_key_event(k.code, true, k.extended);
+        std::vector<KeyPress> down_now;
+        for (const KeyPress& k : keys) {
+            const auto is_down = [&](const KeyPress& h) { return h.code == k.code && h.extended == k.extended; };
+            const auto it = std::find_if(down_now.begin(), down_now.end(), is_down);
+            if (it != down_now.end()) {
+                // A second press of a key that is already down: break, make.
+                machine.set1_key_event(k.code, false, k.extended);
+            } else {
+                down_now.push_back(k);
+            }
+            machine.set1_key_event(k.code, true, k.extended);
+        }
     } else {
         // Keys of one combo come up in reverse order, as in press_key_combo().
-        for (auto it = keys.rbegin(); it != keys.rend(); ++it)
+        for (auto it = held.rbegin(); it != held.rend(); ++it)
             machine.set1_key_event(it->code, false, it->extended);
     }
 }

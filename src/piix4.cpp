@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <sstream>
 
 namespace oldbox {
@@ -156,6 +157,7 @@ Piix4::Piix4(Bus& bus, u32 cpu_mhz, u32 memory_mb, ResetFn reset_cb)
     cfg_[0xb0] = 0x04; // GENCFG: CONFIG1 = 1 (Pentium II strap)
     cfg_[0xb1] = cfg_[0xb2] = cfg_[0xb3] = 0x00;
     cfg_[0xcb] = 0x21; // RTCCFG
+    std::memcpy(cfg_defaults_, cfg_, sizeof cfg_defaults_); // restored by PCIRST#
 
     // Internal I/O decode.  Ports 60h-67h are owned by this function so that
     // the RIRQ read side effect, the 61h alias and the USB legacy traps all
@@ -220,10 +222,15 @@ void Piix4::set_cpu_mhz(u32 mhz) {
 }
 
 void Piix4::reset() {
-    cfg_[0xcb] = 0x21; // RTCCFG reset value (datasheet 4.1.20)
+    // Power-on and PCIRST# alike: the configuration space shows the datasheet
+    // defaults again (4.1), whatever the firmware or the OS left there.
+    std::memcpy(cfg_, cfg_defaults_, sizeof cfg_);
     pic_.reset();
     pit_.reset();
-    rtc_.reset();
+    // RTCCFG returns to 21h (extended bank disabled) on PCIRST#; the CMOS RAM
+    // itself is battery-backed and is loaded with defaults only by
+    // Machine::reset() at power-on.
+    rtc_.reset_rtc_config();
     dma_.reset();
     keyboard_.reset();
     smbus_.reset();

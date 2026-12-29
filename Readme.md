@@ -24,7 +24,12 @@ MS-DOS, Windows 95/98 и DOS- и Windows-игры — без высокоуро�
 - **Гость.** Award BIOS проходит POST и входит в Setup; FreeDOS 1.2
   загружается до `A:\>`, MS-DOS 7 — до командной строки, Windows 95 OSR2
   устанавливается с CD и загружается до рабочего стола, установленная
-  Windows 98 SE с драйвером S3 — тоже.
+  Windows 98 SE с драйвером S3 — тоже. Загрузочный CD «Реаниматор XP»
+  доходит до меню, DOS- и графическая фазы установки Windows XP проходят
+  до конца, машина перезагружается сама и загружает установленную систему
+  до рабочего стола ([docs/firmware.md](docs/firmware.md) — запись ESCD во
+  flash и перезагрузки, [docs/debugging.md](docs/debugging.md) — сценарии
+  клавиш).
 - **Процессор.** Pentium II 233 или 333 МГц: интерпретатор IA-32 с x87 и MMX
   (real/protected/V86, SMM, APIC) и JIT для x86-64 и AArch64.
 - **Платформа.** i440BX + PIIX4: PCI/ISA, IDE/ATA/ATAPI, PIC, PIT, RTC, DMA,

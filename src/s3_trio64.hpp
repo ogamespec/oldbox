@@ -385,6 +385,23 @@ private:
     [[nodiscard]] u32 row_base(int y) const;
     [[nodiscard]] u32 sample_rgb(int x, int y) const;
     [[nodiscard]] u32 text_rgb(int x, int y) const;
+    // One character cell of alphanumeric modes: the decoded bytes, the font
+    // select, the blink state and the two palette colours.  The pixel sampler
+    // and the whole-frame renderer share it.
+    struct TextCell {
+        u8 ch = 0, at = 0;
+        bool font_b = false, hidden = false;
+        u32 fg = 0, bg = 0;
+    };
+    // The hardware cursor's cell (linear cell index) and scan lines.
+    struct TextCursor {
+        bool enabled = false, on = false;
+        u32 cell = 0;
+        int first = 0, last = 0;
+    };
+    [[nodiscard]] TextCell text_cell(int row, int col) const;
+    [[nodiscard]] TextCursor text_cursor() const;
+    [[nodiscard]] u32 text_pixel(const TextCell& cell, int sx, int sy) const;
     [[nodiscard]] u32 palette_rgb(u8 index) const;
     [[nodiscard]] u8 attr_palette_index(u8 color) const;
     [[nodiscard]] u32 native_pixel(int x, int y) const;

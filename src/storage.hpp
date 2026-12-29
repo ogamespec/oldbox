@@ -261,6 +261,13 @@ private:
     u16 udmatim_ = 0;
     u64 tick_acc_ = 0;
     u64 cd_clock_hz_;
+    // A real ATA/ATAPI drive spends hundreds of microseconds to milliseconds
+    // executing a command before asserting INTRQ.  The instant assertion turns
+    // the CD-ROM polling loop into an IRQ storm; DOS/4GW then receives an IRQ
+    // inside its brief A20-off window and corrupts its VMM state (Error [35]
+    // in the HoMM2 installer).
+    static constexpr u64 kCommandLatency = 50000;
+    static constexpr u64 kPioCycleNs = 120;
     std::function<u64()> cd_cycle_source_;
     u64 cd_last_cycle_ = 0;
     std::map<std::string, std::fstream> host_files_;
@@ -274,16 +281,29 @@ private:
 
     void write_command(Channel& ch, int drv, u8 command);
     void abort_command(Channel& ch, IdeDrive& d, u8 err = 0x04);
+    // Rejects an ATA-only command on a PACKET device: ABRT plus the PACKET
+    // task-file signature.
+    void abort_ata_command(Channel& ch, IdeDrive& d);
+    static void present_packet_signature(IdeDrive& d);
     void start_ata_read(Channel& ch, int drv, bool lba48, bool multiple);
     void start_ata_write(Channel& ch, int drv, bool lba48, bool multiple);
-    void prepare_read_block(Channel& ch, int drv);
-    void prepare_write_block(Channel& ch, int drv);
+    // The first block of a command waits for the command latency; a block
+    // that continues a running transfer follows the previous one at the
+    // interface pace (see block_latency).
+    void prepare_read_block(Channel& ch, int drv, bool continuation);
+    void prepare_write_block(Channel& ch, int drv, bool continuation);
     void finish_read_block(Channel& ch, int drv);
     void finish_write_block(Channel& ch, int drv);
     void start_identify(Channel& ch, int drv, bool atapi);
     [[nodiscard]] u8 read_data_byte(Channel& ch, int drv);
     void write_data_byte(Channel& ch, int drv, u8 value);
-    void raise_irq(Channel& ch);
+    // INTRQ goes high once `latency` scheduler cycles have passed, as seen
+    // at the next device tick.
+    void raise_irq(Channel& ch, u64 latency);
+    // Time a drive needs to hand over a block of `sectors` after the
+    // previous one: the sector crosses the interface in 256 words at the
+    // PIO mode 4 cycle time the IDENTIFY data advertises (120 ns).
+    [[nodiscard]] u64 block_latency(u32 sectors) const;
     void clear_irq(Channel& ch);
     void update_irq(Channel& ch);
     void reset_channel(Channel& ch);

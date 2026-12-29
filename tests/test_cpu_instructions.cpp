@@ -1081,6 +1081,55 @@ TEST(cpu_shld_shrd) {
     }
 }
 
+TEST(cpu_shld_shrd_16bit_count_above_operand_size) {
+    // With a 16-bit operand size a count of 17..31 is "undefined" in the
+    // Pentium Pro manual, but the barrel shifter keeps shifting the pair
+    // {destination, source} as one 32-bit value and returns the half the
+    // destination came from (the upper one for SHLD, the lower one for SHRD):
+    // the result is the source shifted by the excess.  CWSDPMI, the DPMI
+    // host every DJGPP program starts under plain DOS, turns a page number
+    // into the segment of a page table with `shld dx,ax,24`, then zeroes the
+    // offset with `shld ax,bx,24`.  A zero result pointed the table at
+    // 0000:0000 and the Reanimator CD's menu (vesa.exe) wrote its page
+    // tables over the IVT.
+    {
+        CpuHarness h;
+        h.set_r16(2, 0x0000); // DX
+        h.set_r16(0, 0x003c); // AX: page 3Ch of conventional memory
+        h.set_r16(3, 0x0000); // BX
+        h.set_r(1, 0x18);     // CL = 24
+        h.emit(0x66); h.emit(0x0f); h.emit(0xa5); h.emit(0xc2); // shld dx, ax, cl
+        h.emit(0x66); h.emit(0x0f); h.emit(0xa5); h.emit(0xd8); // shld ax, bx, cl
+        h.halt(); h.run(3);
+        CHECK_EQ(u32(h.r16(2)), 0x3c00u); // segment of the page
+        CHECK_EQ(u32(h.r16(0)), 0x0000u);
+    }
+    for (u32 count = 17; count < 32; ++count) {
+        for (int op : {0xa5, 0xad}) { // SHLD / SHRD r16, r16, CL
+            CpuHarness h;
+            h.set_r16(0, 0x1234);
+            h.set_r16(3, 0xabcd);
+            h.set_r(1, count);
+            h.emit(0x66); h.emit(0x0f); h.emit(u8(op)); h.emit(0xd8); // ax, bx, cl
+            h.halt(); h.run(2);
+            const u32 expected = op == 0xa5 ? ((0xabcdu << (count - 16)) & 0xffffu)
+                                            : (0xabcdu >> (count - 16));
+            CHECK_EQ(u32(h.r16(0)), expected);
+        }
+    }
+    // A count equal to the operand size is the documented boundary case:
+    // the destination becomes the source.
+    for (int op : {0xa5, 0xad}) {
+        CpuHarness h;
+        h.set_r16(0, 0x1234);
+        h.set_r16(3, 0xabcd);
+        h.set_r(1, 16);
+        h.emit(0x66); h.emit(0x0f); h.emit(u8(op)); h.emit(0xd8);
+        h.halt(); h.run(2);
+        CHECK_EQ(u32(h.r16(0)), 0xabcdu);
+    }
+}
+
 TEST(cpu_near_branch_16bit_operand_masks_eip) {
     CpuHarness h;
     h.enter_flat_protected();

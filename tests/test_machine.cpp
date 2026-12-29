@@ -6,6 +6,7 @@
 #include <chrono>
 #include <filesystem>
 #include <format>
+#include <fstream>
 #include <iterator>
 #include <string>
 
@@ -362,6 +363,148 @@ TEST(machine_hard_reset_preserves_dram_and_cmos) {
     CHECK_EQ(machine.cmos(0x30), 0x5au);
 }
 
+TEST(machine_hard_reset_returns_flash_to_read_mode) {
+    // Award's POST writes the ESCD into the flash through the F000 window.
+    // After CF9h <- 06h the boot block identifies the chip (AAh/55h/80h,
+    // AAh/55h/60h) before it verifies the 4 KiB blocks of the top bank; the
+    // reset returns the chip to read mode with the data protection enabled
+    // and the array is exactly what was programmed (the former model kept an
+    // open "program mode" and the probe's 55h and 80h landed in the array at
+    // 32AAAh/35555h: "BIOS ROM checksum error" instead of the POST after the
+    // reboot at the end of WINNT.EXE).
+    const std::string bios = find_asset("assets/bios/EP-ZXA.bin");
+    if (bios.empty()) {
+        std::printf("[ SKIP ] flash reset integration: assets/bios/EP-ZXA.bin missing\n");
+        return;
+    }
+    std::vector<u8> image;
+    {
+        std::ifstream f(bios, std::ios::binary);
+        image.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+    }
+    SystemConfig cfg;
+    cfg.firmware.bios_path = bios;
+    cfg.headless = true;
+    cfg.no_sdl_audio = true;
+    cfg.audio.enabled = false;
+    cfg.video.voodoo_enabled = false;
+    Machine machine(cfg);
+    machine.reset();
+    auto& bus = machine.bus();
+    const auto wr = [&](u32 addr, u8 v) { bus.write8(addr, v); };
+    // The ESCD write as the POST performs it: program command, then data.
+    // PAM is 0 after the reset, so the F000 window reaches the chip.
+    wr(0xF5555, 0xaa); wr(0xF2AAA, 0x55); wr(0xF5555, 0xa0);
+    wr(0xFA000, 0x23); wr(0xFA001, 0x02); wr(0xFA002, 0x41); wr(0xFA003, 0x43);
+
+    machine.hard_reset();
+    // The boot block identifies the chip through the F000 window before it
+    // verifies the 4 KiB blocks of the top bank (chip offset 30000h-3DFFFh,
+    // a checksum byte at the end of each block).
+    wr(0xF5555, 0xaa); wr(0xF2AAA, 0x55); wr(0xF5555, 0x80);
+    wr(0xF5555, 0xaa); wr(0xF2AAA, 0x55); wr(0xF5555, 0x60);
+    CHECK_EQ(bus.read8(0xF0000), 0xda); // Winbond manufacturer code
+    CHECK_EQ(bus.read8(0xF0001), 0x45); // W29C020 device code
+    wr(0xF5555, 0xaa); wr(0xF2AAA, 0x55); wr(0xF5555, 0xf0);
+    // Back in array mode the blocks are as the image has it: the probe wrote
+    // into the command state machine, not into the array at 32AAAh/35555h.
+    CHECK_EQ(bus.read8(0xF2AAA), image[0x32aaa]);
+    CHECK_EQ(bus.read8(0xF5555), image[0x35555]);
+    // The ESCD bytes the POST programmed are still there (the array is not
+    // cleared by a reset).
+    CHECK_EQ(bus.read8(0xFA002), 0x41u);
+}
+
+TEST(machine_init_after_escd_write_keeps_bios_blocks) {
+    // Windows XP ends the GUI setup with an 8042 reset (INIT, no flash
+    // reset: RSTDRV stays high) followed by CF9h.  The boot block that runs
+    // after the INIT identifies the chip; with the Award ESCD sequence
+    // written before it (AA/55/80, AA/55/20, data with the protection off,
+    // AA/55/A0) the command bytes of the second block used to land in the
+    // array and the POST never started again.  Nothing is reset here between
+    // the write and the probe: the chip must be back in read mode by itself.
+    const std::string bios = find_asset("assets/bios/EP-ZXA.bin");
+    if (bios.empty()) {
+        std::printf("[ SKIP ] flash init integration: assets/bios/EP-ZXA.bin missing\n");
+        return;
+    }
+    std::vector<u8> image;
+    {
+        std::ifstream f(bios, std::ios::binary);
+        image.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+    }
+    SystemConfig cfg;
+    cfg.firmware.bios_path = bios;
+    cfg.headless = true;
+    cfg.no_sdl_audio = true;
+    cfg.audio.enabled = false;
+    cfg.video.voodoo_enabled = false;
+    Machine machine(cfg);
+    machine.reset();
+    auto& bus = machine.bus();
+    const auto wr = [&](u32 addr, u8 v) { bus.write8(addr, v); };
+    const auto jedec = [&](u8 cmd) { wr(0xF5555, 0xaa); wr(0xF2AAA, 0x55); wr(0xF5555, cmd); };
+    // Boot block probe, then both ESCD blocks as the POST writes them.
+    jedec(0xf0); jedec(0x90); jedec(0xf0);
+    jedec(0x80); jedec(0x20);
+    for (u32 i = 0; i < 128; ++i) wr(0xFA000 + i, u8(i));
+    jedec(0xa0);
+    jedec(0x80); jedec(0x20);
+    for (u32 i = 0; i < 0x2000; ++i) wr(0xF8000 + i, u8(i ^ 0x80));
+    jedec(0xa0);
+
+    machine.init();
+    // The boot block of the new boot verifies the 4 KiB blocks of the top
+    // bank before anything else, so the array must be exactly the image
+    // outside the ESCD area.
+    jedec(0xf0); jedec(0x90);
+    CHECK_EQ(bus.read8(0xF0000), 0xda);
+    jedec(0xf0);
+    CHECK_EQ(bus.read8(0xF2AAA), image[0x32aaa]);
+    CHECK_EQ(bus.read8(0xF5555), image[0x35555]);
+    CHECK_EQ(bus.read8(0xF8000), u8(0 ^ 0x80));
+    CHECK_EQ(bus.read8(0xF9FFF), u8(0xff ^ 0x80));
+}
+
+TEST(machine_hard_reset_returns_chipset_to_reset_state) {
+    // A hard reset asserts CPURST, PCIRST# and RSTDRV and resets the PIIX4
+    // core and suspend well (82371AB, 4.2.7.4): Port 92h FAST_A20 returns
+    // to 0, the 8042 output A20GATE goes low and function 0's configuration
+    // space is back at the datasheet defaults the POST expects.  The CMOS RAM
+    // is battery-backed and keeps the user's settings.  The reset vector is
+    // reachable as after power-on, so the firmware restarts at F000:FFF0.
+    const std::string bios = find_asset("assets/bios/EP-ZXA.bin");
+    if (bios.empty()) {
+        std::printf("[ SKIP ] chipset reset integration: assets/bios/EP-ZXA.bin missing\n");
+        return;
+    }
+    std::vector<u8> image;
+    {
+        std::ifstream f(bios, std::ios::binary);
+        image.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+    }
+    SystemConfig cfg;
+    cfg.firmware.bios_path = bios;
+    cfg.headless = true;
+    cfg.no_sdl_audio = true;
+    cfg.audio.enabled = false;
+    cfg.video.voodoo_enabled = false;
+    Machine machine(cfg);
+    machine.reset();
+    auto& bus = machine.bus();
+    bus.io_write8(0x92, 0x02);                 // FAST_A20 as any protected-mode OS leaves it
+    bus.io_write8(0x64, 0xd1); bus.io_write8(0x60, 0x03); // 8042: A20GATE | RCIN# high
+    machine.piix4().config_write8(0x4e, 0x09); // XBCS: lower BIOS enable + boot-block write enable
+    machine.piix4().config_write8(0x60, 0x0b); // PIRQRCA routed to IRQ11 by the OS
+    machine.set_cmos(0x30, 0x5a);
+    machine.hard_reset();
+    CHECK_EQ(bus.io_read8(0x92), 0x00);
+    CHECK_EQ(machine.piix4().config_read8(0x4e), 0x03);
+    CHECK_EQ(machine.piix4().config_read8(0x60), 0x80);
+    CHECK_EQ(machine.cmos(0x30), 0x5au);
+    CHECK_EQ(bus.read8(0xfffffff0), image[0x3fff0]);
+}
+
 TEST(piix4_iochk_nmi_reaches_the_cpu_lint1_input) {
     // The PIIX4 NMI logic (IOCHK#/SERR#) is wired to the CPU's LINT1/NMI
     // pin on the reference board; port 70h bit 7 gates it.  Before the pin
@@ -459,6 +602,63 @@ TEST(machine_populates_award_primary_master_cmos) {
     CHECK_EQ(machine.cmos(0x12), 0xf0u);
     CHECK_EQ(machine.cmos(0x19), 0x2eu);
     CHECK_EQ(machine.cmos(0x2d), machine.ata().hdd_spt());
+}
+
+TEST(machine_auto_cmos_entry_refreshes_stale_geometry) {
+    // Award "Auto" drive entries (CMOS[19h] = 2Eh) re-detect the drive at
+    // every POST and store the detected parameters.  An NVRAM image saved
+    // for a different disk keeps its old head count instead: INT 13h then
+    // translates CHS with heads the file system never used, and the FAT32
+    // boot sector reads past its own root directory ("NTLDR is missing"
+    // after the Windows XP setup reboot, observed on the Reanimator disc).
+    const std::string bios = find_asset("assets/bios/EP-ZXA.bin");
+    const std::string hdd = find_asset("assets/hdd/oldbox-hdd-500mb.img");
+    if (bios.empty() || hdd.empty()) {
+        std::printf("[ SKIP ] Auto CMOS refresh: BIOS or HDD image missing\n");
+        return;
+    }
+    SystemConfig cfg;
+    cfg.firmware.bios_path = bios;
+    cfg.storage.hdd_path = hdd;
+    cfg.headless = true;
+    cfg.no_sdl_audio = true;
+    cfg.audio.enabled = false;
+    cfg.video.voodoo_enabled = false;
+    Machine machine(cfg);
+    CHECK(machine.ata().hdd_present());
+    // An NVRAM image from another machine: the Auto entry still carries a
+    // smaller CHS geometry (526/16/63, landing zone 525).
+    machine.set_cmos(0x19, 0x2e);
+    machine.set_cmos(0x26, u8(526));
+    machine.set_cmos(0x27, u8(526 >> 8));
+    machine.set_cmos(0x28, 16);
+    machine.set_cmos(0x29, 0xff);
+    machine.set_cmos(0x2a, 0xff);
+    machine.set_cmos(0x2b, u8(525));
+    machine.set_cmos(0x2c, u8(525 >> 8));
+    machine.set_cmos(0x2d, 63);
+    machine.ensure_primary_master_cmos();
+    CHECK_EQ(machine.cmos(0x19), 0x2eu);
+    CHECK_EQ(u32(machine.cmos(0x26)) | (u32(machine.cmos(0x27)) << 8),
+             machine.ata().hdd_cylinders());
+    CHECK_EQ(machine.cmos(0x28), machine.ata().hdd_heads());
+    CHECK_EQ(machine.cmos(0x2d), machine.ata().hdd_spt());
+    CHECK_EQ(machine.cmos(0x2b), u8(machine.ata().hdd_cylinders() - 1));
+    CHECK_EQ(machine.cmos(0x2c), u8((machine.ata().hdd_cylinders() - 1) >> 8));
+
+    // A manual entry keeps the user values: only blank blocks are filled.
+    machine.set_cmos(0x19, 0x2f);
+    machine.set_cmos(0x26, u8(526));
+    machine.set_cmos(0x27, u8(526 >> 8));
+    machine.set_cmos(0x28, 16);
+    machine.set_cmos(0x2b, u8(525));
+    machine.set_cmos(0x2c, u8(525 >> 8));
+    machine.set_cmos(0x2d, 63);
+    machine.ensure_primary_master_cmos();
+    CHECK_EQ(machine.cmos(0x19), 0x2fu);
+    CHECK_EQ(u32(machine.cmos(0x26)) | (u32(machine.cmos(0x27)) << 8), 526u);
+    CHECK_EQ(machine.cmos(0x28), 16u);
+    CHECK_EQ(machine.cmos(0x2d), 63u);
 }
 
 TEST(apm_command_port_b2_asserts_smi_and_rsm_returns) {
@@ -992,6 +1192,55 @@ TEST(scripted_key_hold_option_parses) {
     // Without --key-hold the combo is released at once.
     char* plain[] = {a0, a5, a6};
     CHECK_EQ(parse_command_line(3, plain).config.key_hold, 0.0);
+}
+
+TEST(scripted_mouse_options_parse) {
+    char a0[] = "oldbox";
+    char a1[] = "--mouse-at";
+    char a2[] = "5.5";
+    char a3[] = "--mouse";
+    char a4[] = "300";
+    char a5[] = "-40";
+    char a6[] = "--click";
+    char a7[] = "left";
+    char* argv[] = {a0, a1, a2, a3, a4, a5, a6, a7};
+    const CommandLine cli = parse_command_line(8, argv);
+    CHECK_EQ(cli.config.scripted_mouse.size(), 2u);
+    CHECK_EQ(cli.config.scripted_mouse[0].at, 5.5);
+    CHECK_EQ(cli.config.scripted_mouse[0].click, false);
+    CHECK_EQ(cli.config.scripted_mouse[0].a, 300);
+    CHECK_EQ(cli.config.scripted_mouse[0].b, -40);
+    CHECK_EQ(cli.config.scripted_mouse[1].at, 5.5);
+    CHECK_EQ(cli.config.scripted_mouse[1].click, true);
+    CHECK_EQ(cli.config.scripted_mouse[1].a, 0); // left
+
+    // Without --mouse-at the events share the --key-at time, else type_delay.
+    char k1[] = "--key-at", k2[] = "7", m1[] = "--mouse", m2[] = "10", m3[] = "0";
+    char c1[] = "--click", c2[] = "right";
+    char* on_keys[] = {a0, k1, k2, m1, m2, m3, c1, c2};
+    const CommandLine shared = parse_command_line(8, on_keys);
+    CHECK_EQ(shared.config.scripted_mouse[0].at, 7.0);
+    CHECK_EQ(shared.config.scripted_mouse[1].at, 7.0);
+    CHECK_EQ(shared.config.scripted_mouse[1].a, 1); // right
+    char d1[] = "--type-delay", d2[] = "4";
+    char* typed[] = {a0, d1, d2, m1, m2, m3};
+    CHECK_EQ(parse_command_line(6, typed).config.scripted_mouse[0].at, 4.0);
+
+    // Unknown buttons and non-numeric deltas are refused.
+    char bad[] = "thumb";
+    char nan[] = "x";
+    char* bad_button[] = {a0, c1, bad};
+    char* bad_delta[] = {a0, m1, nan, m3};
+    for (int which = 0; which < 2; ++which) {
+        bool refused = false;
+        try {
+            if (which == 0) parse_command_line(3, bad_button);
+            else parse_command_line(4, bad_delta);
+        } catch (const Error&) {
+            refused = true;
+        }
+        CHECK(refused);
+    }
 }
 
 TEST(breakpoint_matches_full_eip_and_arming) {

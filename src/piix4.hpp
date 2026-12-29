@@ -242,6 +242,7 @@ private:
     u16 pm_base_ = 0;
     u8 port92_ = 0x00; // datasheet reset value
     u8 prev_cf9_ = 0;
+    u8 cfg_defaults_[256]{}; // function 0 as the constructor left it (datasheet 4.1)
     u8 rtc_index_ = 0;
     bool nmi_disabled_ = true; // port 70h bit 7 reset value (1 = disabled)
     u8 pcists_hi_ = 0x02;     // PCISTS[15:8]: DEVT=01, W1C error statuses
