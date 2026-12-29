@@ -9,15 +9,18 @@
 #include <cstddef>
 #include <cstring>
 #include <new>
+#include <optional>
 #endif
 
 namespace oldbox {
 
-Cpu::DecodedInstruction Cpu::decode_ram_instruction(const u8* code) {
+Cpu::DecodedInstruction Cpu::decode_ram_instruction(const u8* code, bool cs32) {
     DecodedInstruction decoded;
     const u8 op = code[0];
+    const u8 default_size = cs32 ? 4 : 2;
+    decoded.cs32 = cs32;
     decoded.opcode = op;
-    decoded.size = (op & 1) ? 4 : 1;
+    decoded.size = (op & 1) ? default_size : 1;
     decoded.mod = 3;
     if (op < 0x40 && (op & 7) < 4) decoded.op = DecodedOp::alu;
     else if (op == 0x84 || op == 0x85) decoded.op = DecodedOp::test;
@@ -31,13 +34,14 @@ Cpu::DecodedInstruction Cpu::decode_ram_instruction(const u8* code) {
         return decoded;
     } else if (op >= 0xb0 && op <= 0xbf) {
         decoded.op = DecodedOp::mov_imm;
-        decoded.size = (op & 8) ? 4 : 1;
+        decoded.size = (op & 8) ? default_size : 1;
         decoded.reg = op & 7;
-        decoded.literal = decoded.size == 4 ? le32(code + 1) : code[1];
+        decoded.literal = decoded.size == 1 ? code[1] : (cs32 ? le32(code + 1) : le16(code + 1));
         decoded.length = 1 + decoded.size;
         return decoded;
     } else if (op >= 0x40 && op <= 0x4f) {
         decoded.op = DecodedOp::incdec;
+        decoded.size = default_size;
         decoded.reg = op & 7;
         decoded.length = 1;
         return decoded;
@@ -57,22 +61,34 @@ void Cpu::decode_ram_modrm(const u8* code, DecodedInstruction& decoded) {
     decoded.rm = raw & 7;
     u32 next = 2;
     if (decoded.mod != 3) {
-        decoded.base = decoded.rm;
-        if (decoded.rm == 4) {
-            const u8 sib = code[next++];
-            decoded.base = sib & 7;
-            decoded.index = (sib >> 3) & 7;
-            decoded.scale = sib >> 6;
+        if (!decoded.cs32) {
+            const bool direct = decoded.mod == 0 && decoded.rm == 6;
+            if (direct || decoded.mod == 2) {
+                decoded.literal = le16(code + next);
+                next += 2;
+            } else if (decoded.mod == 1) {
+                decoded.literal = u32(i32(i8(code[next++])));
+            }
+            if (!direct && (decoded.rm == 2 || decoded.rm == 3 || decoded.rm == 6))
+                decoded.segment = u8(SegReg::ss);
+        } else {
+            decoded.base = decoded.rm;
+            if (decoded.rm == 4) {
+                const u8 sib = code[next++];
+                decoded.base = sib & 7;
+                decoded.index = (sib >> 3) & 7;
+                decoded.scale = sib >> 6;
+            }
+            const bool no_base = decoded.mod == 0 && decoded.base == 5;
+            if (no_base || decoded.mod == 2) {
+                decoded.literal = le32(code + next);
+                next += 4;
+            } else if (decoded.mod == 1) {
+                decoded.literal = u32(i32(i8(code[next++])));
+            }
+            if (no_base) decoded.base = 8;
+            if (decoded.base == 4 || decoded.base == 5) decoded.segment = u8(SegReg::ss);
         }
-        const bool no_base = decoded.mod == 0 && decoded.base == 5;
-        if (no_base || decoded.mod == 2) {
-            decoded.literal = le32(code + next);
-            next += 4;
-        } else if (decoded.mod == 1) {
-            decoded.literal = u32(i32(i8(code[next++])));
-        }
-        if (no_base) decoded.base = 8;
-        if (decoded.base == 4 || decoded.base == 5) decoded.segment = u8(SegReg::ss);
     }
     decoded.length = u8(next);
 }
@@ -99,11 +115,12 @@ constexpr u32 gpr_offset(u8 reg, u8 width) {
 class CpuJit {
 public:
     bool available() const { return arena_.available(); }
-    bool run(Cpu& cpu, u64 deadline, u64 instruction_limit);
+    bool run(Cpu& cpu, u64 deadline, u64 instruction_limit, unsigned block_limit);
 
 private:
-    enum class Op : u8 { invalid, nop, copy, immediate, lea, alu, incdec, branch, jump,
-                         push, pop, leave, call, ret, x87, interrupt_flag };
+    enum class Op : u8 { invalid, nop, copy, immediate, lea, alu, shift, incdec, branch, jump,
+                         jump_indirect, push, pop, leave, call, call_indirect, ret, x87, movq, test_imm8,
+                         interrupt_flag };
     struct Instruction {
         Cpu::DecodedInstruction decoded;
         Op op = Op::invalid;
@@ -113,7 +130,8 @@ private:
         u8 kind = 0;
         u8 reg = 0;
         u8 width = 0;
-        u8 prefixes = 0; // the interpreter charges two cycles per prefix byte
+        u8 prefixes = 0; // each prefix byte costs like an instruction (2 cycles)
+        u8 cycles = 2;
         bool address16 = false;
         bool rhs_imm = false;
         bool rm_dest = false;
@@ -132,6 +150,7 @@ private:
         u32 ss_phys_page = 0; // A20 already applied
     };
     using Native = unsigned (*)(Context*, CpuState*) noexcept;
+    using RamAddress = u8* (*)(Context*, u32) noexcept;
     static constexpr unsigned set_count = 16384, way_count = 4;
     struct Set {
         std::array<u64, way_count> tags{}; // full linear address and EIP
@@ -145,21 +164,32 @@ private:
         bool uses_fpu = false;
         Native native = nullptr;
         std::array<u8, max_instructions * x86_max_bytes> bytes;
-        std::array<u8, max_instructions> offsets, opcodes, fpu_counts, cycle_counts;
+        std::array<u8, max_instructions> offsets, fpu_counts, cycle_counts;
+        std::array<u16, max_instructions> opcodes;
+        std::array<bool, max_instructions> refresh_fpu_tags;
     };
+    struct InterpreterExit {
+        u64 tag;
+        u64 instructions;
+    };
+    std::optional<InterpreterExit> interpreter_exit_;
     // Negative-cache lookups only touch the compact index. Allocate the
     // larger block data on demand at compilation and reuse it on eviction.
     std::array<Set, set_count> sets_{};
     std::array<std::array<std::unique_ptr<Block>, way_count>, set_count> blocks_{};
     jit::ExecutableArena arena_;
 
+    enum class BlockResult { rejected, partial, complete };
+    BlockResult run_block(Cpu& cpu, u64 deadline, u64 instruction_limit, bool first);
     static void decode_modrm16(const u8* code, Cpu::DecodedInstruction& d);
     static Instruction decode(const u8* code, bool cs16);
     static Instruction decode_common(const u8* code, bool addr16, int word);
     static Instruction decode_cs16(const u8* code, bool op32);
     Native compile(Block& block, const u8* code, u32 available, u32 ip, bool cs16, bool real, Set& set, unsigned way);
+    template<SegReg Seg, u32 Width, bool Write>
+    static u8* ram_address(Context* ctx, u32 offset) noexcept;
     template<SegReg Seg>
-    static u8* ram_address(Context* ctx, u32 offset, u32 access) noexcept;
+    static RamAddress select_ram_address(u8 width, bool write) noexcept;
     template<unsigned Width>
     static bool push_stack(Context* ctx, u32 value) noexcept;
     static bool pop_word(Context* ctx, u32 reg) noexcept;
@@ -174,6 +204,7 @@ private:
         return u32(offsetof(CpuState, seg)) + u32(sizeof(Segment)) * segment + u32(offsetof(Segment, selector));
     }
     static u8* stack_read_address(Context* ctx) noexcept;
+    static void enter_mmx(CpuState* state) noexcept;
     static void emit_instruction(Emitter& a, const Instruction& ins, u32 ip, unsigned completed,
                                  std::array<unsigned, 2 * max_instructions>& exits, unsigned& exit_count);
     static void emit_alu(Emitter& a, const Instruction& ins);
@@ -189,12 +220,44 @@ private:
     static u32 branch(Cpu* cpu, u32 condition, u32 taken, u32 sequential) noexcept {
         return cpu->cond(int(condition)) ? taken : sequential;
     }
+    static void test_reg8(Cpu* cpu, u32 reg, u32 mask) noexcept {
+        cpu->set_logic(cpu->reg8(int(reg)) & mask, 1);
+    }
+    static void test_ram8(Cpu* cpu, const u8* ram, u32 mask) noexcept {
+        cpu->set_logic(*ram & mask, 1);
+    }
     template<u8 Kind, int Width>
     static void flags(Cpu* cpu, u32 a, u32 b, u32 result) noexcept {
         if constexpr (Kind == 0) cpu->set_add(a, b, result, Width);
         else if constexpr (Kind == 5 || Kind == 7) cpu->set_sub(a, b, result, Width);
         else if constexpr (Kind == 8 || Kind == 9) cpu->set_incdec(a, result, Width, Kind == 8);
         else cpu->set_logic(result, Width);
+    }
+    template<u8 Kind>
+    static void shift(Cpu* cpu, u32 reg, u32 count) noexcept {
+        // The lowering omits masked-zero counts. Match the interpreter's
+        // deterministic OF for larger counts, and leave AF unchanged.
+        auto& dest = cpu->state_.gpr[reg];
+        const u32 value = dest;
+        bool carry, overflow;
+        constexpr u32 sign = 0x80000000u;
+        if constexpr (Kind == 4) {
+            dest = value << count;
+            carry = (value >> (32 - count)) & 1u;
+            overflow = ((dest & sign) != 0) != carry;
+        } else {
+            carry = (value >> (count - 1)) & 1u;
+            if constexpr (Kind == 5) {
+                dest = value >> count;
+                overflow = (value & sign) != 0;
+            } else {
+                dest = u32(i32(value) >> count);
+                overflow = false;
+            }
+        }
+        cpu->set_flag(CF, carry);
+        cpu->set_flag(OF, overflow);
+        cpu->set_szp(dest, 4);
     }
 };
 
@@ -228,7 +291,15 @@ CpuJit::Instruction CpuJit::decode_common(const u8* code, bool addr16, int word)
     Instruction ins;
     const u8 op = code[0];
     auto& d = ins.decoded;
-    d = Cpu::decode_ram_instruction(code);
+    // The 16-bit encodings this decoder used to special-case live in
+    // decode_cs16(); this body only sees them through its op32 fallback.
+    const bool word_mov = !addr16 && op == 0x66 && (code[1] == 0x89 || code[1] == 0x8b);
+    d = Cpu::decode_ram_instruction(code + unsigned(word_mov), word == 4);
+    if (word_mov) {
+        d.size = 2;
+        ++d.length; // include the one operand-size prefix
+        ins.cycles = 4;
+    }
 
     using Decoded = Cpu::DecodedOp;
     // The common decoder has a full 15-byte window and assumes CS32.
@@ -243,7 +314,10 @@ CpuJit::Instruction CpuJit::decode_common(const u8* code, bool addr16, int word)
     ins.width = u8(word);
     switch (d.op) {
     case Decoded::mov_imm:
-        if (d.size == 4) {
+        // decode_ram_instruction() sized and read the immediate for this
+        // decode's operand size (word), so byte moves stay out and the
+        // 16-bit B8+r form compiles with its 16-bit immediate.
+        if (d.size == 4 || d.size == word) {
             ins.op = Op::immediate;
             ins.reg = d.reg;
             ins.immediate = d.literal;
@@ -251,17 +325,24 @@ CpuJit::Instruction CpuJit::decode_common(const u8* code, bool addr16, int word)
         break;
     case Decoded::load:
     case Decoded::store:
-        if (d.size == 4) {
+        // In 16-bit-addressing code the shared decoder already used this
+        // decode's operand size, so the register forms of mov compile with
+        // width = word; 32-bit-addressing code compiles every operand size.
+        if (!addr16 || d.size == word) {
             ins.op = Op::copy;
             ins.reg = d.reg;
             ins.rm_dest = d.op == Decoded::store;
             ins.write = ins.rm_dest;
+            if (!addr16) ins.width = d.size;
         }
         break;
     case Decoded::lea:
         if (d.mod != 3) ins.op = Op::lea;
         break;
-    case Decoded::jcc: ins.op = Op::branch; break;
+    case Decoded::jcc:
+        ins.op = Op::branch;
+        ins.kind = op & 15;
+        break;
     case Decoded::incdec:
         ins.op = Op::incdec;
         ins.reg = d.reg;
@@ -302,6 +383,12 @@ CpuJit::Instruction CpuJit::decode_common(const u8* code, bool addr16, int word)
                 ins.op = Op::incdec;
                 ins.kind = 8 + d.reg;
                 ins.write = true;
+            } else if (!addr16 && d.reg == 2) {
+                ins.op = Op::call_indirect;
+                ins.reg = d.rm;
+            } else if (!addr16 && d.reg == 4) {
+                ins.op = Op::jump_indirect;
+                ins.reg = d.rm;
             } else if (d.reg == 6 && (!addr16 || d.mod != 3)) {
                 ins.op = Op::push;
                 ins.reg = d.rm;
@@ -344,8 +431,42 @@ CpuJit::Instruction CpuJit::decode_common(const u8* code, bool addr16, int word)
             d.length = u8(op == 0xc2 ? 3 : 1);
             ins.immediate = op == 0xc2 ? le16(code + 1) : 0;
         } else if (addr16) break; // remaining encodings need 32-bit addressing
-        else if (op == 0x90) ins.op = Op::nop;
-        else if (op == 0x3c || op == 0x80) {
+        else if (op == 0x0f && (code[1] & 0xf0) == 0x80) {
+            ins.op = Op::branch;
+            ins.kind = code[1] & 15;
+            d.length = 6;
+            d.literal = le32(code + 2);
+            ins.cycles = 4;
+        } else if (op == 0xc1) {
+            Cpu::decode_ram_modrm(code, d);
+            if (d.mod == 3 && (d.reg == 4 || d.reg == 5 || d.reg == 7)) {
+                ins.op = Op::shift;
+                ins.kind = d.reg;
+                ins.reg = d.rm;
+                ins.immediate = code[d.length++] & 31u;
+            }
+        } else if (op >= 0xa0 && op <= 0xa3) {
+            // moffs32 is a DS-relative offset with no base or index register.
+            d.mod = 0;
+            d.literal = le32(code + 1);
+            d.length = 5;
+            ins.op = Op::copy;
+            ins.rm_dest = op >= 0xa2;
+            ins.write = ins.rm_dest;
+            ins.width = d.size;
+        } else if (op == 0x90) ins.op = Op::nop;
+        else if (op == 0x0f && (code[1] == 0x6f || code[1] == 0x7f)) {
+            // No prefixes: the shared ModR/M decoder starts at the second
+            // opcode byte, so its length excludes the leading 0F.
+            Cpu::decode_ram_modrm(code + 1, d);
+            ++d.length;
+            d.size = 8;
+            ins.op = Op::movq;
+            ins.width = 8;
+            ins.rm_dest = code[1] == 0x7f;
+            ins.write = ins.rm_dest;
+            ins.cycles = 4;
+        } else if (op == 0x3c || op == 0x80) {
             if (op == 0x80) {
                 Cpu::decode_ram_modrm(code, d);
                 if (d.reg != 7) break;
@@ -356,6 +477,18 @@ CpuJit::Instruction CpuJit::decode_common(const u8* code, bool addr16, int word)
             ins.width = 1;
             ins.rhs_imm = true;
             ins.immediate = code[d.length++];
+        } else if (op == 0xa8 || op == 0xa9 || op == 0xf6 || op == 0xf7) {
+            if (op >= 0xf6) {
+                Cpu::decode_ram_modrm(code, d);
+                if (d.reg != 0) break; // Only group 3 TEST /0.
+            }
+            ins.width = d.size;
+            ins.immediate = d.size == 1 ? code[d.length] : le32(code + d.length);
+            d.length += d.size;
+            ins.op = d.size == 1 ? Op::test_imm8 : Op::alu;
+            ins.kind = 4; // AND flags, with no writeback.
+            ins.rm_dest = true;
+            ins.rhs_imm = true;
         } else if (op == 0x81 || op == 0x83 || op == 0xc7) {
             Cpu::decode_ram_modrm(code, d);
             ins.kind = d.reg;
@@ -529,31 +662,30 @@ CpuJit::Instruction CpuJit::decode(const u8* code, bool cs16) {
     return ins;
 }
 
-template<SegReg Seg>
-u8* CpuJit::ram_address(Context* ctx, u32 offset, u32 access) noexcept {
+template<SegReg Seg, u32 Width, bool Write>
+u8* CpuJit::ram_address(Context* ctx, u32 offset) noexcept {
+
     auto& cpu = *ctx->cpu;
     auto& bus = cpu.bus_;
-    const u32 width = access & 15u;
     const auto& seg = cpu.state_.seg[unsigned(Seg)];
-    const bool write = (access & 0x80u) != 0;
     const bool code = (seg.access & 0x18u) == 0x18u;
     // Real-address mode keeps the hidden descriptor state but enforces
     // neither limits nor access rights (Cpu::check_segment()).
     const bool unusable = cpu.state_.mode == CpuMode::real
                               ? !seg.valid
-                              : !seg.valid || Cpu::segment_limit_fault(seg, offset, width) ||
-                                    (write ? code || !(seg.access & 2u) : code && !(seg.access & 2u));
+                              : !seg.valid || Cpu::segment_limit_fault(seg, offset, Width) ||
+                                    (Write ? code || !(seg.access & 2u) : code && !(seg.access & 2u));
     if (unusable) return nullptr;
 
     const u32 linear = seg.base + offset;
-    if ((linear & 0xfffu) > 0x1000u - width) return nullptr;
+    if ((linear & 0xfffu) > 0x1000u - Width) return nullptr;
     const auto overlaps_code = [&](u32 masked) {
-        return write && u64(masked) < u64(ctx->code_phys) + ctx->code_size &&
-                        u64(ctx->code_phys) < u64(masked) + width;
+        return Write && u64(masked) < u64(ctx->code_phys) + ctx->code_size &&
+                         u64(ctx->code_phys) < u64(masked) + Width;
     };
     const u32 linear_page = linear & ~0xfffu;
     if constexpr (Seg == SegReg::ss) {
-        if (linear_page == (write ? ctx->ss_write_page : ctx->ss_read_page)) {
+        if (linear_page == (Write ? ctx->ss_write_page : ctx->ss_read_page)) {
             const u32 masked = ctx->ss_phys_page | (linear & 0xfffu);
             return overlaps_code(masked) ? nullptr : bus.ram_base_ + masked;
         }
@@ -565,7 +697,7 @@ u8* CpuJit::ram_address(Context* ctx, u32 offset, u32 access) noexcept {
         const u32 flags = cpu.tlb_flags_[page];
         const bool user = cpu.cpl() == 3;
         if (!flags || cpu.tlb_tag_[page] != tag || (user && !(flags & 4u)) ||
-            (write && (!(flags & 16u) || (!(flags & 2u) && (user || (cpu.state_.cr0 & 0x10000u))))))
+            (Write && (!(flags & 16u) || (!(flags & 2u) && (user || (cpu.state_.cr0 & 0x10000u))))))
             return nullptr;
         phys = cpu.tlb_phys_[page] | (linear & 0xfffu);
     }
@@ -575,13 +707,24 @@ u8* CpuJit::ram_address(Context* ctx, u32 offset, u32 access) noexcept {
         const u32 phys_page = masked & ~0xfffu;
         if (auto* ram = bus.plain_ram_span(phys_page, 0x1000u)) {
             ctx->ss_read_page = linear_page;
-            ctx->ss_write_page = write ? linear_page : ~0u;
+            ctx->ss_write_page = Write ? linear_page : ~0u;
             ctx->ss_phys_page = phys_page;
             return ram + (linear & 0xfffu);
         }
         // An operand in a partial RAM page can still be valid on its own.
     }
-    return bus.plain_ram_span(masked, width);
+    return bus.plain_ram_span(masked, Width);
+}
+
+template<SegReg Seg>
+CpuJit::RamAddress CpuJit::select_ram_address(u8 width, bool write) noexcept {
+    switch (width) {
+    case 1: return write ? ram_address<Seg, 1, true> : ram_address<Seg, 1, false>;
+    case 2: return write ? ram_address<Seg, 2, true> : ram_address<Seg, 2, false>;
+    case 4: return write ? ram_address<Seg, 4, true> : ram_address<Seg, 4, false>;
+    case 8: return write ? ram_address<Seg, 8, true> : ram_address<Seg, 8, false>;
+    default: return nullptr;
+    }
 }
 
 template<unsigned Width>
@@ -591,7 +734,7 @@ bool CpuJit::push_stack(Context* ctx, u32 value) noexcept {
     if (Width == 4 && !wide) return false;
     const u32 next = cpu.state_.gpr[4] - Width;
     const u32 sp = wide ? next : u16(next);
-    auto* ram = ram_address<SegReg::ss>(ctx, sp, Width | 0x80u);
+    auto* ram = ram_address<SegReg::ss, Width, true>(ctx, sp);
     if (!ram) return false;
     // Commit ESP only once the write can no longer fault or modify this block.
     if constexpr (Width == 2) {
@@ -607,7 +750,7 @@ bool CpuJit::push_stack(Context* ctx, u32 value) noexcept {
 bool CpuJit::pop_word(Context* ctx, u32 reg) noexcept {
     auto& cpu = *ctx->cpu;
     const u32 sp = cpu.stack_pointer();
-    const auto* ram = ram_address<SegReg::ss>(ctx, sp, 2);
+    const auto* ram = ram_address<SegReg::ss, 2, false>(ctx, sp);
     if (!ram) return false;
     const u16 value = le16(ram);
     // POP SP preserves any carry into the upper half of a 32-bit pointer.
@@ -621,7 +764,7 @@ bool CpuJit::leave_frame(Context* ctx) noexcept {
     auto& cpu = *ctx->cpu;
     // SS.B selects the original frame offset, CS.D selects the saved value.
     const u32 frame = cpu.stack32() ? cpu.state_.gpr[5] : cpu.reg16(5);
-    const auto* ram = ram_address<SegReg::ss>(ctx, frame, Width);
+    const auto* ram = ram_address<SegReg::ss, Width, false>(ctx, frame);
     if (!ram) return false;
     cpu.set_stack_pointer(frame + Width);
     if constexpr (Width == 2) cpu.set_reg16(5, le16(ram));
@@ -646,7 +789,7 @@ bool CpuJit::direct_word(Context* ctx, u32 target) noexcept {
 bool CpuJit::ret_word(Context* ctx, u32 extra) noexcept {
     auto& cpu = *ctx->cpu;
     const u32 sp = cpu.stack_pointer();
-    const auto* ram = ram_address<SegReg::ss>(ctx, sp, 2);
+    const auto* ram = ram_address<SegReg::ss, 2, false>(ctx, sp);
     if (!ram) return false;
     const u32 target = le16(ram);
     if (cpu.state_.mode != CpuMode::real && target > cpu.seg_limit(SegReg::cs)) return false;
@@ -660,7 +803,7 @@ bool CpuJit::pop_segment(Context* ctx, u32 segment) noexcept {
     // Protected-mode loads check the descriptor and may fault.
     if (cpu.state_.mode != CpuMode::real) return false;
     const u32 sp = cpu.stack_pointer();
-    const auto* ram = ram_address<SegReg::ss>(ctx, sp, 2);
+    const auto* ram = ram_address<SegReg::ss, 2, false>(ctx, sp);
     if (!ram) return false;
     const u16 value = le16(ram);
     cpu.set_stack_pointer(sp + 2);
@@ -680,7 +823,18 @@ bool CpuJit::set_interrupt_flag(Context* ctx, u32 enable) noexcept {
 u8* CpuJit::stack_read_address(Context* ctx) noexcept {
     auto& cpu = *ctx->cpu;
     if (!cpu.stack32()) return nullptr;
-    return ram_address<SegReg::ss>(ctx, cpu.state_.gpr[4], 4);
+    return ram_address<SegReg::ss, 4, false>(ctx, cpu.state_.gpr[4]);
+}
+
+void CpuJit::enter_mmx(CpuState* state) noexcept {
+    // Match execute_0f's successful MMX transition. Native x87 operations
+    // may follow this MOVQ in the same block and consume TOP/empty flags.
+    state->fpu_top = 0;
+    state->fpu_tag = 0;
+    for (auto& reg : state->fpu) {
+        reg.empty = false;
+        reg.ext80_valid = 0;
+    }
 }
 
 void CpuJit::emit_offset(Emitter& a, const Cpu::DecodedInstruction& d) {
@@ -728,7 +882,20 @@ void CpuJit::emit_instruction(Emitter& a, const Instruction& ins, u32 ip, unsign
     const auto& d = ins.decoded;
     const bool memory = d.mod != 3;
     if (memory && (ins.op == Op::copy || ins.op == Op::alu || ins.op == Op::incdec ||
-                   ins.op == Op::x87 || ins.op == Op::push)) {
+                   ins.op == Op::x87 || ins.op == Op::push ||
+                   ins.op == Op::call_indirect || ins.op == Op::jump_indirect ||
+                   ins.op == Op::movq || ins.op == Op::test_imm8)) {
+        // Only the access shape is static. The helper checks live CPU and bus state.
+        const bool write = ins.write && (ins.op != Op::alu || ins.rm_dest);
+        RamAddress address = nullptr;
+        switch (SegReg(d.segment)) {
+        case SegReg::es: address = select_ram_address<SegReg::es>(ins.width, write); break;
+        case SegReg::cs: address = select_ram_address<SegReg::cs>(ins.width, write); break;
+        case SegReg::ss: address = select_ram_address<SegReg::ss>(ins.width, write); break;
+        case SegReg::ds: address = select_ram_address<SegReg::ds>(ins.width, write); break;
+        default: break;
+        }
+        if (!address) { a.valid = false; return; }
         emit_offset(a, d);
         if (ins.address16) {
             // Wrap the complete effective offset before segment and page checks.
@@ -736,15 +903,7 @@ void CpuJit::emit_instruction(Emitter& a, const Instruction& ins, u32 ip, unsign
             a.alu(Alu::and_, arg1, arg1, scratch);
         }
         a.move(arg0, context);
-        a.imm(arg2, u32(ins.width) |
-                    (ins.write && (ins.op != Op::alu || ins.rm_dest) ? 0x80u : 0));
-        switch (SegReg(d.segment)) {
-        case SegReg::ss: a.call(ram_address<SegReg::ss>); break;
-        case SegReg::ds: a.call(ram_address<SegReg::ds>); break;
-        case SegReg::es: a.call(ram_address<SegReg::es>); break;
-        case SegReg::cs: a.call(ram_address<SegReg::cs>); break;
-        default: a.valid = false; return;
-        }
+        a.call(address);
         emit_exit(a, Success::pointer, completed, exits, exit_count);
         a.move(ram, result);
     }
@@ -753,7 +912,7 @@ void CpuJit::emit_instruction(Emitter& a, const Instruction& ins, u32 ip, unsign
         a.imm(arg1, ins.immediate);
         a.store(arg1, state, 4 * ins.reg, ins.width);
         break;
-    case Op::copy:
+    case Op::copy: {
         if (ins.rhs_imm) a.imm(arg1, ins.immediate);
         else if (ins.kind == 10) a.load(arg1, state, segment_selector(d.reg), 2);
         else if (memory && !ins.rm_dest) a.load(arg1, ram, 0, ins.width);
@@ -761,11 +920,46 @@ void CpuJit::emit_instruction(Emitter& a, const Instruction& ins, u32 ip, unsign
         if (memory && ins.rm_dest) a.store(arg1, ram, 0, ins.width);
         else a.store(arg1, state, gpr_offset(ins.rm_dest ? d.rm : ins.reg, ins.width), ins.width);
         break;
+    }
+    case Op::movq: {
+        constexpr u32 base = offsetof(CpuState, mmx);
+        const u32 reg = base + 8 * d.reg;
+        const u32 rm = base + 8 * d.rm;
+        if (memory && !ins.rm_dest) a.load(arg1, ram, 0, 8);
+        else a.load(arg1, state, ins.rm_dest ? reg : rm, 8);
+        if (memory && ins.rm_dest) a.store(arg1, ram, 0, 8);
+        else a.store(arg1, state, ins.rm_dest ? rm : reg, 8);
+        // Only the successful path can reach the architectural transition.
+        a.move(arg0, state);
+        a.call(enter_mmx);
+        break;
+    }
     case Op::lea:
         emit_offset(a, d);
         a.store(arg1, state, 4 * d.reg, ins.width);
         break;
     case Op::alu: emit_alu(a, ins); break;
+    case Op::test_imm8:
+        a.load(arg0, context, offsetof(Context, cpu), 8);
+        a.imm(arg2, ins.immediate);
+        if (memory) {
+            a.move(arg1, ram);
+            a.call(test_ram8);
+        } else {
+            a.imm(arg1, d.rm);
+            a.call(test_reg8);
+        }
+        break;
+    case Op::shift:
+        if (ins.immediate) {
+            a.load(arg0, context, offsetof(Context, cpu), 8);
+            a.imm(arg1, ins.reg);
+            a.imm(arg2, ins.immediate);
+            if (ins.kind == 4) a.call(shift<4>);
+            else if (ins.kind == 5) a.call(shift<5>);
+            else a.call(shift<7>);
+        }
+        break;
     case Op::incdec: {
         // Writable plain RAM also permits the read. Use the same checked
         // pointer for both accesses, before publishing any flag changes.
@@ -785,7 +979,7 @@ void CpuJit::emit_instruction(Emitter& a, const Instruction& ins, u32 ip, unsign
         // execution in protected mode retains all 32 bits of EIP.
         const u32 target = ip + d.length + d.literal;
         a.load(arg0, context, offsetof(Context, cpu), 8);
-        a.imm(arg1, d.opcode & 15);
+        a.imm(arg1, ins.kind);
         a.imm(arg2, ins.width == 2 ? u16(target) : target);
         a.imm(arg3, ip + d.length);
         a.call(branch);
@@ -820,6 +1014,21 @@ void CpuJit::emit_instruction(Emitter& a, const Instruction& ins, u32 ip, unsign
         a.imm(arg1, ins.kind);
         a.call(set_interrupt_flag);
         emit_exit(a, Success::boolean, completed, exits, exit_count);
+        break;
+    case Op::jump_indirect:
+    case Op::call_indirect:
+        // Capture the absolute target with the old ESP and before overwriting
+        // any overlapping memory. next_eip survives the stack helper and is
+        // only used by run() if the whole block retires.
+        if (memory) a.load(arg1, ram, 0);
+        else a.load(arg1, state, 4 * ins.reg);
+        a.store(arg1, context, offsetof(Context, next_eip));
+        if (ins.op == Op::call_indirect) {
+            a.imm(arg1, ip + d.length);
+            a.move(arg0, context);
+            a.call(push_stack<4>);
+            emit_exit(a, Success::boolean, completed, exits, exit_count);
+        }
         break;
     case Op::push:
         // Capture the source before changing (E)SP, even for overlapping RAM.
@@ -887,14 +1096,15 @@ CpuJit::Native CpuJit::compile(Block& block, const u8* code, u32 available, u32 
             break;
         }
         ins.ip_offset = u8(length);
-        instructions[count++] = ins;
+                instructions[count++] = ins;
         length += ins.decoded.length;
-        uses_fpu |= ins.op == Op::x87;
+        uses_fpu |= ins.op == Op::x87 || ins.op == Op::movq;
         if (ins.op == Op::branch || ins.op == Op::jump || ins.op == Op::call || ins.op == Op::ret ||
+            ins.op == Op::call_indirect || ins.op == Op::jump_indirect ||
             ins.op == Op::interrupt_flag || (ins.op == Op::pop && ins.kind == 10)) break;
     }
 
-    if (count < 2) {
+        if (count < 2) {
         // Cache a negative result for this exact input. Changes in adjacent
         // bytes may make a previously short block worthwhile.
         block.count = 0;
@@ -904,20 +1114,28 @@ CpuJit::Native CpuJit::compile(Block& block, const u8* code, u32 available, u32 
     }
 
     static_assert(offsetof(CpuState, gpr) == 0);
+    static_assert(std::endian::native == std::endian::little);
     Emitter a;
     a.prologue();
     std::array<unsigned, 2 * max_instructions> exits;
     unsigned exit_count = 0;
-    u8 fpu_count = 0;
-    u8 cycle_count = 0; // instructions plus their prefix bytes
+    u8 fpu_count = 0, cycle_count = 0;
+    bool refresh_fpu_tags = false;
     for (unsigned i = 0; i < count; ++i) {
         const auto& ins = instructions[i];
         emit_instruction(a, ins, ip + ins.ip_offset, i, exits, exit_count);
         block.offsets[i] = ins.ip_offset;
-        block.opcodes[i] = ins.decoded.opcode;
-        fpu_count += u8(ins.op == Op::x87);
+        block.opcodes[i] = ins.decoded.opcode == 0x0f
+                         ? u16(0x0f00u | code[ins.ip_offset + 1]) : ins.decoded.opcode;
+        if (ins.op == Op::x87) {
+            ++fpu_count;
+            refresh_fpu_tags = true;
+        } else if (ins.op == Op::movq) {
+            refresh_fpu_tags = false; // MOVQ materializes the MMX tag word.
+        }
         block.fpu_counts[i] = fpu_count;
-        cycle_count = u8(cycle_count + 1 + ins.prefixes);
+        block.refresh_fpu_tags[i] = refresh_fpu_tags;
+        cycle_count = u8(cycle_count + ins.cycles + 2 * ins.prefixes);
         block.cycle_counts[i] = cycle_count;
     }
     a.imm(Reg::result, count);
@@ -955,7 +1173,22 @@ CpuJit::Native CpuJit::compile(Block& block, const u8* code, u32 available, u32 
     return reinterpret_cast<Native>(destination);
 }
 
-bool CpuJit::run(Cpu& cpu, u64 deadline, u64 instruction_limit) {
+bool CpuJit::run(Cpu& cpu, u64 deadline, u64 instruction_limit, unsigned block_limit) {
+    const auto& state = cpu.state_;
+    for (unsigned i = 0; i < block_limit; ++i) {
+        const auto result = run_block(cpu, deadline, instruction_limit, i == 0);
+        // A failed attempt is already the attempt for this instruction.
+        // Returning false makes the caller step it without another lookup.
+        if (result != BlockResult::complete) return result == BlockResult::partial;
+        // The original Machine loop checks these boundaries after a
+        // successful block, before attempting the next cache entry.
+        if (state.cycles >= deadline || state.shutdown ||
+            (instruction_limit && state.instructions >= instruction_limit)) break;
+    }
+    return true;
+}
+
+CpuJit::BlockResult CpuJit::run_block(Cpu& cpu, u64 deadline, u64 instruction_limit, bool first) {
     auto& state = cpu.state_;
     const auto& cs = state.seg[unsigned(SegReg::cs)];
     const bool real = state.mode == CpuMode::real;
@@ -970,6 +1203,11 @@ bool CpuJit::run(Cpu& cpu, u64 deadline, u64 instruction_limit) {
     const u32 index = (hash & (set_count - 1)) ^ (cs16 ? set_count / 2 : 0);
     auto& set = sets_[index];
     const u64 tag = (u64(linear) << 32) | ip;
+    if (interpreter_exit_) {
+        if (interpreter_exit_->tag == tag &&
+            interpreter_exit_->instructions == state.instructions) return BlockResult::rejected;
+        interpreter_exit_.reset();
+    }
     unsigned way = 0;
     for (; way < way_count; ++way) {
         if (set.tags[way] == tag && (set.valid & (1u << way))) break;
@@ -977,33 +1215,39 @@ bool CpuJit::run(Cpu& cpu, u64 deadline, u64 instruction_limit) {
     const bool hit = way < way_count;
     if (hit && set.negative_visits[way]) {
         --set.negative_visits[way];
-        return false;
+        return BlockResult::rejected;
     }
 
-    if ((!real && state.mode != CpuMode::protected_mode) ||
-        state.smm || state.halted || state.shutdown || state.stpclk ||
-        state.reset_pending || state.init_pending || state.smi_pending || state.nmi_pending ||
-        deadline <= state.cycles || (instruction_limit && instruction_limit <= state.instructions) ||
-        cpu.ss_inhibit_ || cpu.sti_inhibit_ || (state.eflags & (TF | RF | AC)) ||
-        (state.dr[7] & 0xffu) || cpu.trace_ || cpu.control_trace_ || cpu.memory_logging_ ||
-        cpu.bus_.access_trace_enabled() || cpu.bus_.write_slow_required()) return false;
+    if (first) {
+        // A complete native block cannot change these entry conditions:
+        // only plain RAM, registers, flags, near control flow and x87 are
+        // supported. Machine does not tick devices within this slice.
+        if ((state.mode != CpuMode::protected_mode && !real) ||
+            state.smm || state.halted || state.shutdown || state.stpclk ||
+            state.reset_pending || state.init_pending || state.smi_pending || state.nmi_pending ||
+            deadline <= state.cycles || (instruction_limit && instruction_limit <= state.instructions) ||
+            cpu.ss_inhibit_ || cpu.sti_inhibit_ || (state.eflags & (TF | RF | AC)) ||
+            (state.dr[7] & 0xffu) || cpu.trace_ || cpu.control_trace_ || cpu.memory_logging_ ||
+            cpu.bus_.access_trace_enabled() || cpu.bus_.write_slow_required()) return BlockResult::rejected;
 
-    cpu.cpl_override_ = -1;
-    if (cpu.interrupts_enabled() &&
-        (!cpu.apic_vectors_.empty() || (cpu.irq_line_known_ ? cpu.irq_line_ : bool(cpu.irq_ack_)))) return false;
+        cpu.cpl_override_ = -1;
+        if (cpu.interrupts_enabled() &&
+            (!cpu.apic_vectors_.empty() || (cpu.irq_line_known_ ? cpu.irq_line_ : bool(cpu.irq_ack_))))
+            return BlockResult::rejected;
+    }
 
     // IP of real-address code wraps at FFFFh; CS.limit is the hidden cache
     // of an earlier protected-mode load there and is not enforced.
     const u32 code_limit = real ? 0xffffu : cs.limit;
-    if (ip > code_limit || (linear & 0xfffu) > 0x1000u - x86_max_bytes) return false;
+    if (ip > code_limit || (linear & 0xfffu) > 0x1000u - x86_max_bytes) return BlockResult::rejected;
     u32 phys;
-    if (!cpu.lookup_fetch_address(linear, phys)) return false;
+    if (!cpu.lookup_fetch_address(linear, phys)) return BlockResult::rejected;
     phys &= cpu.bus_.a20_mask_;
     const u32 available = u32(std::min<u64>(0x1000u - (linear & 0xfffu), u64(code_limit) - ip + 1));
     const u32 span = std::min(available, max_instructions * x86_max_bytes);
-    if (span < x86_max_bytes) return false;
+    if (span < x86_max_bytes) return BlockResult::rejected;
     const auto* code = cpu.bus_.plain_ram_span(phys, span);
-    if (!code) return false;
+    if (!code) return BlockResult::rejected;
 
     if (!hit) {
         if (set.valid != (1u << way_count) - 1) {
@@ -1021,14 +1265,14 @@ bool CpuJit::run(Cpu& cpu, u64 deadline, u64 instruction_limit) {
         set.tags[way] = tag;
         set.negative_visits[way] = 0;
         set.valid |= u8(1u << way);
-        return false;
+        return BlockResult::rejected;
     }
     auto& slot = blocks_[index][way];
     if (!slot) {
         slot.reset(new (std::nothrow) Block);
         if (!slot) {
             cpu.jit_enabled_ = false;
-            return false;
+            return BlockResult::rejected;
         }
     }
     auto& block = *slot;
@@ -1036,32 +1280,41 @@ bool CpuJit::run(Cpu& cpu, u64 deadline, u64 instruction_limit) {
         block.native = compile(block, code, span, ip, cs16, real, set, way);
         if (!arena_.available()) {
             cpu.jit_enabled_ = false;
-            return false;
+            return BlockResult::rejected;
         }
     }
     if (!block.length || block.length > span ||
         std::memcmp(code, block.bytes.data(), block.length) != 0) {
         block.length = 0;
         block.native = nullptr;
-        return false;
+        return BlockResult::rejected;
     }
     if (!block.native) {
         set.negative_visits[way] = 127;
-        return false;
+        return BlockResult::rejected;
     }
+    // Neither CR0.EM nor CR0.TS can change inside a native block.
+    // Reject it before any state or memory effects; step() delivers the
+    // instruction-specific exception, including MMX's #UD before #NM.
     if ((block.uses_fpu && (state.cr0 & 0x0cu)) ||
-        deadline - state.cycles < 2 * block.cycle_counts[block.count - 1] ||
-        (instruction_limit && instruction_limit - state.instructions < block.count)) return false;
+        deadline - state.cycles < block.cycle_counts[block.count - 1] ||
+        (instruction_limit && instruction_limit - state.instructions < block.count)) return BlockResult::rejected;
 
     Context ctx{&cpu, phys, block.length, ip + block.length};
     const unsigned retired = block.native(&ctx, &state);
-    if (!retired) return false;
-    // No native instruction consumes the tag word. Refresh it only if an
-    // x87 instruction actually retired, including on a partial block exit.
+    if (!retired) return BlockResult::rejected;
+    // Native x87 defers refreshing the tags. A successful later MOVQ
+    // already materializes its own tag word, including on partial exits.
     const auto retired_x87 = block.fpu_counts[retired - 1];
-    const u32 units = block.cycle_counts[retired - 1];
-    if (retired_x87) cpu.fpu_update_tag();
-    state.eip = retired == block.count ? ctx.next_eip : ip + block.offsets[retired];
+    if (block.refresh_fpu_tags[retired - 1]) cpu.fpu_update_tag();
+    const bool complete = retired == block.count;
+    state.eip = complete ? ctx.next_eip : ip + block.offsets[retired];
+    if (!complete) {
+        // After a partial exit, execute the rejected instruction in the
+        // interpreter. A cached block there could have a narrower code span.
+        interpreter_exit_ = InterpreterExit{(u64(cs.base + state.eip) << 32) | state.eip,
+                                            state.instructions + retired};
+    }
     const u32 ring_cs = u32(cs.selector) << 16;
     for (unsigned i = 0; i < retired; ++i)
         cpu.pc_ring_[cpu.pc_ring_pos_++ & 63u] = ring_cs | ((ip + block.offsets[i]) & 0xffffu);
@@ -1069,24 +1322,25 @@ bool CpuJit::run(Cpu& cpu, u64 deadline, u64 instruction_limit) {
     cpu.opcode_ip_ = ip + block.offsets[retired - 1];
     cpu.opcode_cs_ = cs.selector;
     cpu.last_opcode_ = block.opcodes[retired - 1];
-    cpu.instruction_bytes_ = (retired == block.count ? block.length : block.offsets[retired]) -
+    cpu.instruction_bytes_ = (complete ? block.length : block.offsets[retired]) -
                              block.offsets[retired - 1];
-    cpu.clear_prefixes();
-    cpu.cycles_ = 2;
+    if (first) cpu.clear_prefixes();
+    const unsigned cycles = block.cycle_counts[retired - 1];
+    cpu.cycles_ = cycles - (retired > 1 ? block.cycle_counts[retired - 2] : 0);
     cpu.debug_pending_ = 0;
     cpu.update_performance_counters(true, false, retired);
     state.instructions += retired;
-    state.cycles += 2 * units;
-    cpu.advance_tsc(2 * units);
+    state.cycles += cycles;
+    cpu.advance_tsc(cycles);
     ++cpu.jit_stats_.blocks;
     cpu.jit_stats_.instructions += retired;
     cpu.jit_stats_.x87 += retired_x87;
-    return true;
+    return retired == block.count ? BlockResult::complete : BlockResult::partial;
 }
 
 void Cpu::JitDeleter::operator()(CpuJit* jit) const { delete jit; }
 
-bool Cpu::try_jit_block(u64 deadline, u64 instruction_limit) {
+bool Cpu::try_jit_blocks(u64 deadline, u64 instruction_limit, unsigned block_limit) {
     if (!jit_enabled_) return false;
     if (!jit_) {
         if (state_.mode != CpuMode::protected_mode && state_.mode != CpuMode::real) return false;
@@ -1097,7 +1351,7 @@ bool Cpu::try_jit_block(u64 deadline, u64 instruction_limit) {
             return false;
         }
     }
-    const bool retired = jit_->run(*this, deadline, instruction_limit);
+    const bool retired = jit_->run(*this, deadline, instruction_limit, block_limit);
     if (!jit_->available()) {
         // Reclaim the unusable cache. An explicit later re-enable will
         // attempt to construct a fresh arena, never reuse failed pages.
@@ -1111,8 +1365,17 @@ bool Cpu::try_jit_block(u64 deadline, u64 instruction_limit) {
 
 void Cpu::JitDeleter::operator()(CpuJit*) const {}
 
-bool Cpu::try_jit_block(u64, u64) { return false; }
+bool Cpu::try_jit_blocks(u64, u64, unsigned) { return false; }
 
 #endif
+
+bool Cpu::try_jit_block(u64 deadline, u64 instruction_limit) {
+    return try_jit_blocks(deadline, instruction_limit, 1);
+}
+
+bool Cpu::try_jit_slice(u64 deadline, u64 instruction_limit) {
+    constexpr unsigned blocks_per_slice = 16;
+    return try_jit_blocks(deadline, instruction_limit, blocks_per_slice);
+}
 
 } // namespace oldbox

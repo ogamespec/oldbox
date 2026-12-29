@@ -118,7 +118,7 @@ if (cfg_.watch_phys) {
                 static u64 shown = 0;
                 static bool regs_shown = false;
                 if (shown >= 200000) return;
-                const double now = double(cpu_.state().cycles) / double(cycles_per_second());
+                const double now = emulated_seconds();
                 if (now < cfg_.watch_start) return;
                 if (cfg_.watch_cs && cpu_.state().seg[1].selector != *cfg_.watch_cs) return;
                 if (++shown == 200000) std::fprintf(stderr, "WATCH: line limit reached\n");
@@ -349,7 +349,14 @@ std::string Machine::debug_stack_dword(u32 linear) {
 }
 
 void Machine::save_state(const std::string& path) const { save_machine_state(*this, path); }
-void Machine::load_state(const std::string& path) { load_machine_state(*this, path); }
+void Machine::load_state(const std::string& path) {
+    load_machine_state(*this, path);
+    time_offset_seconds_ = 0.0;
+    // Snapshots store some of the per-device clock copies (RTC, UHCI, LM78).
+    // Bring every device back to this machine's scheduler clock so a state
+    // saved after a live clock change still loads coherently.
+    apply_sched_mhz(sched_mhz_);
+}
 
 
 
@@ -580,6 +587,7 @@ void Machine::reset() {
     // its reset update_a20() re-drives the CPU A20M# pin, so the CPU mask
     // and the bus mask agree again without touching them here.
     start_cycles_ = cpu_.state().cycles;
+    time_offset_seconds_ = 0.0;
     log(LogLevel::info, "machine", std::format("reset at {:.3f} s; CPU starts at F000:FFF0", at));
 }
 
@@ -679,6 +687,7 @@ void Machine::hard_reset() {
     cpu_.reset();
     ata_.rebase_cd_clock();
     start_cycles_ = cpu_.state().cycles;
+    time_offset_seconds_ = 0.0;
     log(LogLevel::info, "machine", std::format(
         "hard reset at {:.3f} s; CPU starts at F000:FFF0 (DRAM and CMOS preserved)", at));
 }
@@ -694,12 +703,38 @@ void Machine::init() {
     cpu_.reset();
     ata_.rebase_cd_clock();
     start_cycles_ = cpu_.state().cycles;
+    time_offset_seconds_ = 0.0;
     log(LogLevel::info, "machine", std::format(
         "INIT at {:.3f} s; CPU starts at F000:FFF0 (memory and CMOS preserved)", at));
 }
 
 u64 Machine::cycles_per_second() const { return u64(sched_mhz_) * 1'000'000ull; }
 u64 Machine::cycles_per_frame() const { return cycles_per_second() / 60ull; }
+
+void Machine::apply_sched_mhz(u32 mhz) {
+    cpu_.set_sched_mhz(mhz);
+    piix4_.set_cpu_mhz(mhz);
+    s3_.set_cpu_mhz(mhz);
+    ata_.set_sched_mhz(mhz);
+    if (audio_) audio_->set_cpu_mhz(mhz);
+    usb_.set_cpu_mhz(mhz);
+    lm78_.set_cpu_mhz(mhz);
+    perf().set_guest_hz(u64(mhz) * 1'000'000ull);
+}
+
+void Machine::set_sched_mhz(u32 mhz) {
+    if (mhz < 1 || mhz > 1024) throw Error("scheduler clock must be 1..1024 MHz");
+    if (mhz == sched_mhz_) return;
+    // Past cycles were worth 1/old MHz each; keep the elapsed emulated time
+    // continuous when the interpretation of future cycle counts changes.
+    const double cycles = double(cpu_.state().cycles);
+    const double old_rate = double(u64(sched_mhz_) * 1'000'000ull);
+    const double new_rate = double(u64(mhz) * 1'000'000ull);
+    time_offset_seconds_ += cycles / old_rate - cycles / new_rate;
+    sched_mhz_ = mhz;
+    apply_sched_mhz(mhz);
+    logf(LogLevel::info, "machine", "scheduler clock -> {} MHz", mhz);
+}
 
 void Machine::type_next_char() {
     if (type_codes_.empty()) return;
@@ -786,7 +821,7 @@ void Machine::run_to(u64 target_cycles) {
     while (running_ && cpu_.state().cycles < target_cycles) {
         const u64 deadline = cpu_.state().cycles +
             std::min(target_cycles - cpu_.state().cycles, 512 - (cpu_.state().cycles - last_tick));
-        if (!cpu_.try_jit_block(deadline, cfg_.max_instructions))
+        if (!cpu_.try_jit_slice(deadline, cfg_.max_instructions))
             cpu_.step();
         const u64 now = cpu_.state().cycles;
         if (cpu_.state().reset_pending || cpu_.state().init_pending) {
@@ -869,7 +904,7 @@ VideoSource* Machine::active_video() {
 }
 
 double Machine::emulated_seconds() const {
-    return double(cpu_.state().cycles) / double(cycles_per_second());
+    return double(cpu_.state().cycles) / double(cycles_per_second()) + time_offset_seconds_;
 }
 
 void Machine::debug_report(const char* reason, const CpuState& s) {
