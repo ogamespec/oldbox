@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstring>
 #include <new>
+#include <optional>
 #endif
 
 namespace oldbox {
@@ -165,6 +166,11 @@ private:
         std::array<u16, max_instructions> opcodes;
         std::array<bool, max_instructions> refresh_fpu_tags;
     };
+    struct InterpreterExit {
+        u64 tag;
+        u64 instructions;
+    };
+    std::optional<InterpreterExit> interpreter_exit_;
     // Negative-cache lookups only touch the compact index. Allocate the
     // larger block data on demand at compilation and reuse it on eviction.
     std::array<Set, set_count> sets_{};
@@ -309,7 +315,13 @@ CpuJit::Instruction CpuJit::decode(const u8* code, bool cs16) {
             return ins;
         }
     }
-    d = Cpu::decode_ram_instruction(code, true);
+    const bool word_mov = !cs16 && op == 0x66 && (code[1] == 0x89 || code[1] == 0x8b);
+    d = Cpu::decode_ram_instruction(code + unsigned(word_mov), true);
+    if (word_mov) {
+        d.size = 2;
+        ++d.length; // include the one operand-size prefix
+        ins.cycles = 4;
+    }
 
     using Decoded = Cpu::DecodedOp;
     // The common decoder has a full 15-byte window and assumes CS32.
@@ -992,6 +1004,11 @@ CpuJit::BlockResult CpuJit::run_block(Cpu& cpu, u64 deadline, u64 instruction_li
     const u32 index = (hash & (set_count - 1)) ^ (cs16 ? set_count / 2 : 0);
     auto& set = sets_[index];
     const u64 tag = (u64(linear) << 32) | ip;
+    if (interpreter_exit_) {
+        if (interpreter_exit_->tag == tag &&
+            interpreter_exit_->instructions == state.instructions) return BlockResult::rejected;
+        interpreter_exit_.reset();
+    }
     unsigned way = 0;
     for (; way < way_count; ++way) {
         if (set.tags[way] == tag && (set.valid & (1u << way))) break;
@@ -1090,6 +1107,12 @@ CpuJit::BlockResult CpuJit::run_block(Cpu& cpu, u64 deadline, u64 instruction_li
     if (block.refresh_fpu_tags[retired - 1]) cpu.fpu_update_tag();
     const bool complete = retired == block.count;
     state.eip = complete ? ctx.next_eip : ip + block.offsets[retired];
+    if (!complete) {
+        // After a partial exit, execute the rejected instruction in the
+        // interpreter. A cached block there could have a narrower code span.
+        interpreter_exit_ = InterpreterExit{(u64(cs.base + state.eip) << 32) | state.eip,
+                                            state.instructions + retired};
+    }
     const u32 ring_cs = u32(cs.selector) << 16;
     for (unsigned i = 0; i < retired; ++i)
         cpu.pc_ring_[cpu.pc_ring_pos_++ & 63u] = ring_cs | ((ip + block.offsets[i]) & 0xffffu);
