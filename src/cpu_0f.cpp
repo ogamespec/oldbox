@@ -488,7 +488,7 @@ void Cpu::execute_0f() {
     case 0xb2: case 0xb4: case 0xb5: { // LSS/LFS/LGS
         const int psize = opsize();
         const ModRm m = decode_modrm(psize);
-        if (m.is_register) exception_gp(0);
+        if (m.is_register) raise_exception(6); // register form is #UD, as for LDS/LES
         const u32 off = read_mem(m.offset, psize, m.segment);
         const u16 sel = u16(read_mem(m.offset + u32(psize), 2, m.segment));
         const SegReg s = op == 0xb2 ? SegReg::ss : (op == 0xb4 ? SegReg::fs : SegReg::gs);

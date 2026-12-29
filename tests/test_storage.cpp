@@ -336,6 +336,84 @@ TEST(ata_sector_roundtrip) {
     drop(path);
 }
 
+TEST(ata_pio_blocks_follow_at_transfer_rate) {
+    // READ/WRITE SECTOR(S) move one DRQ data block per sector, and a drive
+    // asserts INTRQ for every block.  The first block comes after the command
+    // latency (seek, processing); the rest stream out of the drive buffer,
+    // separated from the previous block only by the time a sector needs on
+    // the interface: 256 words at the 120 ns cycle of PIO mode 4 that the
+    // IDENTIFY data advertises.  A host that waits for INTRQ before taking
+    // the next sector (the Award INT 13h handler, the classic Linux IDE
+    // driver) would otherwise pay the command latency per sector, one sector
+    // per millisecond: the WINNT.EXE of the Reanimator CD sat on "Copying:
+    // ntldr" for minutes because of it.
+    const std::string path = make_image("ata_block_pace", 64u * 1024);
+    Bus bus(4u * 1024 * 1024);
+    IrqLog irq;
+    AtaController ata(bus, irq.ata());
+    CHECK(ata.attach_primary_master(path));
+    constexpr u64 command_latency = 50'000;
+    constexpr u64 block_latency = 256 * 120 * 48 / 1000; // at the default 48 MHz clock
+    auto sector_word = [](int sector, int i) { return u16(0x1100 + sector * 0x100 + i); };
+    auto read_sector = [&](int sector) {
+        for (int i = 0; i < 256; ++i) CHECK_EQ(int(bus.io_read16(0x1F0)), int(sector_word(sector, i)));
+    };
+    auto write_sector = [&](int sector) {
+        for (int i = 0; i < 256; ++i) bus.io_write16(0x1F0, sector_word(sector, i));
+    };
+
+    // Writes: the buffer takes each next block at the interface pace;
+    // committing the last one is the command completion with its full latency.
+    ata_set_lba(bus, 0x1F0, 3, 4);
+    bus.io_write8(0x1F7, 0x30);
+    ata.tick(command_latency - 1);
+    CHECK_EQ(irq.assertions, 0);
+    ata.tick(1);
+    CHECK_EQ(irq.assertions, 1); // first block ready for data
+    for (int sector = 0; sector < 4; ++sector) {
+        CHECK_EQ(int(bus.io_read8(0x1F7)) & 0x08, 0x08); // DRQ, and INTRQ cleared
+        CHECK_EQ(irq.level, false);
+        write_sector(sector);
+        if (sector < 3) {
+            // The next block's INTRQ is one sector time away, not a command.
+            ata.tick(block_latency - 1);
+            CHECK_EQ(irq.assertions, 1 + sector);
+            ata.tick(1);
+            CHECK_EQ(irq.assertions, 2 + sector);
+        }
+    }
+    ata.tick(block_latency + 1000);
+    CHECK_EQ(irq.assertions, 4); // still committing the last block
+    ata.tick(command_latency);
+    CHECK_EQ(irq.assertions, 5);
+    const u8 done = bus.io_read8(0x1F7);
+    CHECK_EQ(int(done) & 0x09, 0x00); // DRQ clear, no error
+
+    // Reads: the same four blocks come back in order, each with INTRQ.
+    ata_set_lba(bus, 0x1F0, 3, 4);
+    bus.io_write8(0x1F7, 0x20);
+    ata.tick(command_latency - 1);
+    CHECK_EQ(irq.assertions, 5); // the first block waits for the command
+    ata.tick(1);
+    CHECK_EQ(irq.assertions, 6);
+    for (int sector = 0; sector < 4; ++sector) {
+        CHECK_EQ(int(bus.io_read8(0x1F7)) & 0x08, 0x08);
+        CHECK_EQ(irq.level, false);
+        read_sector(sector);
+        if (sector < 3) {
+            ata.tick(block_latency - 1);
+            CHECK_EQ(irq.assertions, 6 + sector);
+            ata.tick(1);
+            CHECK_EQ(irq.assertions, 7 + sector);
+        }
+    }
+    // The last block completes the command: no further interrupt.
+    CHECK_EQ(int(bus.io_read8(0x1F7)) & 0x08, 0x00);
+    ata.tick(command_latency);
+    CHECK_EQ(irq.assertions, 9);
+    drop(path);
+}
+
 TEST(ata_missing_drive) {
     Bus bus(1u * 1024 * 1024);
     IrqLog irq;

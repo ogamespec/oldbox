@@ -1558,6 +1558,98 @@ TEST(pam_window_flash_write_through) {
     CHECK_EQ(bus.read8(0xf1234), 0x5cu);
 }
 
+TEST(flash_award_escd_write_keeps_command_addresses_intact) {
+    // The Award POST programs the ESCD through the F000 window in blocks:
+    // AA/55/80, AA/55/20 (a code the W29C020 does not implement), the data
+    // written page by page with the data protection disabled by the boot
+    // block's AA/55/F0, then AA/55/A0 with no data.  The page load of the
+    // chip ends with the page, so the next command sequence is a command
+    // again.  A model that keeps a "program mode" open swallows the 55h and
+    // A0h of the second block into the array at 32AAAh/35555h, and the boot
+    // block's 4 KiB checksums of the top bank fail after the next reset
+    // ("BIOS ROM checksum error" when Windows XP reboots the machine).
+    Bus bus(64 * megabyte);
+    I440BX nb(bus, 64);
+    std::vector<u8> image(0x40000, 0xaa);
+    image[0x32aaa] = 0xbc;
+    image[0x35555] = 0xff;
+    Flash flash(std::move(image), "");
+    PamWindow pam(nb, bus.ram_data(), flash.data(), flash.size(), {}, &flash);
+    bus.map_mmio(0xc0000, 0x40000, &pam, "PAM");
+    const auto wr = [&](u32 addr, u8 v) { bus.write8(addr, v); };
+    const auto jedec = [&](u8 cmd) { wr(0xf5555, 0xaa); wr(0xf2aaa, 0x55); wr(0xf5555, cmd); };
+
+    // Boot block: product ID (AA/55/90 and the six-byte AA/55/80, AA/55/60
+    // entry), every exit is AA/55/F0, which also disables the protection.
+    jedec(0xf0); jedec(0x90);
+    CHECK_EQ(bus.read8(0xf0000), 0xda);
+    CHECK_EQ(bus.read8(0xf0001), 0x45);
+    jedec(0xf0);
+    jedec(0x80); jedec(0x60);
+    CHECK_EQ(bus.read8(0xf0000), 0xda);
+    jedec(0xf0);
+
+    // Block 1: the 128-byte "ACFG" header at F000:A000 (chip 3A000h).
+    jedec(0x80); jedec(0x20);
+    for (u32 i = 0; i < 128; ++i) wr(0xfa000 + i, u8(i * 3));
+    jedec(0xa0);
+    // Block 2: 8 KiB at F000:8000 (chip 38000h-39FFFh).
+    jedec(0x80); jedec(0x20);
+    for (u32 i = 0; i < 0x2000; ++i) wr(0xf8000 + i, u8(i));
+    jedec(0xa0);
+
+    CHECK_EQ(flash.data()[0x3a000], 0x00u);
+    CHECK_EQ(flash.data()[0x3a07f], u8(127 * 3));
+    CHECK_EQ(flash.data()[0x38000], 0x00u);
+    CHECK_EQ(flash.data()[0x39fff], 0xffu);
+    // The command bytes never reached the array.
+    CHECK_EQ(flash.data()[0x32aaa], 0xbcu);
+    CHECK_EQ(flash.data()[0x35555], 0xffu);
+
+    // The next boot block run (after INIT, which does not reset the chip)
+    // identifies the chip and reads the original array back.
+    jedec(0xf0); jedec(0x90);
+    CHECK_EQ(bus.read8(0xf0000), 0xda);
+    jedec(0xf0);
+    CHECK_EQ(bus.read8(0xf2aaa), 0xbcu);
+    CHECK_EQ(bus.read8(0xf5555), 0xffu);
+    CHECK_EQ(bus.read8(0xf8000), 0x00u);
+}
+
+TEST(flash_page_load_ends_with_the_page) {
+    // AA/55/A0 opens a 128-byte page load: data for that page is programmed
+    // (also at 5555h/2AAAh when the page holds them), a byte outside the
+    // page ends the load and, with the protection enabled, is ignored.  The
+    // next AA/55/A0 is a new command, not data of the old load.
+    Bus bus(64 * megabyte);
+    I440BX nb(bus, 64);
+    std::vector<u8> image(0x40000, 0xff);
+    Flash flash(std::move(image), "");
+    PamWindow pam(nb, bus.ram_data(), flash.data(), flash.size(), {}, &flash);
+    bus.map_mmio(0xc0000, 0x40000, &pam, "PAM");
+    const auto wr = [&](u32 addr, u8 v) { bus.write8(addr, v); };
+    const auto jedec = [&](u8 cmd) { wr(0xf5555, 0xaa); wr(0xf2aaa, 0x55); wr(0xf5555, cmd); };
+
+    // Page 35000h-3507Fh: a whole page with one command.
+    jedec(0xa0);
+    for (u32 i = 0; i < 128; ++i) wr(0xf5000 + i, u8(i ^ 0x5a));
+    CHECK_EQ(flash.data()[0x3507f], u8(0x7f ^ 0x5a));
+    // The page load is over: the next byte without a command is dropped.
+    wr(0xf5080, 0x11);
+    CHECK_EQ(flash.data()[0x35080], 0xffu);
+    // Per-byte loop: every byte gets its own AA/55/A0.
+    for (u32 i = 0x80; i < 0x100; ++i) { jedec(0xa0); wr(0xf5000 + i, u8(i)); }
+    CHECK_EQ(flash.data()[0x35080], 0x80u);
+    CHECK_EQ(flash.data()[0x350ff], 0xffu); // 0FFh programmed over FFh
+    CHECK_EQ(flash.data()[0x32aaa], 0xffu);
+    CHECK_EQ(flash.data()[0x35555], 0xffu);
+    // The page holding the command addresses is data once the load is open.
+    jedec(0xa0);
+    for (u32 i = 0; i < 128; ++i) wr(0xf5500 + i, u8(i));
+    CHECK_EQ(flash.data()[0x35555], 0x55u);
+    CHECK_EQ(flash.data()[0x35500], 0x00u);
+}
+
 TEST(agp_bridge_reset_values_and_read_only) {
     Bus bus(64 * megabyte);
     AgpBridge agp(bus);
@@ -2751,6 +2843,42 @@ TEST(pci_config_mechanism1_address_and_data) {
 // ===========================================================================
 // W83877TF Super I/O configuration mode
 // ===========================================================================
+
+TEST(pci_unimplemented_bar_registers_stay_zero) {
+    // The PIIX4 USB function implements only BAR4 (offset 20h).  PCI local
+    // bus spec 2.2, §6.1: a base register a device does not implement is
+    // hardwired to zero — writes are ignored and reads return 0.  Award POST
+    // probes every BAR offset with all-ones; storing that probe made the
+    // function advertise six phantom I/O windows, the Windows PCI arbiter
+    // handed the first one to uhcd.sys, and its root-port poll then ran
+    // against undecoded ports, reading FFFFh forever.
+    Bus bus(1 * megabyte);
+    PciBus pci;
+    bus.map_io(0xcf8, 8, &pci, "PCI config");
+    UsbController usb(bus);
+    pci.add_device(&usb, 7, 2);
+    const u32 fn = 0x80000000u | (7u << 11) | (2u << 8);
+    for (const u8 off : {0x10, 0x14, 0x18, 0x1c, 0x20, 0x24}) {
+        bus.io_write32(0xcf8, fn | off);
+        bus.io_write32(0xcfc, 0xffffffffu);
+        bus.io_write32(0xcfc, 0x0000beefu);
+        if (off == 0x20) {
+            // The commit masks the value to the 32-byte window and keeps the
+            // I/O indicator bit.
+            CHECK_EQ(bus.io_read32(0xcfc), 0x0000bee1u);
+        } else {
+            CHECK_EQ(bus.io_read32(0xcfc), 0x00000000u); // hardwired zero
+        }
+    }
+    // The implemented BAR still decodes I/O once the BIOS programs it.
+    bus.io_write32(0xcf8, fn | 0x20);
+    bus.io_write32(0xcfc, 0x0000a001u);
+    bus.io_write32(0xcf8, fn | 0x04);
+    bus.io_write16(0xcfc, 0x0005u);
+    CHECK_EQ(bus.io_read16(0xa000), 0x0000u); // USBCMD reads as reset
+    bus.io_write16(0xa000, 0x0002u);          // HCRESET self-clears
+    CHECK_EQ(bus.io_read16(0xa000), 0x0000u);
+}
 
 TEST(w83877tf_config_mode_250h_entry) {
     Bus bus(1 * megabyte);

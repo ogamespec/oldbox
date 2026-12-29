@@ -1780,6 +1780,59 @@ u8 S3Trio64::builtin_font_byte(u8 ch, int row) const {
     return out;
 }
 
+S3Trio64::TextCell S3Trio64::text_cell(int row, int col) const {
+    const ModeInfo& m = mode_;
+    const u32 cell = u32(row * m.cols + col);
+    // Odd/even text addressing stores character and attribute bytes in the
+    // same plane word, so a cell index is one byte in each plane.  Sequential
+    // planar modes use two bytes per cell.
+    const u32 text_off = (m.odd_even ? (display_start_word() + cell)
+                                     : (m.start + cell * 2u)) & (m.addr_limit - 1u);
+    TextCell c;
+    c.ch = vram_[plane_addr(0, text_off)];
+    c.at = vram_[plane_addr(1, text_off)];
+    const u8 sr3 = seq_[0x03];
+    const int font_a = (((sr3 >> 5) & 1) << 2) | (((sr3 >> 3) & 1) << 1) | ((sr3 >> 2) & 1);
+    const int font_b_sel = (((sr3 >> 4) & 1) << 2) | (((sr3 >> 1) & 1) << 1) | (sr3 & 1);
+    c.font_b = (c.at & 0x08) && (font_a != font_b_sel);
+
+    const bool blink_enabled = (attr_[0x10] & 0x08) != 0;
+    const bool blink_on = ((frames_ / 16u) & 1u) == 0;
+    c.hidden = blink_enabled && (c.at & 0x80) && !blink_on;
+
+    u8 fg = c.at & 0x0F;
+    u8 bg = u8((c.at >> 4) & 0x07);
+    if (!blink_enabled && (c.at & 0x80)) bg = u8(bg | 0x08);
+    c.fg = palette_rgb(attr_palette_index(fg));
+    c.bg = palette_rgb(attr_palette_index(bg));
+    return c;
+}
+
+S3Trio64::TextCursor S3Trio64::text_cursor() const {
+    // Text cursor.  CR0E/CR0F hold the cursor address in words.
+    TextCursor cur;
+    cur.enabled = !(crtc_[0x0A] & 0x20) && ((crtc_[0x0A] & 0x1F) <= (crtc_[0x0B] & 0x1F));
+    if (!cur.enabled) return cur;
+    const u32 start_w = display_start_word();
+    const u32 cur_w = u32(crtc_[0x0F]) | (u32(crtc_[0x0E]) << 8);
+    u32 idx = (cur_w >= start_w) ? (cur_w - start_w) : (cur_w + 0x10000u - start_w);
+    // CRB bits 6-5 delay the cursor by 0-3 character clocks.
+    cur.cell = (idx + u32((crtc_[0x0B] >> 5) & 0x03)) & 0xFFFFu;
+    cur.first = crtc_[0x0A] & 0x1F;
+    cur.last = crtc_[0x0B] & 0x1F;
+    cur.on = ((frames_ / 8u) & 1u) == 0;
+    return cur;
+}
+
+u32 S3Trio64::text_pixel(const TextCell& c, int sx, int sy) const {
+    const u8 glyph = font_byte(c.ch, sy, c.font_b);
+    bool on = (sx < 8) && ((glyph & (0x80u >> sx)) != 0);
+    if (sx == 8 && (attr_[0x10] & 0x04) && c.ch >= 0xC0 && c.ch <= 0xDF)
+        on = (glyph & 0x01u) != 0; // ninth dot repeats the eighth for line graphics
+    if (c.hidden) on = false;
+    return on ? c.fg : c.bg;
+}
+
 u32 S3Trio64::text_rgb(int x, int y) const {
     const ModeInfo& m = mode_;
     if (m.char_w <= 0 || m.char_h <= 0 || m.cols <= 0) return 0;
@@ -1792,48 +1845,12 @@ u32 S3Trio64::text_rgb(int x, int y) const {
     if (col < 0 || col >= m.cols || row < 0 || row >= m.rows) return 0;
     const int sx = gx % m.char_w;
     const int sy = (gy % m.scan_per_row) / (m.dbl_scan ? 2 : 1);
-    // Odd/even text addressing stores character and attribute bytes in the
-    // same plane word, so a cell index is one byte in each plane.  Sequential
-    // planar modes use two bytes per cell.
-    const u32 cell = u32(row * m.cols + col);
-    const u32 text_off = (m.odd_even ? (display_start_word() + cell)
-                                     : (m.start + cell * 2u)) & (m.addr_limit - 1u);
-    const u8 ch = vram_[plane_addr(0, text_off)];
-    const u8 at = vram_[plane_addr(1, text_off)];
-
-    const u8 sr3 = seq_[0x03];
-    const int font_a = (((sr3 >> 5) & 1) << 2) | (((sr3 >> 3) & 1) << 1) | ((sr3 >> 2) & 1);
-    const int font_b_sel = (((sr3 >> 4) & 1) << 2) | (((sr3 >> 1) & 1) << 1) | (sr3 & 1);
-    const bool font_b = (at & 0x08) && (font_a != font_b_sel);
-    const u8 glyph = font_byte(ch, sy, font_b);
-    bool on = (sx < 8) && ((glyph & (0x80u >> sx)) != 0);
-    if (sx == 8 && (attr_[0x10] & 0x04) && ch >= 0xC0 && ch <= 0xDF)
-        on = (glyph & 0x01u) != 0; // ninth dot repeats the eighth for line graphics
-
-    const bool blink_enabled = (attr_[0x10] & 0x08) != 0;
-    const bool blink_on = ((frames_ / 16u) & 1u) == 0;
-    if (blink_enabled && (at & 0x80) && !blink_on) on = false;
-
-    u8 fg = at & 0x0F;
-    u8 bg = u8((at >> 4) & 0x07);
-    if (!blink_enabled && (at & 0x80)) bg = u8(bg | 0x08);
-
-    // Text cursor.  CR0E/CR0F hold the cursor address in words.
-    u32 color = on ? fg : bg;
-    const bool cursor_enabled = !(crtc_[0x0A] & 0x20) && ((crtc_[0x0A] & 0x1F) <= (crtc_[0x0B] & 0x1F));
-    if (cursor_enabled) {
-        const u32 start_w = display_start_word();
-        const u32 cur_w = u32(crtc_[0x0F]) | (u32(crtc_[0x0E]) << 8);
-        u32 idx = (cur_w >= start_w) ? (cur_w - start_w) : (cur_w + 0x10000u - start_w);
-        // CRB bits 6-5 delay the cursor by 0-3 character clocks.
-        idx = (idx + u32((crtc_[0x0B] >> 5) & 0x03)) & 0xFFFFu;
-        const u32 here = u32(row * m.cols + col);
-        const int cs = crtc_[0x0A] & 0x1F;
-        const int ce = crtc_[0x0B] & 0x1F;
-        const bool cursor_on = ((frames_ / 8u) & 1u) == 0;
-        if (idx == here && sy >= cs && sy <= ce && cursor_on) color = fg;
-    }
-    return palette_rgb(attr_palette_index(u8(color)));
+    const TextCell c = text_cell(row, col);
+    u32 color = text_pixel(c, sx, sy);
+    const TextCursor cur = text_cursor();
+    if (cur.enabled && cur.cell == u32(row * m.cols + col) && sy >= cur.first && sy <= cur.last && cur.on)
+        color = c.fg;
+    return color;
 }
 
 u32 S3Trio64::sample_rgb(int x, int y) const {
@@ -1917,9 +1934,48 @@ u32 S3Trio64::sample_rgb(int x, int y) const {
 // ---------------------------------------------------------------------------
 
 void S3Trio64::render_text() {
+    // Each character cell is decoded once and its glyph rows are expanded
+    // into the frame.  The per-pixel sampler would reach the same colours,
+    // but a 720x400 text screen costs about a dozen times more host time
+    // that way and text-mode installers redraw their status line continuously.
+    const ModeInfo& m = mode_;
     const int w = width_, h = height_;
-    for (int y = 0; y < h; ++y)
-        for (int x = 0; x < w; ++x) frame_[std::size_t(y) * std::size_t(w) + std::size_t(x)] = sample_rgb(x, y);
+    // Pixels outside the character grid (revealed by panning) stay black,
+    // as in text_rgb().
+    std::fill(frame_.begin(), frame_.end(), 0u);
+    if (m.char_w <= 0 || m.char_h <= 0 || m.cols <= 0 || m.rows <= 0) return;
+    const TextCursor cur = text_cursor();
+    const bool line_graphics = (attr_[0x10] & 0x04) != 0;
+    const int spr = m.scan_per_row;
+    const int shift = m.dbl_scan ? 1 : 0;
+    for (int row = 0; row < m.rows; ++row) {
+        const int top = row * spr - m.vpan;   // first frame line of this character row
+        const int ya = std::max(top, 0), yb = std::min(top + spr, h);
+        if (ya >= yb) continue;
+        for (int col = 0; col < m.cols; ++col) {
+            const int left = col * m.char_w - m.pan;   // first frame column of this cell
+            const int xa = std::max(left, 0), xb = std::min(left + m.char_w, w);
+            if (xa >= xb) continue;
+            const TextCell c = text_cell(row, col);
+            const bool here = cur.enabled && cur.cell == u32(row * m.cols + col);
+            for (int y = ya; y < yb; ++y) {
+                const int sy = (y - top) >> shift;
+                const u8 glyph = font_byte(c.ch, sy, c.font_b);
+                const bool cursor_line = here && sy >= cur.first && sy <= cur.last && cur.on;
+                u32* out = frame_.data() + std::size_t(y) * std::size_t(w) + std::size_t(xa);
+                for (int x = xa; x < xb; ++x) {
+                    const int sx = x - left;
+                    bool on = (sx < 8) && ((glyph & (0x80u >> sx)) != 0);
+                    if (sx == 8 && line_graphics && c.ch >= 0xC0 && c.ch <= 0xDF)
+                        on = (glyph & 0x01u) != 0; // ninth dot repeats the eighth for line graphics
+                    if (c.hidden) on = false;
+                    u32 color = on ? c.fg : c.bg;
+                    if (cursor_line) color = c.fg;
+                    *out++ = color;
+                }
+            }
+        }
+    }
 }
 
 void S3Trio64::render_graphics() {

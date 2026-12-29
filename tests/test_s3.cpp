@@ -352,6 +352,90 @@ TEST(s3_text_mode_plane2_font) {
     CHECK_EQ(f.s3.pixel(0, 1), 0x00000000u);
 }
 
+TEST(s3_text_scanout_matches_scalar_sampler) {
+    // The whole-frame text renderer expands one decoded character cell at a
+    // time.  It must agree with the per-pixel sampler for every geometry the
+    // CRTC can produce: 8- and 9-dot cells, double scanning, pixel and preset
+    // row scan panning, a non-zero start address, sequential (non odd/even)
+    // addressing, both fonts and every blink and cursor phase.
+    struct Shape {
+        const char* name;
+        u8 sr1, sr3, sr4, cr8, cr9, cr0c, cr0d, ar10, ar13;
+        bool load_font, cursor_off;
+    };
+    static constexpr Shape shapes[] = {
+        {"mode 3, 9 dot",           0x00, 0x00, 0x02, 0x00, 0x4F, 0x00, 0x00, 0x0C, 0x08, false, false},
+        {"8 dot, loaded fonts",     0x01, 0x05, 0x02, 0x00, 0x4F, 0x00, 0x00, 0x04, 0x00, true,  false},
+        {"8 dot double scan",       0x01, 0x00, 0x02, 0x00, 0x87, 0x00, 0x00, 0x0C, 0x03, true,  false},
+        {"9 dot panned",            0x00, 0x0A, 0x02, 0x07, 0x4F, 0x00, 0x00, 0x08, 0x03, false, true},
+        {"8 dot panned",            0x01, 0x00, 0x02, 0x0D, 0x4F, 0x00, 0x00, 0x0C, 0x05, true,  false},
+        {"start address 0030h",     0x00, 0x00, 0x02, 0x00, 0x4F, 0x00, 0x30, 0x0C, 0x08, true,  false},
+        {"sequential addressing",   0x00, 0x00, 0x06, 0x00, 0x4F, 0x00, 0x00, 0x0C, 0x08, false, false},
+        {"short cells, preset row", 0x00, 0x0F, 0x02, 0x19, 0x0B, 0x01, 0x08, 0x00, 0x08, true,  false},
+    };
+    u32 seed = 0x20061228u;
+    auto rnd = [&] { seed = seed * 1664525u + 1013904223u; return seed >> 13; };
+    for (const Shape& s : shapes) {
+        Fix f;
+        f.s3.set_text_mode();
+        f.crtc(0x11, 0x00);               // unlock CR0-CR7
+        f.seq(0x01, s.sr1);
+        f.seq(0x03, s.sr3);
+        f.seq(0x04, s.sr4);
+        f.crtc(0x08, s.cr8);
+        f.crtc(0x09, s.cr9);
+        f.crtc(0x0C, s.cr0c);
+        f.crtc(0x0D, s.cr0d);
+        f.attr(0x10, s.ar10);
+        f.attr(0x13, s.ar13);
+        // Non-identity palettes so that a swapped colour cannot pass.
+        for (int i = 0; i < 256; ++i) f.dac(u8(i), u8(i * 3), u8(63 - i), u8(i * 7));
+        for (int i = 0; i < 16; ++i) f.attr(u8(i), u8(i * 5 + 1));
+        // The cursor lands on a pseudo-random cell and scan-line range.
+        const u8 first = u8(rnd() & 0x0F);
+        f.crtc(0x0A, u8(s.cursor_off ? (first | 0x20) : first));
+        f.crtc(0x0B, u8((rnd() & 0x03) << 6 | (first + 1 + (rnd() & 0x07))));
+        f.crtc(0x0E, u8(rnd()));
+        f.crtc(0x0F, u8(rnd()));
+        // Characters and attributes for every cell the CRTC can reach,
+        // including the line-graphics block the ninth-dot rule applies to.
+        for (u32 off = 0; off < 0x8000; ++off) {
+            f.s3.write_vram8(off, u8(rnd()));
+            f.s3.write_vram8(0x10000 + off, u8(rnd()));
+            if (s.load_font) f.s3.write_vram8(0x20000 + off, u8(rnd() & 0xF0));
+        }
+        for (int phase = 0; phase < 4; ++phase) {
+            // Eight frames advance the cursor blink (CR0A phase) and sixteen
+            // the character blink: four samples cover every combination.
+            f.s3.tick(8 * f.s3.frame_cycles());
+            // tick() renders before it counts the elapsed frames, so the frame
+            // it leaves behind still shows the previous blink phase.
+            f.s3.write_vram8(0x7FFF, f.s3.read_vram8(0x7FFF));
+            const VideoFrame fr = f.s3.frame();
+            CHECK(fr.valid());
+            const std::size_t total = std::size_t(fr.width) * std::size_t(fr.height);
+            std::size_t diff = total;
+            u32 got = 0, want = 0;
+            for (int y = 0; y < fr.height && diff == total; ++y) {
+                for (int x = 0; x < fr.width; ++x) {
+                    got = fr.pixels[std::size_t(y) * std::size_t(fr.stride) + std::size_t(x)];
+                    want = f.pixel(x, y);
+                    if (got != want) {
+                        diff = std::size_t(y) * std::size_t(fr.width) + std::size_t(x);
+                        break;
+                    }
+                }
+            }
+            if (diff != total) {
+                oldbox::test::fail(__FILE__, __LINE__,
+                                   std::format("{}: frame pixel {},{} is {:08x}, sampler {:08x}",
+                                               s.name, diff % std::size_t(fr.width), diff / std::size_t(fr.width),
+                                               got, want));
+            }
+        }
+    }
+}
+
 TEST(s3_dac_six_bit_readback) {
     Fix f;
     f.dac(5, 0x3F, 0x20, 0x00);

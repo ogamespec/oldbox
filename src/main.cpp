@@ -210,12 +210,14 @@ int main(int argc, char** argv) {
         };
         // Timeline-driven input injection so the options compose: the Award
         // checksum prompt needs F1 at ~23 s, a DOS prompt needs typing later.
-        struct InputEvent { double at; int kind; std::string combo; };
+        struct InputEvent { double at; int kind; std::string combo{}; int a = 0; int b = 0; };
         std::vector<InputEvent> events;
         if (cli.config.press_f1) events.push_back({23.0, 0});
         if (cli.config.type_text.size()) events.push_back({cli.config.type_delay, 3});
         for (const auto& [at, combo] : cli.config.scripted_keys)
             events.push_back({at, 4, combo});
+        for (const auto& m : cli.config.scripted_mouse)
+            events.push_back({m.at, m.click ? 6 : 5, {}, m.a, m.b});
         if (cli.config.press_del) {
             for (int i = 0; i < 10; ++i) events.push_back({3.0 + double(i), 1});
         }
@@ -231,9 +233,28 @@ int main(int argc, char** argv) {
                 at += cli.config.enter_every;
             }
         }
+        // --screenshot-every: a frame per period next to the final one, so a
+        // long install can be reviewed without a window.
+        if (cli.config.screenshot_every > 0.0 && !cli.config.screenshot_path.empty()) {
+            for (double at = cli.config.screenshot_every; at < cli.config.run_seconds;
+                 at += cli.config.screenshot_every)
+                events.push_back({at, 7});
+        }
         std::sort(events.begin(), events.end(),
                   [](const InputEvent& a, const InputEvent& b) { return a.at < b.at; });
         double now = 0.0;
+        auto write_ppm = [&](const std::string& path, const VideoFrame& f) {
+            if (!f.valid()) return;
+            std::ofstream out(path, std::ios::binary);
+            out << "P6\n" << f.width << " " << f.height << "\n255\n";
+            for (int y = 0; y < f.height; ++y)
+                for (int x = 0; x < f.width; ++x) {
+                    const u32 p = f.pixels[y * f.stride + x];
+                    const char rgb[3] = {char((p >> 16) & 0xff), char((p >> 8) & 0xff), char(p & 0xff)};
+                    out.write(rgb, 3);
+                }
+            std::fprintf(stderr, "oldbox: wrote %s (%dx%d) at %.3f s\n", path.c_str(), f.width, f.height, now);
+        };
         for (const auto& ev : events) {
             if (!machine.running()) break;
             if (ev.at >= cli.config.run_seconds) break;
@@ -261,6 +282,42 @@ int main(int argc, char** argv) {
                 run_slice(0.1);
                 now += 0.1 + cli.config.key_hold;
                 break;
+            case 5: { // move the guest mouse (frontend axes, Y down)
+                // A PS/2 movement packet carries at most 255 counts per axis;
+                // longer moves go out as several packets with time between
+                // them, the way a hand moves the mouse.
+                int dx = ev.a, dy = ev.b;
+                for (;;) {
+                    const int sx = std::clamp(dx, -255, 255), sy = std::clamp(dy, -255, 255);
+                    machine.mouse_motion(sx, sy);
+                    dx -= sx; dy -= sy;
+                    if (dx == 0 && dy == 0) break;
+                    run_slice(0.05);
+                    now += 0.05;
+                }
+                run_slice(0.1);
+                now += 0.1;
+                break;
+            }
+            case 6: { // click: the button stays down for --key-hold seconds
+                // (at least 0.1: a driver that polls the button state would
+                // miss a press released in the same instant).
+                const double hold = std::max(cli.config.key_hold, 0.1);
+                machine.mouse_button(ev.a, true);
+                run_slice(hold);
+                machine.mouse_button(ev.a, false);
+                run_slice(0.1);
+                now += hold + 0.1;
+                break;
+            }
+            case 7: { // --screenshot-every frame: FILE-<seconds>.ppm
+                const std::string& p = cli.config.screenshot_path;
+                const std::size_t dot = p.find_last_of('.');
+                const std::string path = p.substr(0, dot == std::string::npos ? p.size() : dot) +
+                                         std::format("-{:07.1f}.ppm", now);
+                write_ppm(path, machine.display_frame());
+                break;
+            }
             default: break;
             }
         }
@@ -349,20 +406,8 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "oldbox: wrote %s (%zu instructions)\n",
                          cli.config.instr_log_path.c_str(), machine.instr_history().size());
         }
-        if (!cli.config.screenshot_path.empty()) {
-            const VideoFrame f = machine.display_frame();
-            if (f.valid()) {
-                std::ofstream out(cli.config.screenshot_path, std::ios::binary);
-                out << "P6\n" << f.width << " " << f.height << "\n255\n";
-                for (int y = 0; y < f.height; ++y)
-                    for (int x = 0; x < f.width; ++x) {
-                        const u32 p = f.pixels[y * f.stride + x];
-                        const char rgb[3] = {char((p >> 16) & 0xff), char((p >> 8) & 0xff), char(p & 0xff)};
-                        out.write(rgb, 3);
-                    }
-                std::fprintf(stderr, "oldbox: wrote %s (%dx%d)\n", cli.config.screenshot_path.c_str(), f.width, f.height);
-            }
-        }
+        if (!cli.config.screenshot_path.empty())
+            write_ppm(cli.config.screenshot_path, machine.display_frame());
         if (!cli.config.dump_ram_path.empty()) {
             write_file(cli.config.dump_ram_path, std::span<const u8>(machine.bus().ram_data(), 1024 * 1024));
             std::fprintf(stderr, "oldbox: wrote %s\n", cli.config.dump_ram_path.c_str());

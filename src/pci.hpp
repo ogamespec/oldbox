@@ -71,6 +71,10 @@ protected:
     u8 interrupt_pin_ = 0;
     u8 interrupt_line_ = 0;
     std::string name_;
+    // Unimplemented BAR and expansion-ROM base registers are hardwired to
+    // zero (PCI local bus spec 2.2, §6.1): writes ignored, reads return 0.
+    [[nodiscard]] bool unimplemented_bar_offset(u8 off) const;
+    [[nodiscard]] bool unimplemented_rom_offset(u8 off) const;
 };
 
 class PciBus : public IoDevice {

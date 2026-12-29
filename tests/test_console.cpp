@@ -340,6 +340,27 @@ TEST(console_key_hold_and_release_hold_keys_across_commands) {
     CHECK_EQ(int(kbd.io_read8(0x60)), 0xc8); // Up break
     CHECK_EQ(int(kbd.io_read8(0x64) & 0x01), 0);
 
+    // Top-row digits use the set-1 codes of their own key: `key 7` is 08h,
+    // not the 07h of the 6 key (XP setup's product-key boxes showed 6M9R7).
+    CHECK(console.execute("key 7"));
+    CHECK_EQ(int(kbd.io_read8(0x60)), 0x08);
+    CHECK_EQ(int(kbd.io_read8(0x60)), 0x88);
+    CHECK(console.execute("key 1"));
+    CHECK_EQ(int(kbd.io_read8(0x60)), 0x02);
+    CHECK_EQ(int(kbd.io_read8(0x60)), 0x82);
+    // A Windows Alt code: the keypad digits come without E0, a digit named
+    // twice is pressed twice and released once, Alt is released last.
+    CHECK(console.execute("key alt+kp0+kp7+kp7"));
+    CHECK_EQ(int(kbd.io_read8(0x60)), 0x38); // Alt make
+    CHECK_EQ(int(kbd.io_read8(0x60)), 0x52); // kp0 make
+    CHECK_EQ(int(kbd.io_read8(0x60)), 0x47); // kp7 make
+    CHECK_EQ(int(kbd.io_read8(0x60)), 0xc7); // kp7 break
+    CHECK_EQ(int(kbd.io_read8(0x60)), 0x47); // kp7 make again
+    CHECK_EQ(int(kbd.io_read8(0x60)), 0xc7); // kp7 break
+    CHECK_EQ(int(kbd.io_read8(0x60)), 0xd2); // kp0 break
+    CHECK_EQ(int(kbd.io_read8(0x60)), 0xb8); // Alt break
+    CHECK_EQ(int(kbd.io_read8(0x64) & 0x01), 0);
+
     // A bare `key hold` or `key release` is a usage error, not a crash.
     CHECK(console.execute("key hold"));
     CHECK(contains(last_line(console), "usage:"));

@@ -101,6 +101,13 @@ struct SystemConfig {
     std::vector<std::pair<double, std::string>> scripted_keys;
     double key_at = -1.0;
     double key_hold = 0.0; // seconds a scripted combo stays down (0 = at once)
+    // Scripted mouse input on the same timeline: --mouse DX DY moves the guest
+    // pointer (frontend axes: X right, Y down) and --click BUTTON presses a
+    // button for --key-hold seconds, at the most recent --mouse-at time
+    // (default: the --key-at time, else type_delay).
+    struct MouseEvent { double at; bool click; int a; int b; }; // motion: a=dx, b=dy; click: a=button
+    std::vector<MouseEvent> scripted_mouse;
+    double mouse_at = -1.0;
     bool dump_pcs = false;
     bool dump_control = false;
     bool stop_mkdir = false;
@@ -113,6 +120,7 @@ struct SystemConfig {
     bool cmos_image_enabled = true;
     std::string instr_log_path;
     std::string screenshot_path;
+    double screenshot_every = 0.0; // also write a frame every N emulated seconds
     std::string dump_opl_regs;   // log OPL register writes (sample, reg, value)
     bool dump_text = false;
     std::string dump_ram_path;

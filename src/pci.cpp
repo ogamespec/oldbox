@@ -27,19 +27,35 @@ void PciDevice::attach(PciBus& bus, int dev, int fn, int bus_number) {
     // the device's own config space.
 }
 
-u8 PciDevice::config_read8(u8 off) { return cfg_[off]; }
+// Unimplemented BAR and expansion-ROM base registers are hardwired to zero
+// (PCI local bus spec 2.2, §6.1): writes to them are ignored and reads
+// return 0.  Storing probe values made devices advertise phantom windows.
+bool PciDevice::unimplemented_bar_offset(u8 off) const {
+    const u8 aligned = off & 0xfcu;
+    if (aligned < 0x10 || aligned > 0x24) return false;
+    return bar_sizes_[(aligned - 0x10) / 4] == 0;
+}
+bool PciDevice::unimplemented_rom_offset(u8 off) const {
+    return (off & 0xfcu) == 0x30 && rom_size_ == 0;
+}
+
+u8 PciDevice::config_read8(u8 off) {
+    if (unimplemented_bar_offset(off) || unimplemented_rom_offset(off)) return 0;
+    return cfg_[off];
+}
 u16 PciDevice::config_read16(u8 off) {
+    if (unimplemented_bar_offset(off) || unimplemented_rom_offset(off)) return 0;
     u16 v = u16(cfg_[off]) | (u16(cfg_[off + 1]) << 8);
-    if ((off & ~3u) == 0x10 || (off & ~3u) == 0x14 || (off & ~3u) == 0x18 ||
-        (off & ~3u) == 0x1c || (off & ~3u) == 0x20 || (off & ~3u) == 0x24) {
-        const u8 idx = (off - 0x10) / 4;
+    const u8 aligned = off & 0xfcu;
+    if (aligned >= 0x10 && aligned <= 0x24) {
+        const u8 idx = (aligned - 0x10) / 4;
         if (bar_sizes_[idx]) {
             const u32 mask = bar_probe_[idx] ? (~(bar_sizes_[idx] - 1) | (bar_io_[idx] ? 1u : 0u))
                                              : bars_[idx];
             return u16(mask >> ((off & 2) * 8));
         }
     }
-    if ((off & ~3u) == 0x30 && rom_size_) {
+    if (aligned == 0x30 && rom_size_) {
         const u32 mask = (~(rom_size_ - 1)) & 0xfffff800u;
         return u16(mask >> ((off & 2) * 8));
     }
@@ -53,18 +69,21 @@ u32 PciDevice::config_read32(u8 off) {
             if (bar_probe_[idx]) return (~(bar_sizes_[idx] - 1)) | (bar_io_[idx] ? 1u : 0u);
             return bars_[idx];
         }
+        return 0;
     }
-    if (aligned == 0x30 && rom_size_) return rom_bar_ | ((~rom_size_ + 1) & 0xfffff800u);
+    if (aligned == 0x30) return rom_size_ ? rom_bar_ | ((~rom_size_ + 1) & 0xfffff800u) : 0;
     return u32(cfg_[off]) | (u32(cfg_[off + 1]) << 8) | (u32(cfg_[off + 2]) << 16) | (u32(cfg_[off + 3]) << 24);
 }
 
 void PciDevice::config_write8(u8 off, u8 value) {
+    if (unimplemented_bar_offset(off) || unimplemented_rom_offset(off)) return;
     cfg_[off] = value;
     if (off == 0x3c) interrupt_line_ = value;
     if (off == 0x3d) interrupt_pin_ = value;
     if (off >= 0x10 && off < 0x28) config_write32(off & 0xfcu, config_read32(off & 0xfcu) | (u32(value) << ((off & 3) * 8)));
 }
 void PciDevice::config_write16(u8 off, u16 value) {
+    if (unimplemented_bar_offset(off) || unimplemented_rom_offset(off)) return;
     cfg_[off] = u8(value); cfg_[off + 1] = u8(value >> 8);
     if (off == 0x3c) interrupt_line_ = u8(value);
     if (off >= 0x10 && off < 0x28) config_write32(off & 0xfcu, config_read32(off & 0xfcu) | (u32(value) << ((off & 2) * 8)));
@@ -73,19 +92,18 @@ void PciDevice::config_write32(u8 off, u32 value) {
     const u8 aligned = off & 0xfcu;
     if (aligned >= 0x10 && aligned <= 0x24) {
         const u8 idx = (aligned - 0x10) / 4;
-        if (bar_sizes_[idx]) {
-            if (value == 0xffffffffu) { bar_probe_[idx] = true; return; }
-            bar_probe_[idx] = false;
-            const u32 mask = ~(bar_sizes_[idx] - 1);
-            bars_[idx] = (value & mask) | (bar_io_[idx] ? 1u : 0u);
-            cfg_[aligned] = u8(bars_[idx]); cfg_[aligned+1] = u8(bars_[idx] >> 8);
-            cfg_[aligned+2] = u8(bars_[idx] >> 16); cfg_[aligned+3] = u8(bars_[idx] >> 24);
-            on_bar_written(idx, bars_[idx], bar_sizes_[idx]);
-            return;
-        }
+        if (!bar_sizes_[idx]) return; // hardwired zero
+        if (value == 0xffffffffu) { bar_probe_[idx] = true; return; }
+        bar_probe_[idx] = false;
+        const u32 mask = ~(bar_sizes_[idx] - 1);
+        bars_[idx] = (value & mask) | (bar_io_[idx] ? 1u : 0u);
+        cfg_[aligned] = u8(bars_[idx]); cfg_[aligned+1] = u8(bars_[idx] >> 8);
+        cfg_[aligned+2] = u8(bars_[idx] >> 16); cfg_[aligned+3] = u8(bars_[idx] >> 24);
+        on_bar_written(idx, bars_[idx], bar_sizes_[idx]);
+        return;
     }
-    if (aligned == 0x30 && rom_size_) {
-        if (value == 0xffffffffu) return;
+    if (aligned == 0x30) {
+        if (!rom_size_ || value == 0xffffffffu) return;
         rom_bar_ = value & 0xfffff800u;
         return;
     }

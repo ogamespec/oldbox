@@ -14,6 +14,12 @@ u32 parse_u32(std::string_view s, std::string_view what) {
     if (ec != std::errc{} || p != s.data() + s.size()) throw Error("invalid " + std::string(what) + ": " + std::string(s));
     return v;
 }
+int parse_int(std::string_view s, std::string_view what) {
+    int v = 0;
+    auto [p, ec] = std::from_chars(s.data(), s.data() + s.size(), v);
+    if (s.empty() || ec != std::errc{} || p != s.data() + s.size()) throw Error("invalid " + std::string(what) + ": " + std::string(s));
+    return v;
+}
 u32 parse_hex(std::string_view s, std::string_view what) {
     u32 v = 0;
     auto [p, ec] = std::from_chars(s.data(), s.data() + s.size(), v, 16);
@@ -155,6 +161,23 @@ CommandLine parse_command_line(int argc, char** argv, SystemConfig defaults) {
         }
         else if (a == "--key-at") c.key_at = std::stod(need(a));
         else if (a == "--key-hold") c.key_hold = std::stod(need(a));
+        else if (a == "--mouse-at") c.mouse_at = std::stod(need(a));
+        else if (a == "--mouse" || a == "--click") {
+            // Like --key, the event rides on the most recent --mouse-at time
+            // and shares the --key timeline when none was given.
+            const double at = c.mouse_at >= 0.0 ? c.mouse_at
+                             : c.key_at >= 0.0 ? c.key_at : c.type_delay;
+            if (a == "--mouse") {
+                const int dx = parse_int(need(a), "--mouse DX");
+                const int dy = parse_int(need(a), "--mouse DY");
+                c.scripted_mouse.push_back({at, false, dx, dy});
+            } else {
+                const std::string name = need(a);
+                const int button = name == "left" ? 0 : name == "right" ? 1 : name == "middle" ? 2 : -1;
+                if (button < 0) throw Error("--click expects left, right or middle, got '" + name + "'");
+                c.scripted_mouse.push_back({at, true, button, 0});
+            }
+        }
         else if (a == "--save-when-idle") c.save_when_idle = true;
         else if (a == "--key") {
             // The combo is pressed at the most recent --key-at time; without
@@ -176,6 +199,7 @@ CommandLine parse_command_line(int argc, char** argv, SystemConfig defaults) {
         else if (a == "--dump-opl-regs") c.dump_opl_regs = need(a);
         else if (a == "--boot-menu") c.boot_menu = true;
         else if (a == "--screenshot") c.screenshot_path = need(a);
+        else if (a == "--screenshot-every") c.screenshot_every = std::stod(need(a));
         else if (a == "--dump-text") c.dump_text = true;
         else if (a == "--dump-ram") c.dump_ram_path = need(a);
         else if (a == "--load-state") c.load_state_path = need(a);
@@ -294,6 +318,7 @@ void print_usage(const char* argv0) {
         "  --sb-irq N             Sound Blaster IRQ: 5, 7, 9 or 10 (default 5)\n"
         "  --boot-menu            start with the built-in boot menu\n"
         "  --screenshot FILE      write the final frame as a PPM file\n"
+        "  --screenshot-every SEC with --screenshot: also write FILE-<seconds>.ppm every SEC emulated seconds\n"
         "  --headless             no window, no audio device\n"
         "  --console              read CLI commands from stdin (window: F2)\n"
         "  --no-console           do not read CLI commands from stdin\n"
@@ -308,8 +333,13 @@ void print_usage(const char* argv0) {
         "  --enter-start N        first --enter-every press (default type-delay + 8)\n"
         "  --key COMBO            press a key combo (console `key` syntax, e.g. alt+l)\n"
         "                         at the most recent --key-at time (default type-delay)\n"
-        "  --key-at SECONDS       time for the following --key combos\n"
+        "  --key-at SECONDS       time for the following --key combos, counted from the\n"
+        "                         start of this run (not from a loaded state's time)\n"
         "  --key-hold SECONDS     keep scripted combos down this long before releasing\n"
+        "  --mouse DX DY          move the guest mouse pointer (Y down) at the most recent\n"
+        "                         --mouse-at time (default: --key-at, else type-delay)\n"
+        "  --mouse-at SECONDS     time for the following --mouse and --click events\n"
+        "  --click BUTTON         press the left, right or middle mouse button for --key-hold s\n"
         "  --dump-text            print the VGA text buffer on exit\n"
         "  --dump-ram FILE        save the first 1 MiB of guest RAM\n"
         "  --load-state FILE      restore a core save state before running\n"
