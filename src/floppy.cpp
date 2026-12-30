@@ -1,8 +1,8 @@
 // Intel 82077AA / PC-AT floppy disk controller, primary interface.
-#include "storage.hpp"
+#include "floppy.hpp"
 #include "perf.hpp"
 #include <cstdio>
-#include "dma.hpp"
+#include "piix_dma.hpp"
 #include <algorithm>
 #include <filesystem>
 #include <fstream>

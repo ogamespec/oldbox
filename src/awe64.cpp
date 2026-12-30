@@ -8,8 +8,8 @@
 // FM approximation of that register interface, not a CQM or YMF262 clone; it
 // is intentionally limited to what DOS AdLib games need.
 
-#include "audio.hpp"
-#include "dma.hpp"
+#include "awe64.hpp"
+#include "piix_dma.hpp"
 
 #include <algorithm>
 #include <array>
@@ -83,7 +83,7 @@ Awe64::Awe64(Bus& bus, Dma& dma, const AudioConfig& cfg, u32 cpu_mhz, IrqFn irq)
     bus_.map_io(0x388, 4, this, "OPL3");
     opl3_.set_cpu_mhz(cpu_mhz_);
     // FM synthesizes at twice the internal rate and is decimated by an FIR
-    // low-pass in render_fm_block(); see the fm_os_* members in audio.hpp.
+    // low-pass in render_fm_block(); see the fm_os_* members in awe64.hpp.
     opl3_.set_sample_rate(u32(kInternalRate) * 2);
     reset_mixer();
     reset();

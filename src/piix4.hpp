@@ -1,18 +1,16 @@
 #pragma once
 #include "pci.hpp"
-#include "pic.hpp"
-#include "pit.hpp"
-#include "rtc.hpp"
-#include "dma.hpp"
+#include "piix_pic.hpp"
+#include "piix_pit.hpp"
+#include "piix_rtc.hpp"
+#include "piix_dma.hpp"
 #include "keyboard.hpp"
-#include "smbus.hpp"
-#include "usb.hpp"
+#include "piix_smbus.hpp"
+#include "piix_usb.hpp"
 #include <array>
 #include <functional>
 
 namespace oldbox {
-
-struct AudioConfig;
 
 // Intel 82371AB/EB PIIX4 south bridge: PCI-to-ISA/EIO bridge (function 0)
 // with the integrated 8259 PICs, 8254 PIT, MC146818 RTC, 82C37 DMAs, 8042
@@ -68,7 +66,6 @@ public:
     [[nodiscard]] Keyboard& keyboard() { return keyboard_; }
     [[nodiscard]] Smbus& smbus() { return smbus_; }
     [[nodiscard]] const Smbus& smbus() const { return smbus_; }
-    void configure_irqs(const AudioConfig& audio);
     [[nodiscard]] bool a20() const { return a20_; }
     [[nodiscard]] bool a20_gate() const { return a20_gate_; }
     [[nodiscard]] u16 pm_base() const { return pm_base_; }

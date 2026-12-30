@@ -1,5 +1,5 @@
 #include "cmos_image.hpp"
-#include "rtc.hpp"
+#include "piix_rtc.hpp"
 #include <algorithm>
 #include <filesystem>
 #include <fstream>

@@ -18,7 +18,7 @@ namespace oldbox {
 namespace {
 
 constexpr std::uint32_t kSector = 512;
-constexpr std::uint32_t kHeads = 16;      // same translation as AtaController
+constexpr std::uint32_t kHeads = 16;      // same translation as AtaDevice
 constexpr std::uint32_t kSectorsPerTrack = 63;
 constexpr std::uint32_t kTrack = kHeads * kSectorsPerTrack; // 1008 sectors
 constexpr std::uint32_t kFat32MinClusters = 65525;

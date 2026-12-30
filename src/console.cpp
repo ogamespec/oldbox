@@ -384,7 +384,7 @@ bool CommandConsole::execute(const std::string& line) {
         else if (cmd == "reset" || cmd == "reboot") boot_reset();
         else if (cmd == "flush" || cmd == "sync") {
             machine_.floppy().flush();
-            machine_.ata().flush_all();
+            machine_.ide().flush_all();
             emit("dirty disk images flushed");
         } else if (cmd == "version") {
             emit(std::format("OldBox {} - 1998 Pentium II reference machine", OLDBOX_VERSION));
@@ -518,22 +518,22 @@ void CommandConsole::cdrom_command(const std::vector<std::string>& args) {
 }
 
 void CommandConsole::cdrom_status() {
-    const AtaController& ata = machine_.ata();
-    if (!ata.cdrom_media_present()) {
+    const PiixIde& ide = machine_.ide();
+    if (!ide.cdrom_media_present()) {
         emit("D: no CD in the ATAPI drive");
         return;
     }
-    std::string s = std::format("D: {} ({}, {} x 2048-byte sectors)", ata.cdrom_path(),
-                                format_bytes(ata.cdrom_bytes()), ata.cdrom_sectors());
-    const u32 tracks = ata.cdrom_track_count();
+    std::string s = std::format("D: {} ({}, {} x 2048-byte sectors)", ide.cdrom_path(),
+                                format_bytes(ide.cdrom_bytes()), ide.cdrom_sectors());
+    const u32 tracks = ide.cdrom_track_count();
     if (tracks) {
         u32 audio = 0;
         for (u32 i = 0; i < tracks; ++i)
-            if (ata.cdrom_track_audio(i)) ++audio;
+            if (ide.cdrom_track_audio(i)) ++audio;
         s += std::format(", {} tracks ({} audio)", tracks, audio);
     }
-    if (ata.cdrom_audio_playing()) s += "  [CD-DA playing]";
-    else if (ata.cdrom_audio_paused()) s += "  [CD-DA paused]";
+    if (ide.cdrom_audio_playing()) s += "  [CD-DA playing]";
+    else if (ide.cdrom_audio_paused()) s += "  [CD-DA paused]";
     emit(s);
 }
 
@@ -541,21 +541,21 @@ void CommandConsole::insert_cdrom(const std::string& path) {
     std::error_code ec;
     const u64 bytes = std::filesystem::file_size(path, ec);
     if (ec) throw Error(std::format("cannot open '{}': {}", path, ec.message()));
-    if (!machine_.ata().mount_cdrom(path))
+    if (!machine_.ide().mount_cdrom(path))
         throw Error(std::format("cannot mount CD image '{}'", path));
     emit(std::format("D: inserted {} ({}, {} sectors)", path, format_bytes(bytes),
-                     machine_.ata().cdrom_sectors()));
+                     machine_.ide().cdrom_sectors()));
     const std::string ext = lower_ascii(std::filesystem::path(path).extension().string());
     if ((ext == ".iso" || ext == ".cdr" || ext == ".udf") && bytes % 2048 != 0)
         emit("warning: the image size is not a multiple of 2048 bytes (ISO logical sectors)");
 }
 
 void CommandConsole::eject_cdrom() {
-    if (!machine_.ata().cdrom_media_present()) {
+    if (!machine_.ide().cdrom_media_present()) {
         emit("D: the CD drive is already empty");
         return;
     }
-    if (!machine_.ata().eject_cdrom()) throw Error("the secondary master is not an ATAPI drive");
+    if (!machine_.ide().eject_cdrom()) throw Error("the secondary master is not an ATAPI drive");
     emit("D: CD ejected");
 }
 
@@ -623,7 +623,7 @@ void CommandConsole::images(const std::vector<std::string>& args) {
         return;
     }
     const std::string attached_a = machine_.floppy().path();
-    const std::string attached_cd = machine_.ata().cdrom_path();
+    const std::string attached_cd = machine_.ide().cdrom_path();
     for (const Entry& e : entries) {
         const std::string marker = (e.path == attached_a || e.path == attached_cd) ? "*" : " ";
         emit(std::format("{} {:>9}  {:<6}  {}", marker, format_bytes(e.bytes), e.kind, e.path));
@@ -815,7 +815,7 @@ void CommandConsole::cmos_command(const std::vector<std::string>& args) {
 
 void CommandConsole::boot_reset() {
     machine_.floppy().flush();
-    machine_.ata().flush_all();
+    machine_.ide().flush_all();
     machine_.hard_reset();
     emit("machine reset; the BIOS POST restarts");
 }
@@ -883,7 +883,7 @@ void CommandConsole::complete(std::string& line) {
 void CommandConsole::save_command(const std::vector<std::string>& args, bool quick) {
     const std::string path = (!quick && args.size() > 1) ? args[1] : kQuickState;
     machine_.floppy().flush();
-    machine_.ata().flush_all();
+    machine_.ide().flush_all();
     machine_.save_state(path);
     std::error_code ec;
     const u64 bytes = std::filesystem::file_size(path, ec);

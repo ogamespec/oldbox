@@ -15,7 +15,7 @@
 // to use the procedural bank, because the 4 MiB ROM's sample directory
 // format is not documented in the supplied specs).
 
-#include "audio.hpp"
+#include "emu8000.hpp"
 
 #include <algorithm>
 #include <cmath>

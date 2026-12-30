@@ -1,4 +1,4 @@
-#include "smbus.hpp"
+#include "piix_smbus.hpp"
 #include <algorithm>
 
 namespace oldbox {

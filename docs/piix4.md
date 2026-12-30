@@ -1,9 +1,15 @@
 # PIIX4 (82371AB/EB) — модель южного моста
 
 Спецификация: [`specs/piix.md`](../specs/piix.md) (даташит Intel 82371AB,
-order 290562-001).  Реализация: `src/piix4.cpp`, `src/pic.cpp`, `src/pit.cpp`,
-`src/rtc.cpp`, `src/dma.cpp`, `src/keyboard.cpp`, `src/smbus.cpp`,
-`src/usb.cpp`; тесты — `tests/test_chipset.cpp`, `tests/test_usb.cpp`,
+order 290562-001).  Реализация: `src/piix4.cpp` и интегрированные функции
+южного моста с общим префиксом `piix_`: `src/piix_pic.cpp` (82C59),
+`src/piix_pit.cpp` (8254), `src/piix_rtc.cpp` (MC146818), `src/piix_dma.cpp`
+(82C37), `src/piix_smbus.cpp`, `src/piix_usb.cpp` (UHCI); 8042 живёт в
+`src/keyboard.cpp` (внешний чип на X-Bus), IDE-функция PIIX4 — в
+`src/piix_ide.cpp` (BAR4/bus-master, IDETIM/SIDETIM/UDMATIM, декод
+командных блоков); накопители на кабеле — отдельные устройства
+`AtaDevice` в `src/ata_device.cpp` (регистры задачи, команды ATA/ATAPI,
+образы дисков и CD-DA-транспорт живут в накопителе — 82371AB 9.2).  Тесты — `tests/test_chipset.cpp`, `tests/test_usb.cpp`,
 `tests/test_keyboard.cpp`, `tests/test_io.cpp`.
 
 ## PCI-функции
@@ -137,7 +143,7 @@ SMBALERT# (ALERT_EN), SLV_BSY.  API: `Smbus::slave_word_write()`,
 
 ## USB UHCI (6.2, 10.0)
 
-`Uhci` (`src/usb.cpp`) реализует регистровый файл USBCMD/USBSTS/USBINTR/
+`Uhci` (`src/piix_usb.cpp`) реализует регистровый файл USBCMD/USBSTS/USBINTR/
 FRNUM/FLBASEADD/SOFMOD/PORTSC[0:1], reset/global reset/HC reset, halt и
 frame timer (1 мс + SOFMOD), frame list → queue head → transfer descriptor,
 control (SETUP/IN/OUT), bulk/interrupt, short packet/IOC, NAK/stall/CRC,

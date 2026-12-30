@@ -324,7 +324,7 @@ int main(int argc, char** argv) {
         if (machine.running() && cli.config.run_seconds > now) run_slice(cli.config.run_seconds - now);
         if (!cli.config.save_state_path.empty()) {
             machine.floppy().flush();
-            machine.ata().flush_all();
+            machine.ide().flush_all();
             // --save-when-idle: wait for the guest to reach a halt-idle with
             // IF set before snapshotting.  A checkpoint taken at an arbitrary
             // instruction boundary can land inside a BIOS call or a CLI

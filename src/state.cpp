@@ -1,18 +1,19 @@
 #include "state.hpp"
 #include "machine.hpp"
-#include "pic.hpp"
-#include "pit.hpp"
-#include "rtc.hpp"
-#include "dma.hpp"
+#include "piix_pic.hpp"
+#include "piix_pit.hpp"
+#include "piix_rtc.hpp"
+#include "piix_dma.hpp"
 #include "keyboard.hpp"
 #include "flash.hpp"
 #include "w83877tf.hpp"
 #include "lm78.hpp"
-#include "smbus.hpp"
-#include "usb.hpp"
+#include "piix_smbus.hpp"
+#include "piix_usb.hpp"
 #include "cpu_apic.hpp"
 #include "voodoo.hpp"
-#include "storage.hpp"
+#include "piix_ide.hpp"
+#include "floppy.hpp"
 
 #include <cstdio>
 #include <cmath>
@@ -79,9 +80,10 @@ public:
     }
 
     static void save(const Machine& m, StateWriter& w) {
-        // Version 4 carries the exact guest-time CD-DA phase. The optional
+        // Version 4 carries the exact guest-time CD-DA phase.  Version 5
+        // moves the ATA INTRQ state into the cable devices.  The optional
         // Voodoo section retains the version 3 layout.
-        w.pod<u32>(4);
+        w.pod<u32>(5);
         save_machine(m, w);
         save_cpu(m.cpu_, w);
         save_bus(m.bus_, w);
@@ -90,7 +92,7 @@ public:
         save_i440bx(m.northbridge_, w);
         save_piix4(m.piix4_, w);
         save_usb(m.usb_, w);
-        save_ata(m.ata_, w);
+        save_ata(m.ide_, w);
         save_floppy(m.floppy_, w);
         save_s3(m.s3_, w);
         if (m.voodoo_) {
@@ -111,11 +113,12 @@ public:
         // Audio state is deliberately not part of the core snapshot; the
         // card is re-initialised on load.  See docs/state.md.
         w.pod<u8>(0);
+        save_ata_intrq_tail(m.ide_, w);
     }
 
     static void load(Machine& m, StateReader& r, u32 file_version) {
         const u32 ver = [&] { u32 v = 0; r.pod(v); return v; }();
-        if (ver != 2 && ver != 3 && ver != 4) throw Error("unsupported save-state section version");
+        if (ver < 2 || ver > 5) throw Error("unsupported save-state section version");
         load_machine_and_cpu_registers(m, r, file_version);
         load_cpu_context(m.cpu_, r);
         load_bus(m.bus_, r);
@@ -127,7 +130,7 @@ public:
         m.northbridge_.refresh_mappings();
         load_piix4(m.piix4_, r);
         load_usb(m.usb_, r);
-        load_ata(m.ata_, r, ver >= 4);
+        load_ata(m.ide_, r, ver);
         load_floppy(m.floppy_, r);
         load_s3(m.s3_, r);
         if (const u8 has = [&] { u8 v = 0; r.pod(v); return v; }()) {
@@ -143,6 +146,7 @@ public:
         load_speaker(m.speaker_, r);
         const u8 has_audio = [&] { u8 v = 0; r.pod(v); return v; }();
         if (has_audio) throw Error("save state contains unsupported audio data");
+        load_ata_intrq_tail(m.ide_, r, ver);
         if (m.audio_) m.audio_->reset();
         m.cpu_.flush_tlb();
         if (m.smbus_pci_) {
@@ -154,8 +158,8 @@ public:
         }
         m.usb_.iose_ = (m.usb_.cfg_[0x04] & 0x01u) != 0;
         m.usb_.remap();
-        m.ata_.remap_bars();
-        m.ata_.rebase_cd_clock();
+        m.ide_.remap_bars();
+        m.ide_.rebase_cd_clock();
         m.s3_.dirty_ = true;
         m.s3_.frame_.clear();
         m.running_ = true;
@@ -814,58 +818,61 @@ private:
         s.map_option_rom();
     }
 
-    static void save_ide_drive(const AtaController::IdeDrive& d, StateWriter& w) {
-        w.str(d.path); w.pod(d.sectors); w.pod(d.present); w.pod(d.atapi); w.pod(d.removable);
-        w.bytes(d.identify, sizeof d.identify);
+    // The device part of a snapshot: media metadata, CD table of contents,
+    // transport phase and the task file.  The host-side disk bytes are
+    // intentionally not in the snapshot: the image file remains the source
+    // of truth for ATA payload data.
+    static void save_ata_device(const AtaDevice& d, StateWriter& w) {
+        w.str(d.path_); w.pod(d.sectors_); w.pod(d.present_); w.pod(d.atapi_); w.pod(d.removable_);
+        w.bytes(d.identify_, sizeof d.identify_);
         // CD table of contents.
-        w.pod<u64>(d.cd.tracks.size());
-        for (const auto& t : d.cd.tracks) {
+        w.pod<u64>(d.cd_.tracks.size());
+        for (const auto& t : d.cd_.tracks) {
             w.pod(t.number); w.pod(t.audio); w.pod(t.mode2); w.pod(t.preemphasis);
             w.pod(t.sector_size); w.pod(t.start_lba); w.pod(t.end_lba); w.pod(t.file_offset);
             w.str(t.path);
         }
-        w.pod(d.cd.leadout_lba); w.pod(d.cd.bytes);
-        w.pod(d.cd_play.active); w.pod(d.cd_play.paused); w.pod(d.cd_play.completed);
-        w.pod(d.cd_play.pos); w.pod(d.cd_play.end); w.pod(d.cd_play.start_lba); w.pod(d.cd_play.end_lba);
-        w.pod(d.cd_play.clock_remainder);
-        w.pod(d.error); w.pod(d.feature); w.pod(d.sector_count);
-        w.pod(d.lba_low); w.pod(d.lba_mid); w.pod(d.lba_high);
-        w.pod(d.sector_count_hi); w.pod(d.lba_low_hi); w.pod(d.lba_mid_hi); w.pod(d.lba_high_hi);
-        w.pod(d.device); w.pod(d.command); w.pod(d.lba_mode); w.pod(d.lba48);
-        w.pod(d.pio_mode); w.pod(d.heads); w.pod(d.spt); w.pod(d.cylinders); w.pod(d.sector_size);
-        w.pod(d.standby); w.pod(d.write_cache); w.pod(d.dirty);
-        w.pod(i32(d.phase)); w.vec(d.buffer); w.pod(d.buf_pos); w.pod(d.transfer_remaining);
-        w.pod(d.block_sectors); w.pod(d.current_block); w.pod(d.multiple_sectors);
-        w.pod(d.transfer_lba); w.pod(d.drq); w.pod(d.data_in); w.pod(d.multiple);
-        w.array(d.packet_); w.pod(d.packet_pos);
-        w.pod(d.sense_key); w.pod(d.asc); w.pod(d.ascq);
-        w.pod(d.atapi_block_size); w.pod(d.atapi_speed);
-        w.pod(d.atapi_phase_cmd); w.pod(d.atapi_phase_data); w.pod(d.atapi_check);
-        w.pod(d.atapi_bc_limit);
+        w.pod(d.cd_.leadout_lba); w.pod(d.cd_.bytes);
+        w.pod(d.cd_play_.active); w.pod(d.cd_play_.paused); w.pod(d.cd_play_.completed);
+        w.pod(d.cd_play_.pos); w.pod(d.cd_play_.end); w.pod(d.cd_play_.start_lba); w.pod(d.cd_play_.end_lba);
+        w.pod(d.cd_play_.clock_remainder);
+        w.pod(d.error_); w.pod(d.feature_); w.pod(d.sector_count_);
+        w.pod(d.lba_low_); w.pod(d.lba_mid_); w.pod(d.lba_high_);
+        w.pod(d.sector_count_hi_); w.pod(d.lba_low_hi_); w.pod(d.lba_mid_hi_); w.pod(d.lba_high_hi_);
+        w.pod(d.device_); w.pod(d.command_); w.pod(d.lba_mode_); w.pod(d.lba48_);
+        w.pod(d.pio_mode_); w.pod(d.heads_); w.pod(d.spt_); w.pod(d.cylinders_); w.pod(d.sector_size_);
+        w.pod(d.standby_); w.pod(d.write_cache_); w.pod(d.dirty_);
+        w.pod(i32(d.phase_)); w.vec(d.buffer_); w.pod(d.buf_pos_); w.pod(d.transfer_remaining_);
+        w.pod(d.block_sectors_); w.pod(d.current_block_); w.pod(d.multiple_sectors_);
+        w.pod(d.transfer_lba_); w.pod(d.drq_); w.pod(d.data_in_); w.pod(d.multiple_);
+        w.array(d.packet_); w.pod(d.packet_pos_);
+        w.pod(d.sense_key_); w.pod(d.asc_); w.pod(d.ascq_);
+        w.pod(d.atapi_block_size_); w.pod(d.atapi_speed_);
+        w.pod(d.atapi_phase_cmd_); w.pod(d.atapi_phase_data_); w.pod(d.atapi_check_);
+        w.pod(d.atapi_bc_limit_);
     }
-    static void load_ide_drive(AtaController::IdeDrive& d, StateReader& r,
-                               bool exact_cd_clock, u64 cd_clock_hz) {
-        // The host-side disk bytes are intentionally not in the snapshot: the
-        // image file remains the source of truth for ATA payload data.
-        r.str(d.path); r.pod(d.sectors); r.pod(d.present); r.pod(d.atapi); r.pod(d.removable);
-        r.bytes(d.identify, sizeof d.identify);
+
+    static void load_ata_device(AtaDevice& d, StateReader& r,
+                                bool exact_cd_clock, u64 cd_clock_hz) {
+        r.str(d.path_); r.pod(d.sectors_); r.pod(d.present_); r.pod(d.atapi_); r.pod(d.removable_);
+        r.bytes(d.identify_, sizeof d.identify_);
         u64 ntracks = 0;
         r.pod(ntracks);
-        d.cd.tracks.clear();
-        d.cd.tracks.reserve(std::size_t(ntracks));
+        d.cd_.tracks.clear();
+        d.cd_.tracks.reserve(std::size_t(ntracks));
         for (u64 i = 0; i < ntracks; ++i) {
-            AtaController::CdTrack t;
+            AtaDevice::CdTrack t;
             r.pod(t.number); r.pod(t.audio); r.pod(t.mode2); r.pod(t.preemphasis);
             r.pod(t.sector_size); r.pod(t.start_lba); r.pod(t.end_lba); r.pod(t.file_offset);
             r.str(t.path);
-            d.cd.tracks.push_back(std::move(t));
+            d.cd_.tracks.push_back(std::move(t));
         }
-        r.pod(d.cd.leadout_lba); r.pod(d.cd.bytes);
+        r.pod(d.cd_.leadout_lba); r.pod(d.cd_.bytes);
         // Native CD cache and host-output queue are transient, even on a
         // restore into the same machine. Reload the sector at the next tick.
-        d.cd_play = AtaController::CdPlayback{};
-        auto& p = d.cd_play;
-        constexpr u64 max_frames = u64(0xffffffffu) * AtaController::cd_sector_frames;
+        d.cd_play_ = AtaDevice::CdPlayback{};
+        auto& p = d.cd_play_;
+        constexpr u64 max_frames = u64(0xffffffffu) * AtaDevice::cd_sector_frames;
         r.pod(p.active); r.pod(p.paused); r.pod(p.completed);
         if (exact_cd_clock) {
             r.pod(p.pos); r.pod(p.end);
@@ -897,49 +904,97 @@ private:
         }
         if (p.pos > p.end || p.end > max_frames || p.clock_remainder >= cd_clock_hz)
             throw Error("invalid save-state CD-DA clock");
-        r.pod(d.error); r.pod(d.feature); r.pod(d.sector_count);
-        r.pod(d.lba_low); r.pod(d.lba_mid); r.pod(d.lba_high);
-        r.pod(d.sector_count_hi); r.pod(d.lba_low_hi); r.pod(d.lba_mid_hi); r.pod(d.lba_high_hi);
-        r.pod(d.device); r.pod(d.command); r.pod(d.lba_mode); r.pod(d.lba48);
-        r.pod(d.pio_mode); r.pod(d.heads); r.pod(d.spt); r.pod(d.cylinders); r.pod(d.sector_size);
-        r.pod(d.standby); r.pod(d.write_cache); r.pod(d.dirty);
+        r.pod(d.error_); r.pod(d.feature_); r.pod(d.sector_count_);
+        r.pod(d.lba_low_); r.pod(d.lba_mid_); r.pod(d.lba_high_);
+        r.pod(d.sector_count_hi_); r.pod(d.lba_low_hi_); r.pod(d.lba_mid_hi_); r.pod(d.lba_high_hi_);
+        r.pod(d.device_); r.pod(d.command_); r.pod(d.lba_mode_); r.pod(d.lba48_);
+        r.pod(d.pio_mode_); r.pod(d.heads_); r.pod(d.spt_); r.pod(d.cylinders_); r.pod(d.sector_size_);
+        r.pod(d.standby_); r.pod(d.write_cache_); r.pod(d.dirty_);
         i32 phase = 0;
         r.pod(phase);
-        d.phase = AtaController::Phase(phase);
-        r.vec(d.buffer); r.pod(d.buf_pos); r.pod(d.transfer_remaining);
-        r.pod(d.block_sectors); r.pod(d.current_block); r.pod(d.multiple_sectors);
-        r.pod(d.transfer_lba); r.pod(d.drq); r.pod(d.data_in); r.pod(d.multiple);
-        r.array(d.packet_); r.pod(d.packet_pos);
-        r.pod(d.sense_key); r.pod(d.asc); r.pod(d.ascq);
-        r.pod(d.atapi_block_size); r.pod(d.atapi_speed);
-        r.pod(d.atapi_phase_cmd); r.pod(d.atapi_phase_data); r.pod(d.atapi_check);
-        r.pod(d.atapi_bc_limit);
+        d.phase_ = AtaDevice::Phase(phase);
+        r.vec(d.buffer_); r.pod(d.buf_pos_); r.pod(d.transfer_remaining_);
+        r.pod(d.block_sectors_); r.pod(d.current_block_); r.pod(d.multiple_sectors_);
+        r.pod(d.transfer_lba_); r.pod(d.drq_); r.pod(d.data_in_); r.pod(d.multiple_);
+        r.array(d.packet_); r.pod(d.packet_pos_);
+        r.pod(d.sense_key_); r.pod(d.asc_); r.pod(d.ascq_);
+        r.pod(d.atapi_block_size_); r.pod(d.atapi_speed_);
+        r.pod(d.atapi_phase_cmd_); r.pod(d.atapi_phase_data_); r.pod(d.atapi_check_);
+        r.pod(d.atapi_bc_limit_);
     }
-    static void save_ata(const AtaController& a, StateWriter& w) {
+
+    // Section payload v5 appends the per-device INTRQ state (pending,
+    // maturity, nIEN) after the legacy channel block; every earlier offset
+    // is unchanged, so a v2-v4 snapshot differs from a v5 one only by these
+    // tuples and by the exact CD-DA transport record.  The legacy aggregate
+    // tuple is restored onto device 0 with nIEN applied to both devices on
+    // the cable (only one device can hold a request at a time; the channel
+    // line ORs both).
+    static void save_ata(const PiixIde& a, StateWriter& w) {
         save_pci_base(a, w);
         for (const auto& ch : a.channels_) {
             w.pod(ch.io_base); w.pod(ch.ctrl_base); w.pod(ch.irq);
-            for (const auto& d : ch.drives) save_ide_drive(d, w);
+            for (const auto& d : ch.drives) save_ata_device(d, w);
             w.pod(ch.control); w.pod(ch.irq_reason); w.pod(ch.selected);
-            w.pod(ch.irq_pending); w.pod(ch.irq_asserted); w.pod(ch.nien);
-            w.pod(ch.irq_due_at); w.pod(ch.bm_command); w.pod(ch.bm_status); w.pod(ch.bm_dtp);
+            w.pod(ch.drives[0].intrq_pending_ || ch.drives[1].intrq_pending_);
+            w.pod(ch.irq_asserted);
+            w.pod(ch.drives[0].nien_);
+            w.pod(ch.drives[0].intrq_pending_ ? ch.drives[0].intrq_due_at_ : 0);
+            w.pod(ch.bm_command); w.pod(ch.bm_status); w.pod(ch.bm_dtp);
         }
         w.pod(a.pci_command_); w.pod(a.io_enabled_);
         w.array(a.mapped_bar_); w.array(a.mapped_size_);
         w.array(a.idetim_); w.pod(a.udma_ctl_); w.pod(a.tick_acc_);
     }
-    static void load_ata(AtaController& a, StateReader& r, bool exact_cd_clock) {
+
+    static void load_ata(PiixIde& a, StateReader& r, u32 section_ver) {
+        const bool exact_cd_clock = section_ver >= 4;
         load_pci_base(a, r);
         for (auto& ch : a.channels_) {
             r.pod(ch.io_base); r.pod(ch.ctrl_base); r.pod(ch.irq);
-            for (auto& d : ch.drives) load_ide_drive(d, r, exact_cd_clock, a.cd_clock_hz_);
+            for (auto& d : ch.drives) load_ata_device(d, r, exact_cd_clock, a.cd_clock_hz_);
             r.pod(ch.control); r.pod(ch.irq_reason); r.pod(ch.selected);
-            r.pod(ch.irq_pending); r.pod(ch.irq_asserted); r.pod(ch.nien);
-            r.pod(ch.irq_due_at); r.pod(ch.bm_command); r.pod(ch.bm_status); r.pod(ch.bm_dtp);
+            bool pending = false;
+            bool asserted = false;
+            bool nien = false;
+            u64 due_at = 0;
+            r.pod(pending); r.pod(asserted); r.pod(nien); r.pod(due_at);
+            ch.drives[0].intrq_pending_ = pending;
+            ch.drives[0].intrq_due_at_ = due_at;
+            ch.drives[1].intrq_pending_ = false;
+            ch.drives[1].intrq_due_at_ = 0;
+            ch.drives[0].nien_ = nien;
+            ch.drives[1].nien_ = nien;
+            (void)asserted; // the line level is recomputed from the devices
+            r.pod(ch.bm_command); r.pod(ch.bm_status); r.pod(ch.bm_dtp);
         }
         r.pod(a.pci_command_); r.pod(a.io_enabled_);
         r.array(a.mapped_bar_); r.array(a.mapped_size_);
         r.array(a.idetim_); r.pod(a.udma_ctl_); r.pod(a.tick_acc_);
+        // Device command latencies measure from the same clock as the chip.
+        for (auto& ch : a.channels_) {
+            for (auto& d : ch.drives) d.tick(a.tick_acc_);
+        }
+    }
+
+    // The v5 per-device INTRQ tuples close the payload, behind every older
+    // section: a v2-v4 reader therefore stops before them, and a v2-v4
+    // payload differs from a v5 one only by this tail.
+    static void save_ata_intrq_tail(const PiixIde& a, StateWriter& w) {
+        for (const auto& ch : a.channels_) {
+            for (const auto& d : ch.drives) {
+                w.pod(d.intrq_pending_); w.pod(d.intrq_due_at_); w.pod(d.nien_);
+            }
+        }
+    }
+
+    static void load_ata_intrq_tail(PiixIde& a, StateReader& r, u32 section_ver) {
+        if (section_ver < 5) return;
+        for (auto& ch : a.channels_) {
+            for (auto& d : ch.drives) {
+                r.pod(d.intrq_pending_); r.pod(d.intrq_due_at_); r.pod(d.nien_);
+            }
+        }
     }
 
     static void save_floppy(const FloppyController& f, StateWriter& w) {

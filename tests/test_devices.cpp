@@ -1,5 +1,5 @@
 #include "tests/test.hpp"
-#include "chipset.hpp"
+#include "i440bx.hpp"
 #include "cpu_apic.hpp"
 #include "bus.hpp"
 

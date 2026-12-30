@@ -1,4 +1,4 @@
-#include "pic.hpp"
+#include "piix_pic.hpp"
 
 namespace oldbox {
 
