@@ -1,13 +1,13 @@
-# oldbox
+# OldBox
 
-**oldbox** — низкоуровневый эмулятор IBM PC-совместимого компьютера 1998 года
+**OldBox** — низкоуровневый эмулятор IBM PC-совместимого компьютера 1998 года
 на C++20 с SDL3-фронтендом. Целевая машина — плата EPoX/ProNiX EP-61BXA-M
 (i440BX): Pentium II 233/333 МГц, S3 Trio64, 3dfx Voodoo Graphics и
 Sound Blaster AWE64 Gold. Проект написан с нуля по первичным спецификациям
 из [`specs/`](specs/): гость исполняет настоящий Award BIOS, FreeDOS,
 MS-DOS, Windows 95/98 и DOS- и Windows-игры — без высокоуровневых подмен.
 
-![Библиотека игр oldbox](docs/screens/launcher-library.png)
+![Библиотека игр OldBox](docs/screens/launcher-library.png)
 
 *Лаунчер: библиотека игр с обложками и сканами, выбор носителей и настроек.*
 
@@ -15,9 +15,9 @@ MS-DOS, Windows 95/98 и DOS- и Windows-игры — без высокоуро�
 
 | Quake II | StarCraft: Brood War |
 |:---:|:---:|
-| ![Quake II в oldbox](docs/screens/quake-2.jpg) | ![StarCraft: Brood War в oldbox](docs/screens/starcraft-brood-war.jpg) |
+| ![Quake II в OldBox](docs/screens/quake-2.jpg) | ![StarCraft: Brood War в OldBox](docs/screens/starcraft-brood-war.jpg) |
 | **Windows 95 OSR2** | **HUD: управление, консоль и профайлер** |
-| ![Рабочий стол Windows 95 OSR2](docs/screens/win95-desktop.png) | ![Боковой HUD oldbox](docs/screens/hud-control.png) |
+| ![Рабочий стол Windows 95 OSR2](docs/screens/win95-desktop.png) | ![Боковой HUD OldBox](docs/screens/hud-control.png) |
 
 ## Возможности
 
