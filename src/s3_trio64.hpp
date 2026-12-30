@@ -17,10 +17,10 @@ namespace oldbox {
 class S3Trio64 : public PciDevice, public IoDevice, public VideoSource {
     friend class StateCodec;
 public:
-    // Routes the chip's INTA# pin to an interrupt controller.  The line number
-    // comes from PCI configuration register 3Ch (assigned by POST); a level of
-    // `true` asserts the line.
-    using IrqFn = std::function<void(int, bool)>;
+    // INTA# output: a level pin into the board interrupt router (PIRQx#).
+    // PCI configuration register 3Ch (Interrupt Line) is software
+    // bookkeeping written by POST and does not gate the pin.
+    using IrqFn = std::function<void(bool)>;
 
     S3Trio64(Bus& bus, u32 vram_mb, u32 cpu_mhz, IrqFn irq = {});
     ~S3Trio64() override;

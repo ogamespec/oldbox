@@ -4,8 +4,9 @@
 // reset/version, CT1745 mixer defaults, an audible EMU8000 wavetable note from
 // the generated ROM, and an audible OPL3 register sequence.
 
-#include "audio.hpp"
-#include "dma.hpp"
+#include "awe64.hpp"
+#include "emu8000.hpp"
+#include "piix_dma.hpp"
 #include "speaker.hpp"
 #include "tests/test.hpp"
 

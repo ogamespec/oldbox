@@ -3,8 +3,8 @@
 #include "tests/test.hpp"
 #include "bus.hpp"
 #include "config.hpp"
-#include "dma.hpp"
-#include "pic.hpp"
+#include "piix_dma.hpp"
+#include "piix_pic.hpp"
 #include "trace.hpp"
 
 #include <filesystem>

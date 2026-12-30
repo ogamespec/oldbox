@@ -1,8 +1,9 @@
 // Storage tests: ATA PIO/IDENTIFY/sector round-trip, ATAPI ISO reads and the
 // 82077AA floppy controller with ISA DMA channel 2.
-#include "storage.hpp"
+#include "piix_ide.hpp"
+#include "floppy.hpp"
 #include "disk_inspect.hpp"
-#include "dma.hpp"
+#include "piix_dma.hpp"
 #include "machine.hpp"
 #include "state.hpp"
 #include "tests/test.hpp"
@@ -53,7 +54,7 @@ struct IrqLog {
     int last_line = -1;
     int assertions = 0;
     bool level = false;
-    AtaController::IrqFn ata() {
+    PiixIde::IrqFn ata() {
         return [this](int line, bool high) {
             last_line = line;
             if (high) ++assertions;
@@ -227,11 +228,60 @@ void advance_cdda_machine(Machine& machine, u64 cycles) {
 
 } // namespace
 
+// The device half of the IDE cable is a self-contained unit: the task file
+// lives in the drive, SRST arrives through the Device Control register and
+// INTRQ comes back from the drive itself — observable without the PIIX4 IDE
+// function being present (82371AB 9.2: the ATA registers live in the drive).
+TEST(ata_device_standalone_task_file_and_intrq) {
+    const std::string path = make_image("ata_device_standalone", 2u * 1024 * 1024);
+    Bus bus(4u * 1024 * 1024);
+    AtaDevice drive;
+    int intrq_edges = 0;
+    drive.set_intrq_listener([&] { ++intrq_edges; });
+    drive.set_clock_hz(48'000'000);
+    CHECK(drive.attach(path, false));
+    CHECK(drive.present());
+
+    // Register writes land in the device's own register file; the Device
+    // register selects LBA mode and echoes the device position (DEV = 0).
+    drive.task_write8(2, 0x01, false); // sector count
+    drive.task_write8(3, 0x10, false); // LBA low
+    drive.task_write8(6, 0xE0, false); // LBA, device 0
+    drive.tick(1'000);
+    CHECK_EQ(drive.task_read8(2, false), 0x01);
+    CHECK_EQ(drive.task_read8(3, false), 0x10);
+    CHECK_EQ(drive.task_read8(6, false), 0xe0); // 0xA0 base, LBA, DEV 0
+
+    // READ SECTOR: INTRQ is raised by the device after its command latency
+    // and acknowledged by a Status read once the block is in DRQ.
+    drive.task_write8(7, 0x20, false);
+    CHECK(drive.intrq_pending());
+    CHECK(!drive.intrq_level(1'000)); // maturity has not passed yet
+    drive.tick(61'000);
+    CHECK(drive.intrq_level(61'000));
+    CHECK(intrq_edges >= 1);
+    CHECK(drive.alt_status() & 0x08); // DRQ
+    std::array<u8, 512> sector{};
+    for (auto& byte : sector) byte = drive.data_read8();
+    CHECK_EQ(drive.status_read() & 0xC8, 0x40); // DRDY set, BSY/DRQ and INTRQ cleared
+    CHECK(!drive.intrq_pending());
+    CHECK(intrq_edges >= 2); // the raise and the clear both reached the cable
+
+    // SRST through the Device Control register: register file reset, the
+    // ATA diagnostic code 01h lands in Error, INTRQ negates.
+    drive.control_write(0x04);
+    CHECK_EQ(drive.task_read8(1, false), 0x01);
+    CHECK(!drive.intrq_pending());
+    // nIEN latches and suppresses the INTRQ level without clearing requests.
+    drive.control_write(0x02);
+    CHECK(drive.nien());
+}
+
 TEST(ata_identify) {
     const std::string path = make_image("ata_identify", 2u * 1024 * 1024);
     Bus bus(4u * 1024 * 1024);
     IrqLog irq;
-    AtaController ata(bus, irq.ata());
+    PiixIde ata(bus, irq.ata());
     CHECK(ata.attach_primary_master(path));
 
     // IDENTIFY DEVICE on the primary master.
@@ -274,7 +324,7 @@ TEST(ata_sector_roundtrip) {
     const std::string path = make_image("ata_roundtrip", 1024u * 1024);
     Bus bus(4u * 1024 * 1024);
     IrqLog irq;
-    AtaController ata(bus, irq.ata());
+    PiixIde ata(bus, irq.ata());
     CHECK(ata.attach_primary_master(path));
 
     // Write one sector at LBA 7.
@@ -350,7 +400,7 @@ TEST(ata_pio_blocks_follow_at_transfer_rate) {
     const std::string path = make_image("ata_block_pace", 64u * 1024);
     Bus bus(4u * 1024 * 1024);
     IrqLog irq;
-    AtaController ata(bus, irq.ata());
+    PiixIde ata(bus, irq.ata());
     CHECK(ata.attach_primary_master(path));
     constexpr u64 command_latency = 50'000;
     constexpr u64 block_latency = 256 * 120 * 48 / 1000; // at the default 48 MHz clock
@@ -417,7 +467,7 @@ TEST(ata_pio_blocks_follow_at_transfer_rate) {
 TEST(ata_missing_drive) {
     Bus bus(1u * 1024 * 1024);
     IrqLog irq;
-    AtaController ata(bus, irq.ata());
+    PiixIde ata(bus, irq.ata());
 
     ata_select(bus, 0x1F0, 0xA0);
     bus.io_write8(0x1F7, 0xEC);
@@ -441,7 +491,7 @@ TEST(ata_reset_leaves_diagnostic_code_in_error_register) {
     const std::string path = make_image("ata_reset", 1024u * 1024);
     Bus bus(4u * 1024 * 1024);
     IrqLog irq;
-    AtaController ata(bus, irq.ata());
+    PiixIde ata(bus, irq.ata());
     CHECK(ata.attach_primary_master(path));
 
     // The constructor reset already latched the diagnostic code.
@@ -606,7 +656,7 @@ TEST(atapi_inquiry_and_iso_read) {
 
     Bus bus(2u * 1024 * 1024);
     IrqLog irq;
-    AtaController ata(bus, irq.ata());
+    PiixIde ata(bus, irq.ata());
     CHECK(ata.mount_cdrom(path));
 
     // Secondary master, PACKET command.
@@ -682,7 +732,7 @@ TEST(atapi_data_in_reports_byte_count_and_interrupt_reason) {
 
     Bus bus(2u * 1024 * 1024);
     IrqLog irq;
-    AtaController ata(bus, irq.ata());
+    PiixIde ata(bus, irq.ata());
     CHECK(ata.mount_cdrom(path));
     ata_select(bus, 0x170, 0xA0);
 
@@ -745,7 +795,7 @@ TEST(atapi_presents_packet_signature_after_reset_and_aborted_ata_command) {
 
     Bus bus(4u * 1024 * 1024);
     IrqLog irq;
-    AtaController ata(bus, irq.ata());
+    PiixIde ata(bus, irq.ata());
     CHECK(ata.attach_primary_master(hdd));
     CHECK(ata.mount_cdrom(cd));
     // Sector Count, Sector Number, Cylinder Low, Cylinder High as one word.
@@ -833,7 +883,7 @@ TEST(atapi_read_toc_accepts_sff8020i_format_field_in_byte_9) {
 
     Bus bus(4u * 1024 * 1024);
     IrqLog irq;
-    AtaController ata(bus, irq.ata());
+    PiixIde ata(bus, irq.ata());
     CHECK(ata.mount_cdrom(cd));
     ata_select(bus, 0x170, 0xA0);
 
@@ -893,7 +943,7 @@ TEST(atapi_byte_count_limit_splits_large_read_into_blocks) {
 
     Bus bus(2u * 1024 * 1024);
     IrqLog irq;
-    AtaController ata(bus, irq.ata());
+    PiixIde ata(bus, irq.ata());
     CHECK(ata.mount_cdrom(path));
     ata_select(bus, 0x170, 0xA0);
 
@@ -924,7 +974,7 @@ TEST(ata_pci_config_compat_channels) {
     const std::string path = make_image("ata_pci", 1024u * 1024);
     Bus bus(2u * 1024 * 1024);
     IrqLog irq;
-    AtaController ata(bus, irq.ata());
+    PiixIde ata(bus, irq.ata());
     CHECK(ata.attach_primary_master(path));
 
     CHECK_EQ(int(ata.vendor_id()), 0x8086);
@@ -985,7 +1035,7 @@ TEST(ata_command_set) {
 
     Bus bus(2u * 1024 * 1024);
     IrqLog irq;
-    AtaController ata(bus, irq.ata());
+    PiixIde ata(bus, irq.ata());
     CHECK(ata.attach_primary_master(path));
 
     // SET FEATURES: PIO mode 3.
@@ -1162,7 +1212,7 @@ TEST(cue_bin_mode1_and_cdda_playback) {
 
     Bus bus(2u * 1024 * 1024);
     IrqLog irq;
-    AtaController ata(bus, irq.ata());
+    PiixIde ata(bus, irq.ata());
     CHECK(ata.mount_cdrom(cue_path));
     CHECK_EQ(ata.cdrom_path(), cue_path);
     CHECK_EQ(ata.cdrom_track_count(), 2u);
@@ -1320,7 +1370,7 @@ TEST(cdda_guest_time_machine_transport) {
         cfg.audio.enabled = mode != 0;
         Machine machine(cfg);
         auto& bus = machine.bus();
-        auto& ata = machine.ata();
+        auto& ata = machine.ide();
         constexpr u64 sector_cycles = 80'000; // 6 MHz / 75 sectors per second
         play_audio(bus);
         check_audio_position(bus, 0x11, 2);
@@ -1379,7 +1429,7 @@ TEST(cdda_fractional_clock_and_resampling) {
     for (const u32 mhz : {4u, 7u, 48u, 184u, 1024u}) {
         Bus bus(2u * 1024 * 1024);
         IrqLog irq;
-        AtaController ata(bus, irq.ata(), mhz);
+        PiixIde ata(bus, irq.ata(), mhz);
         CHECK(ata.mount_cdrom(disc.cue));
         play_audio(bus);
         const u64 hz = u64(mhz) * 1'000'000;
@@ -1432,7 +1482,7 @@ TEST(cdda_packet_edges_and_play_ranges) {
     write_file(disc.cue, std::vector<u8>(cue.begin(), cue.end()));
     Bus bus(2u * 1024 * 1024);
     IrqLog irq;
-    AtaController ata(bus, irq.ata());
+    PiixIde ata(bus, irq.ata());
     u64 cpu_cycle = 0;
     ata.set_cd_cycle_source([&] { return cpu_cycle; });
     CHECK(ata.mount_cdrom(disc.cue));
@@ -1468,7 +1518,7 @@ TEST(cdda_output_queue_is_bounded_and_cleared) {
     CddaDisc disc(32);
     Bus bus(2u * 1024 * 1024);
     IrqLog irq;
-    AtaController ata(bus, irq.ata());
+    PiixIde ata(bus, irq.ata());
     CHECK(ata.mount_cdrom(disc.cue));
     constexpr u64 sector_cycles = 640'000;
     play_audio(bus, 2, 32);
@@ -1538,7 +1588,7 @@ TEST(cdda_snapshot_restores_partial_sector_and_legacy_position) {
     CddaDisc disc;
     const auto cfg = disc.config(7);
     Machine machine(cfg);
-    auto& ata = machine.ata();
+    auto& ata = machine.ide();
     play_audio(machine.bus());
     advance_cdda_machine(machine, 16'000); // exactly 100.8 source frames into LBA 2
     machine.save_state(disc.snapshot);
@@ -1566,6 +1616,12 @@ TEST(cdda_snapshot_restores_partial_sector_and_legacy_position) {
     std::memcpy(&header, legacy.data(), sizeof header);
     const u32 section_version = 2;
     std::memcpy(legacy.data() + header.header_size, &section_version, sizeof section_version);
+    // Section v5 appends the per-device INTRQ tuples behind every older
+    // section; a v2 payload ends before them (4 devices x 10 bytes).
+    constexpr u64 kIntrqTailBytes = 4 * (sizeof(bool) + sizeof(u64) + sizeof(bool));
+    CHECK(legacy.size() >= header.header_size + kIntrqTailBytes);
+    legacy.resize(legacy.size() - kIntrqTailBytes);
+    header.payload_size = u64(legacy.size() - header.header_size);
     u32 crc = 0xffffffffu;
     for (const u8 byte : std::span(legacy).subspan(header.header_size)) {
         crc ^= byte;
@@ -1627,7 +1683,7 @@ TEST(cue_multiple_files_are_contiguous) {
 
     Bus bus(2u * 1024 * 1024);
     IrqLog irq;
-    AtaController ata(bus, irq.ata());
+    PiixIde ata(bus, irq.ata());
     CHECK(ata.mount_cdrom(cue_path));
     CHECK_EQ(ata.cdrom_track_count(), 2u);
     CHECK_EQ(ata.cdrom_track_start(0), 0u);

@@ -1,5 +1,5 @@
 #include "tests/cpu_harness.hpp"
-#include "chipset.hpp"
+#include "i440bx.hpp"
 #include "keyboard.hpp"
 
 using namespace oldbox;

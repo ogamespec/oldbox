@@ -2,9 +2,10 @@
 // command set (status, key injection, pause/step, error handling).
 #include "tests/test.hpp"
 #include "console.hpp"
-#include "dma.hpp"
+#include "piix_dma.hpp"
 #include "machine.hpp"
-#include "storage.hpp"
+#include "piix_ide.hpp"
+#include "floppy.hpp"
 
 #include <chrono>
 #include <cstring>
@@ -65,7 +66,7 @@ bool recent_contains(const CommandConsole& console, const std::string& needle,
 
 // Sends one ATAPI packet on the secondary master and returns the 12 command
 // bytes through the data port (same sequence the existing ATAPI test uses).
-void atapi_send(Bus& bus, AtaController& ata, const u8 (&command)[12]) {
+void atapi_send(Bus& bus, PiixIde& ata, const u8 (&command)[12]) {
     bus.io_write8(0x176, 0xA0); // secondary master
     bus.io_write8(0x177, 0xA0); // PACKET
     ata.tick(100'000);
@@ -137,7 +138,7 @@ TEST(floppy_eject_and_reinsert_media) {
 TEST(cdrom_eject_reports_medium_not_present) {
     const std::string iso = make_iso();
     Bus bus(2u * 1024 * 1024);
-    AtaController ata(bus, [](int, bool) {});
+    PiixIde ata(bus, [](int, bool) {});
     CHECK(ata.mount_cdrom(iso));
     CHECK(ata.cdrom_attached());
     CHECK(ata.cdrom_media_present());
@@ -219,9 +220,9 @@ TEST(console_swaps_floppy_and_cdrom) {
     CHECK(console.execute("cdrom status"));
     CHECK(contains(last_line(console), "2048-byte sectors"));
     CHECK(console.execute("eject cdrom"));
-    CHECK(!machine.ata().cdrom_media_present());
+    CHECK(!machine.ide().cdrom_media_present());
     CHECK(console.execute("insert " + iso));
-    CHECK(machine.ata().cdrom_media_present());
+    CHECK(machine.ide().cdrom_media_present());
 
     // Unknown commands and broken paths are reported, not fatal.
     CHECK(console.execute("definitely-not-a-command"));

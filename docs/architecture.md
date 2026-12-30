@@ -43,19 +43,43 @@
   - `cpu_0f.cpp` — двухбайтовые опкоды, CPUID, MSR-доступы, CMOV, MMX;
   - `cpu_system.cpp` — MSR, LDT/TR, TSS switch;
   - `cpu_x87.cpp` — x87 FPU;
-- `src/i440bx.cpp`, `src/piix4.cpp`, `src/pic.cpp`, `src/pit.cpp`,
-  `src/rtc.cpp`, `src/dma.cpp`, `src/keyboard.cpp`, `src/smbus.cpp`,
-  `src/lm78.cpp`, `src/w83877tf.cpp` — i440BX/PIIX4, PIC, PIT, RTC, DMA,
-  8042, SMBus, LM78.
+- Модули названы по микросхемам, в которых живёт их функционал (состав
+  модулей ↔ состав чипов — по даташитам из `specs/`):
+  - `src/i440bx.hpp`/`src/i440bx.cpp` — Intel 82443BX: северный мост
+    (Host/DRAM/AGP-мосты, PAM/SMRAM, апертура GART), окна `PamWindow` и
+    `SmramWindow`;
+  - `src/piix4.*` — Intel 82371AB/EB PIIX4: PCI-to-ISA мост, power
+    management и «южный мост» целиком;
+  - `src/piix_pic.*`, `src/piix_pit.*`, `src/piix_rtc.*`, `src/piix_dma.*`,
+    `src/piix_smbus.*`, `src/piix_usb.*` — интегрированные функции PIIX4:
+    пара 82C59, 8254, MC146818 RTC, пара 82C37, контроллер SMBus
+    (функция 3) и UHCI USB (функция 2); общий префикс `piix_` не сливает
+    их в один модуль, но показывает место жительства;
+  - `src/piix_ide.*` — IDE-функция PIIX4 (8086:7111): IDETIM/SIDETIM/UDMATIM,
+    bus-master IDE (BAR4) и декодирование командных блоков каналов;
+  - `src/ata_device.*` — накопители на кабеле (внешние устройства):
+    `AtaDevice` — файл регистров задачи, процессор команд ATA/ATAPI, образ
+    диска и CD-DA-транспорт; INTRQ приходит с устройства в PIIX4;
+  - `src/floppy.*` — дискретный 82077AA FDC (на реальной плате он входит в
+    Super I/O W83977TF, модель повторяет семантику 82077AA);
+  - `src/keyboard.*` — 8042 и PS/2-устройства (внешний чип на X-Bus,
+    обслуживаемый PIIX4);
+  - `src/lm78.*`, `src/w83877tf.cpp`, `src/flash.*` — LM78, Super I/O
+    W83877TF (только config mode) и W29C020.
+- Прерывания идут по печатным связям: PCI INTA# видео-слота — на вход
+  PIRQA# PIIX4 (`Piix4::set_pirq`), и Award POST разводит его через PIRQRC A
+  на IRQ11; INTRQ IDE-кабелей — на входы IRQ14/15, IRQ FDC (Super I/O) и
+  AWE64 (ISA-слот) — на входы IRQ6/IRQ5 (`Piix4::set_irq`); 8042, PIT, RTC
+  и FERR# заводятся внутрь PIIX4 напрямую, как и на плате.
 - `src/cpu_apic.cpp` — локальный APIC Pentium II (это блок процессора,
   не чипсета).
 - `src/s3_trio64.cpp`, `src/voodoo.cpp` — S3 Trio64 (VGA + 2D engine) и
   Voodoo SST-1 (FBI/TMU).
-- `src/awe64.cpp`, `src/emu8000.cpp`, `src/opl3.cpp` — SB16 DSP, CT1745 mixer
-  (включая CD-вход от привода), MPU-401, EMU8000 и полноценный YMF262/OPL3
-  ([docs/opl3.md](opl3.md)).
-- `src/ata.cpp`, `src/floppy.cpp` — PIIX4 IDE/ATA/ATAPI (ISO и BIN/CUE с
-  CD-DA) и 82077AA FDC.
+- `src/awe64.hpp`/`src/awe64.cpp` — ISA-карта AWE64 Gold: SB16 DSP,
+  CT1745 mixer (включая CD-вход от привода), MPU-401 и FM-блок.
+- `src/emu8000.hpp`/`src/emu8000.cpp` — чип EMU8000: 32 голоса wavetable,
+  отдельный заголовок, потому что это отдельная микросхема карты.
+- `src/opl3.*` — полноценный YMF262/OPL3 ([docs/opl3.md](opl3.md)).
 - `src/machine.cpp` — сборка машины, карта памяти, запуск, reset, POST-коды.
 - `src/perf.cpp` — счётчики производительности: хостовое время по узлам,
   история кадров, отчёт для консоли и вкладки «Профайлер» ([docs/perf.md](perf.md)).

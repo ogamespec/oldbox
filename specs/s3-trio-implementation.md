@@ -118,9 +118,12 @@ stroke). Ниже — закрытые пробелы.
   STATUS0.7, защёлка в конце кадра.
 - **Enhanced interrupt subsystem 42E8**: статусы VSY/GE BSY/FIFO OVF/FIFO EMP,
   разрешения (биты 8–11), очистка (биты 0–3), soft reset GE (bits 15–14),
-  объединение с INTA через PCI Interrupt Line.
-- **INTA#** маршрутизируется в PIC через callback; `Machine` передаёт его в
-  `piix4_.pic()`.
+  объединение с INTA.  Регистр Interrupt Line (3Ch) — программная
+  книжка от POST и на пин не влияет.
+- **INTA#** — физический выходной пин: callback отдаёт только уровень.
+  `Machine` заводит его на вход PIRQA# PIIX4 (`Piix4::set_pirq(0, ...)`),
+  как на печатной плате: Award POST программирует PIRQRC A = 0Bh (IRQ11)
+  для видео-слота, PIRQB–D остаются выключены.
 - **DPMS** (SRD[7:4]): при HSYNC=0 и VSYNC=0 монитор считается выключенным и
   кадр отдаётся чёрным. Флаги `dpms_hsync_off()/dpms_vsync_off()/dpms_off()`
   доступны для фронтенда.

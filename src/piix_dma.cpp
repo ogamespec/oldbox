@@ -1,4 +1,4 @@
-#include "dma.hpp"
+#include "piix_dma.hpp"
 #include <sstream>
 
 namespace oldbox {

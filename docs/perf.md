@@ -220,7 +220,7 @@ FreeDOS 1.2 до POST). Обратите внимание: на текстово
   обёрнут в скоуп; `src/piix4.cpp` делит PIIX4 на PIT/RTC/DMA/8042,
   `src/s3_trio64.cpp` и `src/voodoo.cpp` размечают кадр и
   тяжёлые команды, `src/awe64.cpp` считает сэмплы синтеза,
-  `src/ata.cpp` и `src/floppy.cpp` — блоки и сектора,
+  `src/piix_ide.cpp`/`src/ata_device.cpp` и `src/floppy.cpp` — блоки и сектора,
   `src/pit.cpp` — IRQ0.
 - `src/sdl3.cpp` — вкладка «Профайлер» HUD, скоупы `Video up`/`Present`/
   `Audio out`/`Idle/wait`, границы кадра профилировщика и детектор

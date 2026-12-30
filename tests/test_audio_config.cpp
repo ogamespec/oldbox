@@ -1,7 +1,8 @@
-#include "audio.hpp"
+#include "awe64.hpp"
+#include "emu8000.hpp"
 #include "config.hpp"
-#include "dma.hpp"
-#include "pic.hpp"
+#include "piix_dma.hpp"
+#include "piix_pic.hpp"
 #include "tests/test.hpp"
 
 #include <array>

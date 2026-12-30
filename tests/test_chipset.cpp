@@ -1,10 +1,11 @@
 #include "tests/test.hpp"
-#include "chipset.hpp"
+#include "i440bx.hpp"
 #include "w83877tf.hpp"
 #include "lm78.hpp"
 #include "flash.hpp"
 #include "bus.hpp"
-#include "storage.hpp"
+#include "piix_ide.hpp"
+#include "floppy.hpp"
 #include "cmos_image.hpp"
 
 #include <algorithm>
@@ -2783,7 +2784,7 @@ TEST(piix4_smbus_slave_ports_and_alert) {
 
 TEST(piix4_ide_function_timing_registers) {
     Bus bus(1 * megabyte);
-    AtaController ata(bus, [](int, bool) {});
+    PiixIde ata(bus, [](int, bool) {});
     CHECK_EQ(ata.config_read8(0x04), 0x00u);
     ata.config_write8(0x04, 0xff);
     CHECK_EQ(ata.config_read8(0x04), 0x05u); // IOSE + BME only

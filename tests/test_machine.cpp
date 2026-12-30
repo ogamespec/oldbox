@@ -532,6 +532,53 @@ TEST(piix4_iochk_nmi_reaches_the_cpu_lint1_input) {
     CHECK_EQ(machine.cpu().last_interrupt(), 2u);
 }
 
+TEST(s3_inta_reaches_the_pic_through_pirq_routing) {
+    // The INTA# output of the PCI video card is a pin into the PIIX4
+    // PIRQ[A:D]# inputs, not an ISA line: the Award POST steers PIRQA# to
+    // IRQ11 through PIRQRC A (config offset 60h) and the card never drives
+    // the 82C59 itself.  Before the pin wiring the S3 asserted an ISA IRQ
+    // taken from its Interrupt Line register straight into the PIC.
+    const std::string bios = find_asset("assets/bios/EP-ZXA.bin");
+    if (bios.empty()) {
+        std::printf("[ SKIP ] PIRQ wiring integration: assets/bios/EP-ZXA.bin missing\n");
+        return;
+    }
+    SystemConfig cfg;
+    cfg.firmware.bios_path = bios;
+    cfg.headless = true;
+    cfg.no_sdl_audio = true;
+    cfg.audio.enabled = false;
+    cfg.video.voodoo_enabled = false;
+    Machine machine(cfg);
+    machine.reset();
+    auto w = [&machine](u16 port, u8 v) { machine.bus().io_write8(port, v); };
+    // Unmask IRQ2 on the master (the slave cascade) and IRQ11 on the slave
+    // (OCW1, as POST does); ELCR2 puts IRQ11 into level mode because a PCI
+    // interrupt input is level-signaled.  Then arm the S3 vertical retrace
+    // interrupt: CR38/CR39 unlock, CR32.4 enable, CR11.4 arm.
+    w(0x021, 0xfb);
+    w(0x0a1, 0xf7);
+    w(0x4d1, 0x08);
+    w(0x3d4, 0x38); w(0x3d5, 0x48);
+    w(0x3d4, 0x39); w(0x3d5, 0xa5);
+    w(0x3d4, 0x32); w(0x3d5, 0x10);
+    w(0x3d4, 0x11); w(0x3d5, 0x10);
+    // End of frame asserts INTA#.  With PIRQRC A still disabled (80h) the
+    // request terminates at the PIIX4: no IRQ11 reaches the PIC.
+    machine.s3().tick(machine.s3().frame_cycles());
+    CHECK_EQ(machine.piix4().pic().irr() & (1u << 11), 0u);
+    CHECK(!machine.cpu().irq_line());
+    // Award POST programs PIRQRC A = 0Bh (IRQ11) for the video slot; the
+    // pending INTA# assertion now appears on the IRQ11 input of the PIC and
+    // drives the CPU LINT0/INTR line.
+    machine.piix4().config_write8(0x60, 0x0b);
+    CHECK_EQ(machine.piix4().pic().irr() & (1u << 11), 1u << 11);
+    CHECK(machine.cpu().irq_line());
+    // Disabling the route masks the assertion again (datasheet 4.1.10).
+    machine.piix4().config_write8(0x60, 0x80);
+    CHECK(!machine.cpu().irq_line());
+}
+
 TEST(machine_type_text_encodes_underscore_as_shifted_minus) {
     // DOS paths contain underscores (C:\GAMES\MONKEY_I); --type must be able
     // to type them.  On PC/AT set 1 underscore is Shift + the minus key.
@@ -576,15 +623,15 @@ TEST(machine_populates_award_primary_master_cmos) {
     cfg.audio.enabled = false;
     cfg.video.voodoo_enabled = false;
     Machine machine(cfg);
-    CHECK(machine.ata().hdd_present());
+    CHECK(machine.ide().hdd_present());
     CHECK_EQ(machine.cmos(0x12), 0xf0u);
     CHECK_EQ(machine.cmos(0x19), 0x2eu);
     const u32 cyl = u32(machine.cmos(0x26)) | (u32(machine.cmos(0x27)) << 8);
     const u32 land = u32(machine.cmos(0x2b)) | (u32(machine.cmos(0x2c)) << 8);
-    CHECK_EQ(cyl, machine.ata().hdd_cylinders());
+    CHECK_EQ(cyl, machine.ide().hdd_cylinders());
     CHECK_EQ(land, cyl - 1);
-    CHECK_EQ(machine.cmos(0x28), machine.ata().hdd_heads());
-    CHECK_EQ(machine.cmos(0x2d), machine.ata().hdd_spt());
+    CHECK_EQ(machine.cmos(0x28), machine.ide().hdd_heads());
+    CHECK_EQ(machine.cmos(0x2d), machine.ide().hdd_spt());
     CHECK_EQ(machine.cmos(0x79) & 0x10, 0x10u);
     CHECK_EQ(machine.cmos(0x7e) & 0x10, 0x10u);
     u16 sum = 0;
@@ -601,7 +648,7 @@ TEST(machine_populates_award_primary_master_cmos) {
     machine.ensure_primary_master_cmos();
     CHECK_EQ(machine.cmos(0x12), 0xf0u);
     CHECK_EQ(machine.cmos(0x19), 0x2eu);
-    CHECK_EQ(machine.cmos(0x2d), machine.ata().hdd_spt());
+    CHECK_EQ(machine.cmos(0x2d), machine.ide().hdd_spt());
 }
 
 TEST(machine_auto_cmos_entry_refreshes_stale_geometry) {
@@ -625,7 +672,7 @@ TEST(machine_auto_cmos_entry_refreshes_stale_geometry) {
     cfg.audio.enabled = false;
     cfg.video.voodoo_enabled = false;
     Machine machine(cfg);
-    CHECK(machine.ata().hdd_present());
+    CHECK(machine.ide().hdd_present());
     // An NVRAM image from another machine: the Auto entry still carries a
     // smaller CHS geometry (526/16/63, landing zone 525).
     machine.set_cmos(0x19, 0x2e);
@@ -640,11 +687,11 @@ TEST(machine_auto_cmos_entry_refreshes_stale_geometry) {
     machine.ensure_primary_master_cmos();
     CHECK_EQ(machine.cmos(0x19), 0x2eu);
     CHECK_EQ(u32(machine.cmos(0x26)) | (u32(machine.cmos(0x27)) << 8),
-             machine.ata().hdd_cylinders());
-    CHECK_EQ(machine.cmos(0x28), machine.ata().hdd_heads());
-    CHECK_EQ(machine.cmos(0x2d), machine.ata().hdd_spt());
-    CHECK_EQ(machine.cmos(0x2b), u8(machine.ata().hdd_cylinders() - 1));
-    CHECK_EQ(machine.cmos(0x2c), u8((machine.ata().hdd_cylinders() - 1) >> 8));
+             machine.ide().hdd_cylinders());
+    CHECK_EQ(machine.cmos(0x28), machine.ide().hdd_heads());
+    CHECK_EQ(machine.cmos(0x2d), machine.ide().hdd_spt());
+    CHECK_EQ(machine.cmos(0x2b), u8(machine.ide().hdd_cylinders() - 1));
+    CHECK_EQ(machine.cmos(0x2c), u8((machine.ide().hdd_cylinders() - 1) >> 8));
 
     // A manual entry keeps the user values: only blank blocks are filled.
     machine.set_cmos(0x19, 0x2f);

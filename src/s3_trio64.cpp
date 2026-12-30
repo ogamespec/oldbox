@@ -224,7 +224,7 @@ void S3Trio64::reset() {
     dirty_ = true;
     if (irq_asserted_) {
         irq_asserted_ = false;
-        if (irq_ && interrupt_line()) irq_(interrupt_line(), false);
+        if (irq_) irq_(false);
     }
     cycles_per_frame_ = std::max<u64>(1, (u64(cpu_mhz_) * 1000000ull) / 60ull);
 
@@ -1323,10 +1323,11 @@ bool S3Trio64::raster_hsync_active() const {
 void S3Trio64::set_irq_level(bool level) {
     if (level == irq_asserted_) return;
     irq_asserted_ = level;
-    // INTA# is routed by POST through PCI configuration register 3Ch.  With
-    // no line assigned there is nothing to assert.
-    const int line = interrupt_line();
-    if (irq_ && line) irq_(line, level);
+    // INTA# is a physical output pin: it asserts whenever the card has a
+    // pending interrupt, independent of the Interrupt Line register (3Ch),
+    // which is only software bookkeeping written by POST.  The board routes
+    // the pin to a PIRQx# input of the PIIX4.
+    if (irq_) irq_(level);
 }
 
 void S3Trio64::update_irq() {

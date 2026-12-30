@@ -1,6 +1,7 @@
 // FM audio follows emulated CPU time, not host callback boundaries.
-#include "audio.hpp"
-#include "dma.hpp"
+#include "awe64.hpp"
+#include "emu8000.hpp"
+#include "piix_dma.hpp"
 #include "tests/test.hpp"
 
 #include <algorithm>

@@ -56,13 +56,13 @@ add_library(oldbox_core STATIC
     src/keymap.cpp
     src/i440bx.cpp
     src/piix4.cpp
-    src/usb.cpp
-    src/pic.cpp
-    src/pit.cpp
-    src/rtc.cpp
-    src/dma.cpp
+    src/piix_usb.cpp
+    src/piix_pic.cpp
+    src/piix_pit.cpp
+    src/piix_rtc.cpp
+    src/piix_dma.cpp
     src/keyboard.cpp
-    src/smbus.cpp
+    src/piix_smbus.cpp
     src/lm78.cpp
     src/w83877tf.cpp
     src/s3_trio64.cpp
@@ -70,7 +70,8 @@ add_library(oldbox_core STATIC
     src/awe64.cpp
     src/opl3.cpp
     src/emu8000.cpp
-    src/ata.cpp
+    src/piix_ide.cpp
+    src/ata_device.cpp
     src/floppy.cpp
     src/sha256.cpp
     src/scan_process.cpp

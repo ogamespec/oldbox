@@ -1321,8 +1321,7 @@ TEST(s3_pacing_period_and_irq) {
         f.crtc(0x11, 0x00);
         f.crtc(0x00, 0x6B); // 112 characters per line
         CHECK_EQ(f.s3.frame_cycles(), period(25175000.0 / (112 * 8 * 449)));
-        f.s3.set_irq([&](int, bool level) { irq = level; });
-        f.s3.set_interrupt_line(11);
+        f.s3.set_irq([&](bool level) { irq = level; });
         f.unlock();
         f.crtc(0x32, 0x10);
         f.crtc(0x11, 0x10);
@@ -1985,16 +1984,13 @@ TEST(s3_linear_window_law_size_and_64k_page) {
 
 TEST(s3_pci_interrupt_generation_vga_and_enhanced) {
     Fix f;
-    int irq_line = -1;
     bool irq_level = false;
-    f.s3.set_irq([&](int line, bool level) { irq_line = line; irq_level = level; });
-    f.s3.set_interrupt_line(11);
+    f.s3.set_irq([&](bool level) { irq_level = level; });
     f.unlock();
     f.crtc(0x32, 0x10);                // CR32.4 interrupt enable
     f.crtc(0x11, 0x10);                // CR11.4 arms the retrace interrupt
     f.s3.tick(f.s3.frame_cycles());    // end of frame -> VSYNC
     CHECK(irq_level);
-    CHECK_EQ(irq_line, 11);
     CHECK_EQ(int(f.r(0x3C2) & 0x80), 0x80); // CRT interrupt pending
     f.crtc(0x11, 0x00);                // clear the flip-flop
     CHECK(!irq_level);

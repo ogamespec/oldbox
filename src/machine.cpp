@@ -51,13 +51,23 @@ Machine::Machine(SystemConfig cfg)
           hard ? cpu_.assert_reset() : cpu_.assert_init();
       }),
       s3_(bus_, cfg_.video.s3_memory_mb, sched_mhz_,
-          [this](int irq, bool level) { piix4_.pic().set_line(irq, level); }),
+          // INTA# of the PCI video slot goes to the PIRQA# input of the
+          // PIIX4, like the printed trace on the reference board: the Award
+          // POST programs PIRQRC A to IRQ11 for it (PIRQB-D stay disabled),
+          // so the ISA IRQ number is decided by the PIRQ route register, not
+          // by the card.  Interrupt Line is software bookkeeping and the
+          // card model no longer drives an ISA line with it.
+          [this](bool level) { piix4_.set_pirq(0, level); }),
       voodoo_(cfg_.video.voodoo_enabled
                   ? std::make_unique<Voodoo>(bus_, cfg_.video.voodoo_memory_mb,
                                              Voodoo::TextureLodLayout::Sst1, cfg_.video.voodoo_threads)
                   : nullptr),
-      ata_(bus_, [this](int irq, bool level) { piix4_.pic().set_line(irq, level); }, sched_mhz_),
-      floppy_(bus_, piix4_.dma(), [this](int irq, bool level) { piix4_.pic().set_line(irq, level); }),
+      // INTRQ of each IDE cable is the IRQ14/IRQ15 input of the PIIX4
+      // interrupt controller (82371AB 9.2: primary IRQ14, secondary IRQ15),
+      // and the FDC in the Super I/O drives the ISA IRQ6 line; both travel
+      // through the PIIX4 ISA inputs instead of straight into the 82C59.
+      ide_(bus_, [this](int irq, bool level) { piix4_.set_irq(irq, level); }, sched_mhz_),
+      floppy_(bus_, piix4_.dma(), [this](int irq, bool level) { piix4_.set_irq(irq, level); }),
       usb_(bus_, &piix4_) {
     cpu_.set_jit_enabled(!cfg_.no_jit);
     usb_.set_cpu_mhz(sched_mhz_);
@@ -71,7 +81,7 @@ Machine::Machine(SystemConfig cfg)
     // Guest cycles -> emulated seconds for the performance counters.
     perf().set_guest_hz(u64(sched_mhz_) * 1'000'000ull);
     piix4_.pit().set_cycle_source([this]() { return cpu_.state().cycles; });
-    ata_.set_cd_cycle_source([this]() { return cpu_.state().cycles; });
+    ide_.set_cd_cycle_source([this]() { return cpu_.state().cycles; });
     // Slot 1 wiring, pin for pin (see specs/pentium2-pinout.md):
     // - INTA bus cycles go to the PIC inside the PIIX4, which returns the
     //   vector of the highest-priority in-service IRQ;
@@ -415,8 +425,10 @@ void Machine::load_firmware() {
              existing.empty() ? " (initialized from BIOS)" : " (loaded)");
     }
     if (cfg_.audio.enabled) {
+        // The AWE64 is an ISA card: its interrupt output drives the ISA IRQ5
+        // line into the PIIX4 (AudioConfig.irq), not the 82C59 input directly.
         audio_ = std::make_unique<Awe64>(bus_, piix4_.dma(), cfg_.audio, sched_mhz_,
-            [this](int irq, bool level) { piix4_.pic().set_line(irq, level); });
+            [this](int irq, bool level) { piix4_.set_irq(irq, level); });
     }
 }
 
@@ -425,7 +437,7 @@ void Machine::setup_pci() {
     pci_.add_device(&agp_, 1, 0);
     piix4_.set_multifunction(true);
     pci_.add_device(&piix4_, 7, 0);
-    pci_.add_device(&ata_, 7, 1);
+    pci_.add_device(&ide_, 7, 1);
     pci_.add_device(&usb_, 7, 2);
     smbus_pci_ = std::make_unique<SmbusPci>(bus_, piix4_.smbus(), &piix4_);
     pci_.add_device(smbus_pci_.get(), 7, 3);
@@ -458,10 +470,10 @@ void Machine::map_devices() {
     bus_.map_io(0x22, 1, &northbridge_, "82443BX PM2_CTL");
     bus_.map_io(0x3b0, 0x10, &s3_, "S3 MDA/VGA");
     bus_.map_io(0x3c0, 0x20, &s3_, "S3 VGA");
-    bus_.map_io(0x1f0, 8, &ata_, "ATA primary");
-    bus_.map_io(0x3f6, 1, &ata_, "ATA primary ctrl");
-    bus_.map_io(0x170, 8, &ata_, "ATA secondary");
-    bus_.map_io(0x376, 1, &ata_, "ATA secondary ctrl");
+    bus_.map_io(0x1f0, 8, &ide_, "ATA primary");
+    bus_.map_io(0x3f6, 1, &ide_, "ATA primary ctrl");
+    bus_.map_io(0x170, 8, &ide_, "ATA secondary");
+    bus_.map_io(0x376, 1, &ide_, "ATA secondary ctrl");
     // The SuperIO owns 3F0h/3F1h (config-mode index/data) and 250-252h; the
     // FDC proper decodes 3F2h-3F5h + 3F7h in AT mode.
     bus_.map_io(0x3f0, 2, &superio_, "W83877TF config");
@@ -481,11 +493,11 @@ void Machine::map_devices() {
 
 void Machine::attach_storage() {
     if (!cfg_.storage.hdd_path.empty()) {
-        if (!ata_.attach_primary_master(cfg_.storage.hdd_path))
+        if (!ide_.attach_primary_master(cfg_.storage.hdd_path))
             logf(LogLevel::warn, "ata", "cannot attach primary master image: {}", cfg_.storage.hdd_path);
     }
     if (!cfg_.storage.cdrom_path.empty()) {
-        if (!ata_.mount_cdrom(cfg_.storage.cdrom_path))
+        if (!ide_.mount_cdrom(cfg_.storage.cdrom_path))
             logf(LogLevel::warn, "atapi", "cannot mount CD image: {}", cfg_.storage.cdrom_path);
     }
     if (!cfg_.storage.floppy_path.empty()) {
@@ -559,7 +571,7 @@ void Machine::reset() {
     s3_.reset();
     s3_.set_text_mode();
     if (voodoo_) voodoo_->reset();
-    ata_.reset();
+    ide_.reset();
     floppy_.reset();
     // Award derives the INT 13h geometry from the CMOS drive type.  A 720K
     // image on a "1.44M" drive makes the BIOS and the FDC disagree about
@@ -582,7 +594,7 @@ void Machine::reset() {
     }
     const double at = emulated_seconds(); // cpu_.reset() restarts the cycle counter
     cpu_.reset();
-    ata_.rebase_cd_clock();
+    ide_.rebase_cd_clock();
     // The PIIX4 owns the A20 gate (port 92h FAST_A20 + 8042 A20GATE); after
     // its reset update_a20() re-drives the CPU A20M# pin, so the CPU mask
     // and the bus mask agree again without touching them here.
@@ -593,7 +605,7 @@ void Machine::reset() {
 
 void Machine::configure_primary_master_cmos(bool force) {
     auto& rtc = piix4_.rtc();
-    if (!ata_.hdd_present() || ata_.hdd_cylinders() == 0) {
+    if (!ide_.hdd_present() || ide_.hdd_cylinders() == 0) {
         if (force) rtc.set_cmos(0x12, 0x00);
         return;
     }
@@ -605,9 +617,9 @@ void Machine::configure_primary_master_cmos(bool force) {
             if (rtc.cmos(i) != 0x00) blank = false;
         if (!blank) return;
     }
-    const u32 cyl = std::min<u32>(ata_.hdd_cylinders(), 0xffffu);
-    const u32 heads = std::min<u32>(ata_.hdd_heads(), 0xffu);
-    const u32 spt = std::min<u32>(ata_.hdd_spt(), 0xffu);
+    const u32 cyl = std::min<u32>(ide_.hdd_cylinders(), 0xffffu);
+    const u32 heads = std::min<u32>(ide_.hdd_heads(), 0xffu);
+    const u32 spt = std::min<u32>(ide_.hdd_spt(), 0xffu);
     rtc.set_cmos(0x12, 0xf0); // primary master present, slave none
     rtc.set_cmos(0x19, 0x2e); // user/auto type entry
     rtc.set_cmos(0x26, u8(cyl));
@@ -629,10 +641,10 @@ void Machine::ensure_primary_master_cmos() {
     // a different disk keeps its old head count: INT 13h then translates CHS
     // with heads the file system never used, and a CHS boot sector reads
     // past its own root directory ("NTLDR is missing").
-    if (rtc.cmos(0x19) == 0x2e && ata_.hdd_present() && ata_.hdd_cylinders() != 0) {
-        const u32 cyl = std::min<u32>(ata_.hdd_cylinders(), 0xffffu);
-        const u32 heads = std::min<u32>(ata_.hdd_heads(), 0xffu);
-        const u32 spt = std::min<u32>(ata_.hdd_spt(), 0xffu);
+    if (rtc.cmos(0x19) == 0x2e && ide_.hdd_present() && ide_.hdd_cylinders() != 0) {
+        const u32 cyl = std::min<u32>(ide_.hdd_cylinders(), 0xffffu);
+        const u32 heads = std::min<u32>(ide_.hdd_heads(), 0xffu);
+        const u32 spt = std::min<u32>(ide_.hdd_spt(), 0xffu);
         if (rtc.cmos(0x26) != u8(cyl) || rtc.cmos(0x27) != u8(cyl >> 8) ||
             rtc.cmos(0x28) != u8(heads) || rtc.cmos(0x2d) != u8(spt)) {
             configure_primary_master_cmos(true);
@@ -685,7 +697,7 @@ void Machine::hard_reset() {
     // restarts the cycle counter the machine time comes from, so read it first.
     const double at = emulated_seconds();
     cpu_.reset();
-    ata_.rebase_cd_clock();
+    ide_.rebase_cd_clock();
     start_cycles_ = cpu_.state().cycles;
     time_offset_seconds_ = 0.0;
     log(LogLevel::info, "machine", std::format(
@@ -699,9 +711,9 @@ void Machine::init() {
     // FAST_INIT request exactly this; the CPU restarts at F000:FFF0.
     // cpu_.reset() restarts the cycle counter the machine time comes from.
     const double at = emulated_seconds();
-    ata_.sync_cd_clock();
+    ide_.sync_cd_clock();
     cpu_.reset();
-    ata_.rebase_cd_clock();
+    ide_.rebase_cd_clock();
     start_cycles_ = cpu_.state().cycles;
     time_offset_seconds_ = 0.0;
     log(LogLevel::info, "machine", std::format(
@@ -715,7 +727,7 @@ void Machine::apply_sched_mhz(u32 mhz) {
     cpu_.set_sched_mhz(mhz);
     piix4_.set_cpu_mhz(mhz);
     s3_.set_cpu_mhz(mhz);
-    ata_.set_sched_mhz(mhz);
+    ide_.set_sched_mhz(mhz);
     if (audio_) audio_->set_cpu_mhz(mhz);
     usb_.set_cpu_mhz(mhz);
     lm78_.set_cpu_mhz(mhz);
@@ -766,7 +778,7 @@ void Machine::run_instructions(u64 count) {
         }
         if (cpu_.state().shutdown) break;
     }
-    ata_.sync_cd_clock();
+    ide_.sync_cd_clock();
 }
 
 void Machine::tick_devices(u64 cycles) {
@@ -795,7 +807,7 @@ void Machine::tick_devices(u64 cycles) {
     if (voodoo_) voodoo_->tick(cycles);
     {
         PerfScope scope(PerfNode::Ata);
-        ata_.tick(cycles);
+        ide_.tick(cycles);
     }
     {
         PerfScope scope(PerfNode::Fdc);
@@ -873,9 +885,9 @@ void Machine::render_audio(std::span<i16> out, u32 host_rate) {
     // timeline on top.  Synthesis itself runs in Awe64::tick (AWE64 node).
     PerfScope scope(PerfNode::AudioMix);
     if (audio_) {
-        if (ata_.cdrom_audio_pending()) {
+        if (ide_.cdrom_audio_pending()) {
             cd_audio_buffer_.assign(out.size(), 0);
-            ata_.render_cd_audio(cd_audio_buffer_, host_rate);
+            ide_.render_cd_audio(cd_audio_buffer_, host_rate);
             audio_->render(out, host_rate, std::span<const i16>(cd_audio_buffer_));
         } else {
             audio_->render(out, host_rate);
@@ -977,7 +989,7 @@ std::string Machine::status_text() const {
                      voodoo_ ? std::format("Voodoo {} MiB", cfg_.video.voodoo_memory_mb) : "no Voodoo");
     o << "Mode    " << s3_.status() << "\n";
     o << std::format("Audio   {}\n", audio_ ? audio_->status() : "disabled");
-    o << std::format("Storage {}\n", ata_.status());
+    o << std::format("Storage {}\n", ide_.status());
     o << std::format("Floppy  {}\n", floppy_.status());
     o << std::format("Time    {:.3f} s, {} frames, {} instructions\n", emulated_seconds(), frames_, cpu_.instruction_count());
     const auto jit = cpu_.jit_stats();
@@ -1021,7 +1033,7 @@ std::string Machine::device_list() const {
     o << "Video: S3 Trio64 " << cfg_.video.s3_memory_mb << " MiB\n";
     if (voodoo_) o << "3D: 3dfx Voodoo Graphics (SST-1) " << cfg_.video.voodoo_memory_mb << " MiB\n";
     o << "Audio: " << (audio_ ? audio_->status() : "disabled") << "\n";
-    o << "Storage: " << ata_.status() << "\n";
+    o << "Storage: " << ide_.status() << "\n";
     o << "Floppy: " << floppy_.status() << "\n";
     o << "Hardware monitor: " << lm78_.status() << "\n";
     o << "PCI:\n" << pci_.config_dump();

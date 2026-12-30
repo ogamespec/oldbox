@@ -1,5 +1,5 @@
 #include "tests/test.hpp"
-#include "usb.hpp"
+#include "piix_usb.hpp"
 
 using namespace oldbox;
 

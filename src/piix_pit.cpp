@@ -1,4 +1,4 @@
-#include "pit.hpp"
+#include "piix_pit.hpp"
 #include "perf.hpp"
 
 namespace oldbox {

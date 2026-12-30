@@ -1,4 +1,4 @@
-#include "usb.hpp"
+#include "piix_usb.hpp"
 #include <algorithm>
 
 namespace oldbox {
