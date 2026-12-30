@@ -1,4 +1,5 @@
 #include "piix_smbus.hpp"
+#include "w124.hpp"
 #include <algorithm>
 
 namespace oldbox {
@@ -228,45 +229,45 @@ void Smbus::start_transaction(u8 control) {
         if (irq_ && (control & 0x01)) irq_(true);
         return;
     }
-    if (addr7 == 0x69 || addr7 == 0x4c) { // ICS9248-95 clock generator (SMBus addresses 0x69 and 0x4C)
-        switch (protocol) {
-        case 0x02: // byte data: the command code is a dummy; ignore the write
-            host_status_ = kStatusInter;
-            break;
-        case 0x05: { // block: write latches the 6 config bytes, read returns them
-            if (read) {
-                // The received count is placed in SMBHSTDAT0; SMBBLKDAT holds
-                // only the data bytes (datasheet 7.3.6/7.3.8).
-                for (u8 i = 0; i < 6; ++i) block_data_[i] = ics_[i];
-                block_count_ = 6;
-                host_data0_ = 6;
-            } else {
-                // The ICS write stream starts with a dummy command code and a
-                // dummy byte count; the six configuration bytes follow.
-                for (u8 i = 0; i < 6; ++i) ics_[i] = block_data_[i + 2];
+    if (w124_ && addr7 == 0x69) { // IC Works W124 clock generator (11010010b)
+        // The W124 is a write-only slave (datasheet "Serial Data Interface"):
+        // reads see the undriven bus and return all-ones.  Every protocol
+        // feeds its data bytes into the sequential stream; Data Bytes 3-6
+        // (the configuration map) latch the state.
+        if (read) {
+            host_data0_ = 0xff;
+            host_data1_ = 0xff;
+            block_count_ = 0;
+        } else {
+            switch (protocol) {
+            case 0x01: { // byte: one stream byte
+                const u8 b[] = {host_data0_};
+                w124_->i2c_write(b);
+                break;
             }
-            host_status_ = kStatusInter;
-            break;
-        }
-        case 0x03: // word data: the first two configuration bytes
-            if (read) {
-                // The Award speed table is indexed by the raw 4-bit frequency
-                // code of byte 0 (bits [2,6:4]); 1110 = the 66.8 MHz bus.
-                host_data0_ = 0x0e;
-                host_data1_ = ics_[1];
-            } else {
-                ics_[host_command_] = host_data0_;
-                ics_[u8(host_command_ + 1)] = host_data1_;
+            case 0x02: { // byte data: command code, then one byte
+                const u8 b[] = {host_command_, host_data0_};
+                w124_->i2c_write(b);
+                break;
             }
-            if (std::getenv("OLDBOX_SMBUS_TRACE"))
-                std::fprintf(stderr, "SMB ics rd=%d cmd=%02x -> %02x %02x\n",
-                             int(read), host_command_, host_data0_, host_data1_);
-            host_status_ = kStatusInter;
-            break;
-        default:
-            host_status_ = kStatusInter | kStatusDevErr;
-            break;
+            case 0x03: { // word data: command code, then two bytes
+                const u8 b[] = {host_command_, host_data0_, host_data1_};
+                w124_->i2c_write(b);
+                break;
+            }
+            case 0x05: { // block: command code, byte count, Data Bytes 0..N
+                // SMBHSTDAT0 carries the byte count on writes (7.3.5).
+                const u8 n = std::min<u8>(host_data0_, 7);
+                w124_->i2c_write(std::span(block_data_).first(n));
+                break;
+            }
+            default:
+                host_status_ = kStatusInter | kStatusDevErr;
+                if (irq_ && (control & 0x01)) irq_(true);
+                return;
+            }
         }
+        host_status_ = kStatusInter;
         if (irq_ && (control & 0x01)) irq_(true);
         return;
     }

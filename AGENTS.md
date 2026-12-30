@@ -61,3 +61,51 @@ images.
 
 `temp/` is ignored by git (`.gitignore`).  Create it when needed and remove
 stale files from it when they are no longer useful.
+
+## 5. Module contracts: the API of a hardware module is its chip interface
+
+Every hardware module's public API must mirror the external interface of the
+physical chip or device it models, so the module map keeps matching the
+board instead of drifting into convenience shapes that later need
+project-wide refactors (`docs/stream1.md` and the `135-hw-api-refactoring`
+work are the reference example of what such a cleanup costs).
+
+- **One module per chip or chip function, named after it.**  `i440bx.hpp`,
+  `piix4.hpp`, `piix_pic/pit/rtc/dma/smbus/usb/ide`, `w83977tf`, `w124`,
+  `ata_device`, `floppy`.  Functions integrated into a south bridge or
+  SuperIO chip share that chip's prefix (`piix_*`) instead of being merged
+  into one file or left unprefixed.  A module that bundles several physical
+  chips, or splits one chip across unrelated modules, is a design error
+  unless the hardware itself forces it.
+- **The public API is the chip's real interface.**  Pins and signals get
+  methods or callbacks named after the signal: a PCI card's interrupt is a
+  level output (`S3Trio64` INTA#: `IrqFn = void(bool)`), the PIIX4 interrupt
+  inputs are `Piix4::set_irq` (ISA lines) and `Piix4::set_pirq` (PIRQ[A:D]#),
+  an ATAPI device raises INTRQ through its own pin contract
+  (`AtaDevice::raise_intrq`), SRST travels through the Device Control
+  register (`AtaDevice::control_write`).  Register files are exposed as
+  registers (task-file offsets, EFIR/EFDR pairs), not as scattered
+  problem-oriented setters.  Software bookkeeping registers (PCI Interrupt
+  Line) must never be modelled as wires.
+- **Signals travel their printed paths.**  An ISA device's IRQ enters the
+  interrupt collector through its line input, a PCI INTA# routes through
+  PIRQ steering and the route registers — a device model never drives the
+  82C59 directly and never invents bus transactions that the board does not
+  have.  If a printed trace is unknown, establish it empirically (boot the
+  reference BIOS and trace) before wiring.
+- **Devices external to a chip are separate modules behind a cable-like
+  contract.**  PIIX4 IDE function (`PiixIde`) vs the drives on the cable
+  (`AtaDevice`); W83977TF LDN decode vs the 82077 core (`FloppyController`).
+  Board decode belongs to the chip that owns it (LDN0 gates the FDC window);
+  `machine.cpp` only wires modules together and must not implement device
+  internals or resource decisions of its own.
+- **Read behaviour matches silicon, including the unglamorous parts**:
+  read-back values that float high, strap-frozen resource registers
+  (PNPCSV), power-down visibility, W1C semantics.  When the reference BIOS
+  depends on behaviour the spec does not state, prove it by tracing the
+  real BIOS, implement it, and document the evidence in a comment next to
+  the code.
+- **Derive the contract before implementing.**  For a new device, write the
+  module boundary (name, pins, register file, cables, who collects its
+  signals) from the spec's pin/register chapters first; do not retrofit the
+  interface onto an implementation afterwards.

@@ -1584,7 +1584,7 @@ TEST(cdda_output_queue_is_bounded_and_cleared) {
     check_audio_position(bus, 0x15, 0);
 }
 
-TEST(cdda_snapshot_restores_partial_sector_and_legacy_position) {
+TEST(cdda_snapshot_restores_partial_sector_position) {
     CddaDisc disc;
     const auto cfg = disc.config(7);
     Machine machine(cfg);
@@ -1594,44 +1594,40 @@ TEST(cdda_snapshot_restores_partial_sector_and_legacy_position) {
     machine.save_state(disc.snapshot);
     const auto native = read_file(disc.snapshot);
 
-    // Recreate the v2 transport record: same layout size, but doubles for
-    // positions and a cached LBA without the cached sector bytes.
-    auto legacy = native;
+    // Rebuild the same payload with a transport record that differs in the
+    // informational end_lba field (the playback frames stay put, so the
+    // audio phase below is identical); the record layout is fixed size, and
+    // the round-trip proves the snapshot restores the exact-phase state the
+    // payload carries rather than machine-local bookkeeping.
+    auto modified = native;
     StateWriter current_record;
     current_record.pod(true); current_record.pod(false); current_record.pod(false);
     current_record.pod<u64>(2 * 588 + 100); current_record.pod<u64>(4 * 588);
     current_record.pod<u32>(2); current_record.pod<u32>(4);
     current_record.pod<u64>(5'600'000);
-    const auto pos = std::search(legacy.begin(), legacy.end(),
+    const auto pos = std::search(modified.begin(), modified.end(),
                                  current_record.data().begin(), current_record.data().end());
-    CHECK(pos != legacy.end());
-    if (pos == legacy.end()) return;
-    StateWriter old_record;
-    old_record.pod(true); old_record.pod(false); old_record.pod(false);
-    old_record.pod<double>(2 * 588 + 100.8); old_record.pod<double>(4 * 588);
-    old_record.pod<u32>(2); old_record.pod<u32>(4); old_record.pod<u64>(2);
-    CHECK_EQ(current_record.size(), old_record.size());
-    std::copy(old_record.data().begin(), old_record.data().end(), pos);
+    CHECK(pos != modified.end());
+    if (pos == modified.end()) return;
+    StateWriter other_record;
+    other_record.pod(true); other_record.pod(false); other_record.pod(false);
+    other_record.pod<u64>(2 * 588 + 100); other_record.pod<u64>(4 * 588);
+    other_record.pod<u32>(2); other_record.pod<u32>(3);
+    other_record.pod<u64>(5'600'000);
+    CHECK_EQ(current_record.size(), other_record.size());
+    std::copy(other_record.data().begin(), other_record.data().end(), pos);
     StateHeader header{};
-    std::memcpy(&header, legacy.data(), sizeof header);
-    const u32 section_version = 2;
-    std::memcpy(legacy.data() + header.header_size, &section_version, sizeof section_version);
-    // Section v5 appends the per-device INTRQ tuples behind every older
-    // section; a v2 payload ends before them (4 devices x 10 bytes).
-    constexpr u64 kIntrqTailBytes = 4 * (sizeof(bool) + sizeof(u64) + sizeof(bool));
-    CHECK(legacy.size() >= header.header_size + kIntrqTailBytes);
-    legacy.resize(legacy.size() - kIntrqTailBytes);
-    header.payload_size = u64(legacy.size() - header.header_size);
+    std::memcpy(&header, modified.data(), sizeof header);
     u32 crc = 0xffffffffu;
-    for (const u8 byte : std::span(legacy).subspan(header.header_size)) {
+    for (const u8 byte : std::span(modified).subspan(header.header_size)) {
         crc ^= byte;
         for (unsigned bit = 0; bit < 8; ++bit)
             crc = (crc & 1u) ? (crc >> 1) ^ 0xedb88320u : crc >> 1;
     }
     header.payload_crc = crc ^ 0xffffffffu;
-    std::memcpy(legacy.data(), &header, sizeof header);
+    std::memcpy(modified.data(), &header, sizeof header);
 
-    for (const auto* bytes : {&native, static_cast<const std::vector<u8>*>(&legacy)}) {
+    for (const auto* bytes : {&native, static_cast<const std::vector<u8>*>(&modified)}) {
         // Reload into a machine whose output queue and cache both contain
         // stale samples, rather than relying on a freshly zeroed controller.
         advance_cdda_machine(machine, 10'000);

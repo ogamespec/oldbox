@@ -71,6 +71,7 @@ Machine::Machine(SystemConfig cfg)
       usb_(bus_, &piix4_) {
     cpu_.set_jit_enabled(!cfg_.no_jit);
     usb_.set_cpu_mhz(sched_mhz_);
+    superio_.set_config_change_callback([this]() { apply_superio_config(); });
     cpu_.set_tsc_mhz(cpu_mhz_);
     // The north bridge owns the SMRAM/SMM decode (it needs to know whether
     // the CPU is in SMM), drives SERR# into the PIIX4 NMI logic, and uses the
@@ -205,6 +206,7 @@ if (cfg_.watch_phys) {
     setup_pci();
     map_devices();
     piix4_.smbus().set_lm78(&lm78_);
+    piix4_.smbus().set_w124(&w124_);
     lm78_.set_cpu_mhz(sched_mhz_);
     attach_storage();
     map_bios();
@@ -476,11 +478,7 @@ void Machine::map_devices() {
     bus_.map_io(0x376, 1, &ide_, "ATA secondary ctrl");
     // The SuperIO owns 3F0h/3F1h (config-mode index/data) and 250-252h; the
     // FDC proper decodes 3F2h-3F5h + 3F7h in AT mode.
-    bus_.map_io(0x3f0, 2, &superio_, "W83877TF config");
-    bus_.map_io(0x250, 3, &superio_, "W83877TF config alt");
-    bus_.map_io(0x3f2, 2, &floppy_, "FDC DOR/TDR");
-    bus_.map_io(0x3f4, 2, &floppy_, "FDC MSR/data");
-    bus_.map_io(0x3f7, 1, &floppy_, "FDC DIR/CCR");
+    apply_superio_config();
     if (audio_) {
         bus_.map_io(cfg_.audio.sb_base, 0x10, audio_.get(), "AWE64 DSP");
         bus_.map_io(cfg_.audio.mpu_base, 2, audio_.get(), "AWE64 MPU-401");
@@ -489,6 +487,24 @@ void Machine::map_devices() {
         bus_.map_io(u16(cfg_.audio.sb_base + 0x800), 4, audio_.get(), "EMU8000 Data2/3");
         bus_.map_io(u16(cfg_.audio.sb_base + 0xc00), 4, audio_.get(), "EMU8000 pointer");
     }
+}
+
+void Machine::apply_superio_config() {
+    // The W83977TF owns the config window (EFER/EFIR/EFDR at 3F0h or 370h,
+    // HEFRAS strap / CR26 bit 6) and decodes logical device 0 (FDC): the
+    // 82077-core window moves with CR60/CR61, the interrupt with CR70, the
+    // DMA channel with CR74, and the Tape Drive Register mirrors CRF1/CRF2.
+    if (superio_config_mapped_ != superio_.config_base()) {
+        if (superio_config_mapped_) bus_.unmap_io(superio_config_mapped_, 2);
+        superio_config_mapped_ = superio_.config_base();
+        bus_.map_io(superio_config_mapped_, 2, &superio_, "W83977TF config");
+    }
+    floppy_.set_decode(superio_.fdc_active(), superio_.fdc_base());
+    floppy_.set_irq_line(superio_.fdc_irq());
+    floppy_.set_dma_channel(superio_.fdc_dma());
+    floppy_.set_tape_drive_register(superio_.tape_drive_register());
+    floppy_.set_forced_write_protect(superio_.fdc_forced_write_protect());
+    floppy_.set_write_disabled(superio_.fdc_write_disabled());
 }
 
 void Machine::attach_storage() {
@@ -1005,6 +1021,7 @@ std::string Machine::status_text() const {
                      cpu_.state().seg[1].selector, cpu_.state().eip, cpu_.state().seg[1].base, cpu_.state().cr0, cpu_.state().eflags,
                      cpu_.state().gpr[4], cpu_.state().seg[2].selector, cpu_.state().seg[2].base);
     o << "Chipset " << piix4_.status() << "\n";
+    o << "Clock gen " << w124_.status() << "\n";
     o << "Monitor " << lm78_.status() << "\n";
     o << std::format("PCI     {} devices\n", pci_.devices().size());
     if (!trace_history_.empty()) {
@@ -1035,6 +1052,7 @@ std::string Machine::device_list() const {
     o << "Audio: " << (audio_ ? audio_->status() : "disabled") << "\n";
     o << "Storage: " << ide_.status() << "\n";
     o << "Floppy: " << floppy_.status() << "\n";
+    o << "Clock generator: " << w124_.status() << "\n";
     o << "Hardware monitor: " << lm78_.status() << "\n";
     o << "PCI:\n" << pci_.config_dump();
     o << "Memory map:\n" << bus_.memory_map();

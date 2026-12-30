@@ -64,7 +64,8 @@ add_library(oldbox_core STATIC
     src/keyboard.cpp
     src/piix_smbus.cpp
     src/lm78.cpp
-    src/w83877tf.cpp
+    src/w83977tf.cpp
+    src/w124.cpp
     src/s3_trio64.cpp
     src/voodoo.cpp
     src/awe64.cpp

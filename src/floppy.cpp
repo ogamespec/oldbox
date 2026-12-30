@@ -12,9 +12,6 @@
 namespace oldbox {
 namespace {
 
-constexpr u16 kFdcBase = 0x3F0;
-constexpr int kFdcIrq = 6;
-constexpr int kFdcDma = 2;
 
 constexpr u8 MSR_RQM  = 0x80;
 constexpr u8 MSR_DIO  = 0x40;
@@ -25,11 +22,31 @@ constexpr u8 MSR_CB   = 0x10;
 
 FloppyController::FloppyController(Bus& bus, Dma& dma, IrqFn irq)
     : bus_(bus), dma_(dma), irq_(std::move(irq)) {
-    // 0x3F6 belongs to the IDE alternate-status register on a PC/AT; the FDC
-    // uses 0x3F7 for the digital input / configuration control register.
-    bus_.map_io(kFdcBase, 6, this, "82077AA floppy");
-    bus_.map_io(0x3F7, 1, this, "82077AA floppy");
+    map_windows();
+    decoded_ = true;
     reset();
+}
+
+void FloppyController::set_decode(bool active, u16 base) {
+    if (std::getenv("OLDBOX_FDC_TRACE")) std::fprintf(stderr, "set_decode active=%d base=%03x (was %03x decoded %d)\n", int(active), base, base_, int(decoded_));
+    // Re-decode the register window (logical device 0 CR30/CR60/CR61).  The
+    // AT-convention windows at base+0/+1 belong to the SuperIO (Status A/B
+    // in PS/2 modes; the config EFER/EFIR at 3F0h).
+    bus_.unmap_io(u16(base_ + 2), 4);
+    bus_.unmap_io(u16(base_ + 7), 1);
+    decoded_ = active && base >= 0x100 && base <= 0xff8;
+    if (decoded_) {
+        base_ = base;
+        map_windows();
+    }
+}
+
+void FloppyController::map_windows() {
+    // base+2..base+5 (DOR/TDR/MSR/FIFO) and base+7 (DIR/CCR).  0x3F6 belongs
+    // to the IDE alternate-status register on a PC/AT; the FDC uses 0x3F7
+    // for the digital input / configuration control register.
+    bus_.map_io(u16(base_ + 2), 4, this, "W83977TF FDC");
+    bus_.map_io(u16(base_ + 7), 1, this, "W83977TF FDC");
 }
 
 FloppyController::~FloppyController() {
@@ -51,7 +68,7 @@ void FloppyController::reset_state() {
     cylinder_ = 0;
     head_ = 0;
     sector_ = 1;
-    if (irq_) irq_(kFdcIrq, false);
+    if (irq_) irq_(irq_line_, false);
 }
 
 void FloppyController::reset() {
@@ -286,8 +303,8 @@ void FloppyController::tick(u64 cpu_cycles) {
 
 std::string FloppyController::status() const {
     std::ostringstream o;
-    o << std::format("82077AA floppy 0x3F0-0x3F7 irq{} dma{} {}/{}/{} {}",
-                     kFdcIrq, kFdcDma, geo_.tracks, geo_.heads, geo_.spt,
+    o << std::format("W83977TF FDC {:03X}-{:03X} irq{} dma{} {}/{}/{} {}",
+                     base_, base_ + 7, irq_line_, dma_channel_, geo_.tracks, geo_.heads, geo_.spt,
                      present_ ? "present" : "no media");
     if (present_) {
         o << std::format(" {} {}", format_bytes(disk_.size()),
@@ -361,7 +378,7 @@ void FloppyController::raise_irq() {
     irq_pending_ = true;
     if (std::getenv("OLDBOX_FDC_IRQ"))
         std::fprintf(stderr, "FDC raise irq6 cyc=%llu\n", (unsigned long long)total_cycles_);
-    if (irq_) irq_(kFdcIrq, true);
+    if (irq_) irq_(irq_line_, true);
 }
 
 void FloppyController::clear_irq() {
@@ -369,7 +386,7 @@ void FloppyController::clear_irq() {
     irq_pending_ = false;
     if (std::getenv("OLDBOX_FDC_IRQ"))
         std::fprintf(stderr, "FDC clear irq6 cyc=%llu\n", (unsigned long long)total_cycles_);
-    if (irq_) irq_(kFdcIrq, false);
+    if (irq_) irq_(irq_line_, false);
 }
 
 // ---------------------------------------------------------------------------
@@ -382,24 +399,24 @@ u32 FloppyController::dma_read(u32 start_lba, u32 count, bool drive_b) {
     // The host programmes the DMA count register with (bytes - 1); the
     // transfer must stop there: the terminal count ends the FDC transfer
     // normally (82077AA section 4.2.5), so never run past it.
-    const u32 bytes = std::min(count * 512, dma_.count(kFdcDma) + 1);
+    const u32 bytes = std::min(count * 512, dma_.count(dma_channel_) + 1);
     std::vector<u8>& disk = drive_b ? disk_b_ : disk_;
-    dma_.set_dreq(kFdcDma, true);
+    dma_.set_dreq(dma_channel_, true);
     if (std::getenv("OLDBOX_FDC_DMA"))
         std::fprintf(stderr, "FDC dma_read start=%u count=%u bytes=%u ch2 mask=%d mode=%02x addr=%04x cnt=%04x page=%02x\n",
-                     start_lba, count, bytes, int(dma_.masked(kFdcDma)), dma_.mode(kFdcDma),
-                     dma_.address(kFdcDma), dma_.count(kFdcDma), dma_.page(kFdcDma));
+                     start_lba, count, bytes, int(dma_.masked(dma_channel_)), dma_.mode(dma_channel_),
+                     dma_.address(dma_channel_), dma_.count(dma_channel_), dma_.page(dma_channel_));
     for (u32 i = 0; i < bytes; ++i) {
         const size_t off = size_t(start_lba) * 512u + i;
         const u8 value = off < disk.size() ? disk[off] : 0xFF;
-        if (!dma_.write_byte(kFdcDma, value)) {
+        if (!dma_.write_byte(dma_channel_, value)) {
             dma_ok_ = false;
             if (std::getenv("OLDBOX_FDC_DMA"))
                 std::fprintf(stderr, "FDC dma_read FAILED at byte %u\n", i);
             return i;
         }
     }
-    dma_.set_dreq(kFdcDma, false);
+    dma_.set_dreq(dma_channel_, false);
     perf().add_event(PerfNode::Fdc, bytes / 512);
     return bytes;
 }
@@ -407,15 +424,15 @@ u32 FloppyController::dma_read(u32 start_lba, u32 count, bool drive_b) {
 u32 FloppyController::dma_write(u32 start_lba, u32 count, bool drive_b) {
     PerfScope scope(PerfNode::Fdc);
     dma_ok_ = true;
-    if (drive_b ? write_protect_b_ : write_protect_) {
+    if (write_disabled_ || (drive_b ? write_protect_b_ : write_protect_) || forced_write_protect_) {
         dma_ok_ = false;
         return 0;
     }
-    const u32 bytes = std::min(count * 512, dma_.count(kFdcDma) + 1);
+    const u32 bytes = std::min(count * 512, dma_.count(dma_channel_) + 1);
     std::vector<u8>& disk = drive_b ? disk_b_ : disk_;
-    dma_.set_dreq(kFdcDma, true);
+    dma_.set_dreq(dma_channel_, true);
     for (u32 i = 0; i < bytes; ++i) {
-        const auto value = dma_.read_byte(kFdcDma);
+        const auto value = dma_.read_byte(dma_channel_);
         if (!value) {
             dma_ok_ = false;
             break;
@@ -424,7 +441,7 @@ u32 FloppyController::dma_write(u32 start_lba, u32 count, bool drive_b) {
         if (off >= disk.size()) disk.resize(off + 1, 0);
         disk[off] = *value;
     }
-    dma_.set_dreq(kFdcDma, false);
+    dma_.set_dreq(dma_channel_, false);
     if (dma_ok_) {
         if (drive_b) dirty_b_ = true;
         else dirty_ = true;
@@ -453,7 +470,8 @@ void FloppyController::execute() {
     int& head = drive_b ? head_b_ : head_;
     int& sector = drive_b ? sector_b_ : sector_;
     const Geometry& geo = drive_b ? geo_b_ : geo_;
-    const bool wp = drive_b ? write_protect_b_ : write_protect_;
+    const bool wp = write_disabled_ || forced_write_protect_ ||
+                    (drive_b ? write_protect_b_ : write_protect_);
 
     command_len_ = 0;
     command_pos_ = 0;
@@ -705,15 +723,16 @@ void FloppyController::execute() {
 
 u8 FloppyController::io_read8(u16 port) {
     if (std::getenv("OLDBOX_FDC_TRACE")) std::fprintf(stderr, "FDC rd %03x pc=%04x:%04x cyc=%llu\n", port, bus_.watch_cs(), bus_.watch_pc(), (unsigned long long)total_cycles_);
-    switch (port) {
-    case 0x3F0: { // Status register A
+    const u16 reg = u16(port - base_);
+    switch (reg) {
+    case 0: { // Status register A
         u8 v = 0;
         if (irq_pending_) v |= 0x80;
         if (present_) v |= 0x40; // drive 2 present bit is used as media-present here
         if (cylinder_ == 0) v |= 0x10;
         return v;
     }
-    case 0x3F1: { // Status register B
+    case 1: { // Status register B
         u8 v = 0;
         if (write_protect_) v |= 0x08;
         if (cylinder_ == 0) v |= 0x04;
@@ -721,11 +740,12 @@ u8 FloppyController::io_read8(u16 port) {
         v |= u8(dor_ & 0x01);
         return v;
     }
-    case 0x3F2: // Digital output register (read back)
+    case 2: // Digital output register (read back)
         return dor_;
-    case 0x3F3: // Tape drive register, unused
-        return 0xFF;
-    case 0x3F4: { // Main status register
+    case 3: // Tape drive register (CRF1/CRF2 view)
+        return tape_drive_;
+    case 4: { // Main status register
+        if (power_down_) return 0x00; // DR bit 6: core stopped
         // RQM is clear while the controller is executing, so the host is not
         // permitted to transfer; NDMA stays 0 because all data phases here
         // run in DMA mode; bits 1:0 are the per-drive busy flags (no seek in
@@ -744,7 +764,7 @@ u8 FloppyController::io_read8(u16 port) {
             std::fprintf(stderr, "FDC msr=%02x result=%d/%zu pos=%d len=%d\n", v, result_pos_, result_.size(), command_pos_, command_len_);
         return v;
     }
-    case 0x3F5: { // Data / result FIFO
+    case 5: { // Data / result FIFO
         if (result_pos_ < int(result_.size())) {
             const u8 v = result_[size_t(result_pos_++)];
             if (std::getenv("OLDBOX_FDC_TRACE")) std::fprintf(stderr, "FDC result byte %02x\n", v);
@@ -757,8 +777,8 @@ u8 FloppyController::io_read8(u16 port) {
         }
         return 0xFF;
     }
-    case 0x3F6: // Digital input register (on controllers that decode it)
-    case 0x3F7:
+    case 6: // Digital input register (on controllers that decode it)
+    case 7:
         // DIR bit 7 = DSKCHG: reflects the OPPOSITE of the drive's change
         // pin (1 = change active); a head step clears it (82077AA 2.1.8a).
         return present_ && !disk_changed_ ? 0x00 : 0x80;
@@ -769,12 +789,13 @@ u8 FloppyController::io_read8(u16 port) {
 
 void FloppyController::io_write8(u16 port, u8 value) {
     if (std::getenv("OLDBOX_FDC_TRACE")) std::fprintf(stderr, "FDC wr %03x = %02x pc=%04x:%04x cyc=%llu\n", port, value, bus_.watch_cs(), bus_.watch_pc(), (unsigned long long)total_cycles_);
-    switch (port) {
-    case 0x3F0:
+    const u16 reg = u16(port - base_);
+    switch (reg) {
+    case 0:
         break;
-    case 0x3F1:
+    case 1:
         break;
-    case 0x3F2: { // Digital output register
+    case 2: { // Digital output register
         if ((value & 0x04) == 0) {
             reset_state();
             dor_ = value;
@@ -787,7 +808,8 @@ void FloppyController::io_write8(u16 port, u8 value) {
             pending_st0_ = 0xC0;
             pending_pcn_ = 0;
             irq_pending_ = true;
-            if (irq_) irq_(kFdcIrq, true);
+            if (std::getenv("OLDBOX_FDC_TRACE")) std::fprintf(stderr, "FDC reset irq -> line %d cb=%d\n", int(irq_line_), int(irq_ != nullptr));
+            if (irq_) irq_(irq_line_, true);
             return;
         }
         dor_ = value;
@@ -796,13 +818,29 @@ void FloppyController::io_write8(u16 port, u8 value) {
         if (motor_) motor_cycles_ = 0;
         break;
     }
-    case 0x3F3: // Tape drive register
+    case 3: // Tape drive register (read only)
         break;
-    case 0x3F4: // Data rate select
+    case 4: { // Data rate select (DR register)
         dsr_ = value;
         data_rate_ = value & 0x03;
+        // S/W RESET (DR bit 7): the same pulse as the DOR reset — a reset
+        // interrupt becomes pending with ST0 = C0h (82077 DSR description).
+        if (value & 0x80) {
+            reset_state();
+            motor_ = false;
+            ready_ = false;
+            seek_pending_ = true;
+            pending_st0_ = 0xC0;
+            pending_pcn_ = 0;
+            irq_pending_ = true;
+            if (irq_) irq_(irq_line_, true);
+        }
+        // POWER-DOWN (DR bit 6): the core stops; MSR reads 0 while down and
+        // any further DR write with the bit clear wakes it.
+        power_down_ = (value & 0x40) != 0;
         break;
-    case 0x3F5: { // Command / parameter FIFO
+    }
+    case 5: { // Command / parameter FIFO
         if (result_pos_ < int(result_.size())) return;
         if (exec_cycles_left_ > 0) return; // RQM = 0 during the execution phase
         if (command_len_ == 0 || command_pos_ >= command_len_) {
@@ -817,8 +855,8 @@ void FloppyController::io_write8(u16 port, u8 value) {
         if (command_pos_ >= command_len_) execute();
         break;
     }
-    case 0x3F6: // Configuration control register
-    case 0x3F7:
+    case 6: // Configuration control register
+    case 7:
         dcr_ = value;
         data_rate_ = value & 0x03;
         break;

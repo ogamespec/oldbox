@@ -1,6 +1,7 @@
 #include "tests/test.hpp"
 #include "i440bx.hpp"
-#include "w83877tf.hpp"
+#include "w83977tf.hpp"
+#include "w124.hpp"
 #include "lm78.hpp"
 #include "flash.hpp"
 #include "bus.hpp"
@@ -777,6 +778,8 @@ TEST(smbus_spd_byte_word_and_block_reads) {
     Smbus smb(bus);
     smb.generate_spd(64, 1);
     smb.set_base(0x4000);
+    W124 w124;
+    smb.set_w124(&w124);
     // Byte data read.
     smb.write8(0x04, 0xa1);          // address 0x50, read
     smb.write8(0x03, 0x02);
@@ -818,11 +821,13 @@ TEST(smbus_kill_start_reads_zero_and_w1c_status) {
     CHECK_EQ(smb.read8(0x00) & 0x12, 0x12u);
 }
 
-TEST(smbus_lm78_and_ics_devices) {
+TEST(smbus_lm78_and_w124_devices) {
     Bus bus(1 * megabyte);
     Smbus smb(bus);
     Lm78 lm;
     smb.set_lm78(&lm);
+    W124 w124;
+    smb.set_w124(&w124);
     smb.set_base(0x4000);
     // LM78 at address 0x2D: read the configuration register (power-on 08h).
     smb.write8(0x04, u8(0x2d << 1 | 1));
@@ -840,11 +845,11 @@ TEST(smbus_lm78_and_ics_devices) {
     smb.write8(0x02, 0x48);
     CHECK_EQ(smb.read8(0x05), 0x01u);
     smb.write8(0x00, 0x1e);
-    // ICS9248-95 at 0x69: word read returns the 66.8 MHz speed code.
+    // The IC Works W124 at 0x69 is a write-only slave: reads float high.
     smb.write8(0x04, u8(0x69 << 1 | 1));
     smb.write8(0x03, 0x00);
     smb.write8(0x02, 0x4c);
-    CHECK_EQ(smb.read8(0x05), 0x0eu);
+    CHECK_EQ(smb.read8(0x05), 0xffu);
     CHECK_EQ(smb.read8(0x06), 0xffu);
     smb.write8(0x00, 0x1e);
     // Unclaimed address -> DEV_ERR.
@@ -2881,49 +2886,172 @@ TEST(pci_unimplemented_bar_registers_stay_zero) {
     CHECK_EQ(bus.io_read16(0xa000), 0x0000u);
 }
 
-TEST(w83877tf_config_mode_250h_entry) {
+// W83977TF Super I/O plug-and-play configuration (specs/w83977tf.md).
+// The reference Award POST drives exactly this sequence during its first
+// instructions: 87h 87h at 3F0h, CR07/LDN setup, CR30/60/61/70/74/CRF0, AAh.
+
+TEST(w83977tf_config_mode_and_ldn_defaults) {
     Bus bus(1 * megabyte);
-    W83877TF sio;
-    bus.map_io(0x250, 3, &sio, "SIO");
-    bus.map_io(0x3f0, 2, &sio, "SIO 3F0");
-    // Outside config mode the data register is not visible.
-    CHECK_EQ(bus.io_read8(0x252), 0xffu);
-    // Power-on default entry: 89h at 250h.
-    bus.io_write8(0x250, 0x89);
-    bus.io_write8(0x251, 0x09);      // select CR9
-    CHECK_EQ(bus.io_read8(0x252), 0x0au); // chip ID 1010
-    bus.io_write8(0x251, 0x20);
-    CHECK_EQ(bus.io_read8(0x252), 0xfcu); // FDC base 3F0h
-    bus.io_write8(0x251, 0x29);
-    CHECK_EQ(bus.io_read8(0x252), 0x60u); // FDC IRQ6
-    // Exit: any value != 89h.
-    bus.io_write8(0x250, 0x00);
-    CHECK_EQ(bus.io_read8(0x252), 0xffu);
+    W83977TF sio;
+    bus.map_io(0x3f0, 2, &sio, "SIO");
+    // Outside config mode the data register floats.
+    CHECK_EQ(bus.io_read8(0x3f1), 0xffu);
+    // Entry: 87h twice at EFER (spec 8.1.1); one write is not enough.
+    bus.io_write8(0x3f0, 0x87);
+    CHECK_EQ(bus.io_read8(0x3f1), 0xffu);
+    bus.io_write8(0x3f0, 0x87);
+    // EFDR reads float high on the AW part (the reference BIOS depends on
+    // it); the programmed state is observable through the decode accessors.
+    bus.io_write8(0x3f0, 0x20);
+    CHECK_EQ(bus.io_read8(0x3f1), 0xffu);
+    bus.io_write8(0x3f0, 0x21);
+    CHECK_EQ(bus.io_read8(0x3f1), 0xffu);
+    // LDN0 (FDC) PNPCSV=0 defaults: active at 3F0h, IRQ6, DMA2, AT mode.
+    CHECK(sio.fdc_active());
+    CHECK_EQ(sio.fdc_base(), 0x03f0);
+    CHECK_EQ(sio.fdc_irq(), 6);
+    CHECK_EQ(sio.fdc_dma(), 2);
+    // The Award sequence: LDN0 resources (already at defaults), CRF0 = 0Ch
+    // (AT mode, burst DMA), then LDN5 (KBC), LDN8, and LDN4 deactivated.
+    bus.io_write8(0x3f0, 0x07);
+    bus.io_write8(0x3f1, 0x00);
+    bus.io_write8(0x3f0, 0x30);
+    bus.io_write8(0x3f1, 0x01);
+    bus.io_write8(0x3f0, 0xf0);
+    bus.io_write8(0x3f1, 0x0c);
+    CHECK_EQ(sio.tape_drive_register(), 0x30u); // CRF2 drive type A = 11
+    bus.io_write8(0x3f0, 0x07);
+    bus.io_write8(0x3f1, 0x04); // LDN4: reserved, the BIOS disables it
+    bus.io_write8(0x3f0, 0x30);
+    bus.io_write8(0x3f1, 0x00);
+    bus.io_write8(0x3f0, 0x07);
+    bus.io_write8(0x3f1, 0x00);
+    CHECK(sio.fdc_active());
+    CHECK_EQ(bus.io_read8(0x3f1), 0xffu); // EFDR reads float high
+    // Exit: AAh at EFER (spec 8.1.1).
+    bus.io_write8(0x3f0, 0xaa);
+    CHECK(!sio.in_config());
 }
 
-TEST(w83877tf_config_mode_3f0h_entry_and_lock) {
+TEST(w83977tf_fdc_decode_moves_with_ldn0) {
     Bus bus(1 * megabyte);
-    W83877TF sio;
+    W83977TF sio;
     bus.map_io(0x3f0, 2, &sio, "SIO");
-    bus.map_io(0x250, 3, &sio, "SIO alt");
-    // HEFRAS strap path: write 87h twice to 3F0h.
     bus.io_write8(0x3f0, 0x87);
-    CHECK_EQ(bus.io_read8(0x3f1), 0xffu); // not in config mode yet
     bus.io_write8(0x3f0, 0x87);
-    bus.io_write8(0x3f0, 0x24);          // index: CR24 (UART A base)
-    CHECK_EQ(bus.io_read8(0x3f1), 0xfeu);
+    // PNPCSV=1 unlocks the per-LDN resource registers (the board strap keeps
+    // them frozen at the hardwired defaults; a configured BIOS unlocks them
+    // through the CR24 bit-0 toggle).
     bus.io_write8(0x3f0, 0x24);
-    bus.io_write8(0x3f1, 0x12);          // write through the data register
-    CHECK_EQ(bus.io_read8(0x3f1), 0x12u);
-    // LOCKREG (CR9 bit 6) freezes the registers.
-    bus.io_write8(0x3f0, 0x09);
-    bus.io_write8(0x3f1, 0x4a);
-    bus.io_write8(0x3f0, 0x24);
-    bus.io_write8(0x3f1, 0xff);
-    CHECK_EQ(bus.io_read8(0x3f1), 0x12u); // unchanged
-    // Exit: write AAh to 3F0h.
+    bus.io_write8(0x3f1, 0xa5);
+    // Deactivate LDN0: the FDC decode disappears.
+    bus.io_write8(0x3f0, 0x30);
+    bus.io_write8(0x3f1, 0x00);
+    CHECK(!sio.fdc_active());
+    // Move the base to 3E0h while active.
+    bus.io_write8(0x3f0, 0x30);
+    bus.io_write8(0x3f1, 0x01);
+    bus.io_write8(0x3f0, 0x60);
+    bus.io_write8(0x3f1, 0x03);
+    bus.io_write8(0x3f0, 0x61);
+    bus.io_write8(0x3f1, 0xe0);
+    CHECK_EQ(sio.fdc_base(), 0x03e0);
+    // CR70/CR74 carry IRQ and DMA resources.
+    bus.io_write8(0x3f0, 0x70);
+    bus.io_write8(0x3f1, 0x05);
+    bus.io_write8(0x3f0, 0x74);
+    bus.io_write8(0x3f1, 0x03);
+    CHECK_EQ(sio.fdc_irq(), 5);
+    CHECK_EQ(sio.fdc_dma(), 3);
+    // CRF1: media ID 01, boot drive B (01), SWWP=1.
+    bus.io_write8(0x3f0, 0xf1);
+    bus.io_write8(0x3f1, 0x4b);
+    CHECK(sio.fdc_forced_write_protect());
     bus.io_write8(0x3f0, 0xaa);
     CHECK_EQ(bus.io_read8(0x3f1), 0xffu);
+}
+
+TEST(w83977tf_hefras_moves_config_window) {
+    Bus bus(1 * megabyte);
+    W83977TF sio;
+    bus.map_io(0x3f0, 2, &sio, "SIO");
+    bus.map_io(0x370, 2, &sio, "SIO 370");
+    CHECK_EQ(sio.config_base(), 0x03f0);
+    bus.io_write8(0x3f0, 0x87);
+    bus.io_write8(0x3f0, 0x87);
+    // CR26 bit 6 (HEFRAS) = 1: the window moves to 370h.
+    bus.io_write8(0x3f0, 0x26);
+    bus.io_write8(0x3f1, 0x40);
+    CHECK_EQ(sio.config_base(), 0x0370);
+    // The 3F0h pair no longer talks configuration.
+    bus.io_write8(0x3f0, 0x07);
+    bus.io_write8(0x3f1, 0x02);
+    CHECK(sio.hefras()); // the 3F0 writes fell flat: config moved to 370h
+    // The 370h pair does; exit there with AAh.
+    bus.io_write8(0x370, 0x07); // EFIR at the new window
+    bus.io_write8(0x371, 0x00); // EFDR write lands (LDN0 selected)
+    bus.io_write8(0x370, 0xaa); // exit
+    bus.io_write8(0x370, 0x87);
+    bus.io_write8(0x370, 0x87);
+    CHECK(sio.in_config()); // re-entry through the new window works
+}
+
+TEST(w124_programming_over_smbus) {
+    Bus bus(1 * megabyte);
+    Smbus smb(bus);
+    smb.set_base(0x0500);
+    W124 w124(/*sel100_66=*/false);
+    smb.set_w124(&w124);
+    // Default: BYT3SEL=0 -> the SEL100/66# strap picks the 66.8 MHz bus
+    // (the 66 MHz Pentium II host bus of the 233/333 CPUs).
+    CHECK_EQ(w124.cpu_freq_khz(), 66'800u);
+    CHECK_EQ(w124.pci_freq_khz(), 33'400u);
+    CHECK(!w124.spread_spectrum());
+    // A full IC WORKS stream: command code, byte count, Data Bytes 0-6.
+    // Byte 0 belongs to the W40Sxx SDRAM drivers; Bytes 3-6 configure.
+    auto block = [&](std::initializer_list<u8> data) {
+        smb.write8(0x03, 0x00);            // SMBHSTCMD: command code
+        smb.write8(0x05, u8(data.size())); // SMBHSTDAT0: byte count
+        for (u8 b : data) smb.write8(0x07, b); // SMBBLKDAT
+        smb.write8(0x04, 0xd2);            // SMBHSTADD: 1101001|0 (write)
+        smb.write8(0x02, 0x55);            // START, block protocol, INTEREN
+        smb.write8(0x00, 0x1e);            // clear the completion status
+    };
+    block({0x00, 0x00, 0x00,
+           0x00,             // byte3: normal operation, BYT3SEL=0
+           0x00,             // byte4: no output disables
+           0x00,             // byte5
+           0x00});           // byte6
+    smb.write8(0x00, 0x00);  // clear INTER
+    // Spread spectrum on (byte3 bits 1:0 = 10) with the 124 MHz table entry
+    // (SEL_2..0 = 000) via BYT3SEL = 1.
+    block({0x00, 0x00, 0x00, 0x0a, 0x04, 0x00, 0x00}); // byte3: BYT3SEL|SS
+    CHECK(w124.spread_spectrum());
+    CHECK(w124.frequency_by_register());
+    CHECK_EQ(w124.cpu_freq_khz(), 124'000u);
+    CHECK_EQ(w124.pci_freq_khz(), 41'300u);
+    CHECK(w124.output_disabled(W124::kCpu1)); // byte4 bit 2
+    CHECK(!w124.output_disabled(W124::kCpu0));
+    // All outputs tristated (byte3 bits 1:0 = 11) and PCI_F disabled.
+    block({0x00, 0x00, 0x00, 0x03, 0x00, 0x80, 0x00});
+    CHECK(w124.outputs_tristated());
+    CHECK(w124.output_disabled(W124::kPciF));
+    // Short streams: a word write only reaches Data Bytes 0/1 (the SDRAM
+    // driver bytes), so the configuration map is untouched.
+    smb.write8(0x03, 0x00);
+    smb.write8(0x05, 0x02);
+    smb.write8(0x07, 0xaa);
+    smb.write8(0x07, 0xbb);
+    smb.write8(0x04, 0xd2);
+    smb.write8(0x02, 0x4d); // START + word protocol + INTEREN
+    smb.write8(0x00, 0x1e);
+    CHECK(w124.outputs_tristated());
+    CHECK_EQ(w124.byte3(), 0x03u);
+    // Reads: the W124 is write-only, the bus floats.
+    smb.write8(0x04, 0xd3); // SMBHSTADD: 1101001|1 (read)
+    smb.write8(0x02, 0x4d); // START + word protocol + INTEREN
+    smb.write8(0x00, 0x1e);
+    CHECK_EQ(smb.read8(0x05), 0xffu);
 }
 
 // ===========================================================================

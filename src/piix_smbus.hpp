@@ -6,11 +6,14 @@
 
 namespace oldbox {
 
+class W124;
+
 // PIIX4 (82371AB) SMBus host controller, I/O base from the SMBBA register.
 // Devices on the reference board's bus:
 //   - SPD EEPROMs at 7-bit addresses 0x50-0x53 (slots 0-3),
 //   - LM78 hardware monitor at 7-bit address 0x2D,
-//   - ICS clock generator at 7-bit address 0x69 (programmed via block writes).
+//   - IC Works W124 clock generator at 7-bit address 0x69 (slave address
+//     byte 11010010b): write-only, programmed via block writes.
 class Smbus : public IoDevice {
     friend class StateCodec;
 public:
@@ -21,6 +24,7 @@ public:
     void set_spd(int slot, std::span<const u8> spd);
     void generate_spd(u32 size_mb, int rank = 1);
     void set_lm78(Lm78* lm) { lm78_ = lm; }
+    void set_w124(W124* w124) { w124_ = w124; }
     // IRQ9 (level) asserted on transaction completion when INTEREN is set, or
     // a slave event when the SMBus interrupt select is SMI# (the Piix4 maps
     // the level to whichever source SMBHSTCFG selects).
@@ -60,9 +64,7 @@ private:
     u16 slave_data_ = 0;    // SMBSLVDAT (0Ch-0Dh), RO
     std::array<u8, 32> block_data_{};
     u8 block_count_ = 0;
-    // ICS9248-95 configuration latches (byte 0..5).  Byte 0 bits [2,6:4] =
-    // 1110 -> 66.8 MHz CPU clock, the 66 MHz Pentium II host bus.
-    std::array<u8, 6> ics_{0x78, 0xff, 0xff, 0xff, 0xff, 0xff};
+    W124* w124_ = nullptr; // clock generator at 0x69
     u8 block_index_ = 0;
     bool busy_ = false;
     bool alert_in_ = false;
