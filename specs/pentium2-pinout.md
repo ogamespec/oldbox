@@ -15,7 +15,7 @@ MHz*, Appendix A.1 «Alphabetical Signals Reference» (стр. 83–91) и Table
 |---|---|---|
 | Host-шина (GTL+) | A[35:3]#, ADS#, D[63:0]#, DRDY#, DBSY#, BNR#, HIT#/HITM#, RS[2:0]#, TRDY#, DEFER#, BPRI#, BR0#, LOCK#, AP[1:0]#, RP# | Только FW82443BX (82443BX, 2 агента на шине); терминация — резисторные сборки RB/R вокруг моста |
 | Асинхронные управление/прерывания | LINT0/INTR, LINT1/NMI, SMI#, INIT#, RESET#, A20M#, IGNNE#, FERR#, STPCLK#, FLUSH# | FW82371EB (PIIX4E) через буфер 74F244; RESET# дополнительно от супервизора DS1233Y и кнопки Reset (фронт-панель, колодка PWR-ON/RST/SPK/IDE LED) |
-| Клоки | BCLK, PICCLK, RESET#-стрэпы | Генератор ICS 9250BF-16 + кварц 14.318 МГц; стрэп JP100 «BUS CLOCK: AUTO/PC100» |
+| Клоки | BCLK, PICCLK, RESET#-стрэпы | Генератор IC Works W124 ([icwos00079-1-*.pdf](icwos00079-1-63efe77db0fce377469790.pdf)) + кварц 14.318 МГц; стрэп SEL100/66# (JP100 «BUS CLOCK: AUTO/PC100»); программируется по SMBus |
 | APIC-шина | PICD[1:0], PICCLK | Двухагентная топология (нет IOAPIC): PIIX4E не агент шины APIC, BIOS программирует LVT в режим virtual wire |
 | SMBus (пассивно) | thermal-диод картриджа | MAX1617 рядом со Slot 1 — датчик температуры ядра, читается PIIX4E |
 | Питание | VID[4:0] | VRM (CET CE8603L ×2): VID задаёт Vcc_CORE, не сигнальная шина |

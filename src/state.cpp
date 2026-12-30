@@ -6,7 +6,8 @@
 #include "piix_dma.hpp"
 #include "keyboard.hpp"
 #include "flash.hpp"
-#include "w83877tf.hpp"
+#include "w83977tf.hpp"
+#include "w124.hpp"
 #include "lm78.hpp"
 #include "piix_smbus.hpp"
 #include "piix_usb.hpp"
@@ -80,10 +81,12 @@ public:
     }
 
     static void save(const Machine& m, StateWriter& w) {
-        // Version 4 carries the exact guest-time CD-DA phase.  Version 5
-        // moves the ATA INTRQ state into the cable devices.  The optional
-        // Voodoo section retains the version 3 layout.
-        w.pod<u32>(5);
+        // Section version 6: the W83977TF PnP space replaces the retired
+        // W83877TF stub, the W124 clock generator joins the snapshot, and
+        // the pre-v6 layouts (float CD-DA positions, stub SuperIO) are no
+        // longer accepted.  The optional Voodoo section retains the version
+        // 3 layout.
+        w.pod<u32>(6);
         save_machine(m, w);
         save_cpu(m.cpu_, w);
         save_bus(m.bus_, w);
@@ -102,6 +105,7 @@ public:
             w.pod<u8>(0);
         }
         save_superio(m.superio_, w);
+        save_w124(m.w124_, w);
         save_lm78(m.lm78_, w);
         if (m.apic_) {
             w.pod<u8>(1);
@@ -118,7 +122,7 @@ public:
 
     static void load(Machine& m, StateReader& r, u32 file_version) {
         const u32 ver = [&] { u32 v = 0; r.pod(v); return v; }();
-        if (ver < 2 || ver > 5) throw Error("unsupported save-state section version");
+        if (ver < 6 || ver > 6) throw Error("unsupported save-state section version");
         load_machine_and_cpu_registers(m, r, file_version);
         load_cpu_context(m.cpu_, r);
         load_bus(m.bus_, r);
@@ -130,7 +134,7 @@ public:
         m.northbridge_.refresh_mappings();
         load_piix4(m.piix4_, r);
         load_usb(m.usb_, r);
-        load_ata(m.ide_, r, ver);
+        load_ata(m.ide_, r);
         load_floppy(m.floppy_, r);
         load_s3(m.s3_, r);
         if (const u8 has = [&] { u8 v = 0; r.pod(v); return v; }()) {
@@ -138,6 +142,7 @@ public:
             load_voodoo(*m.voodoo_, r, ver >= 3);
         }
         load_superio(m.superio_, r);
+        load_w124(m.w124_, r);
         load_lm78(m.lm78_, r);
         if (const u8 has = [&] { u8 v = 0; r.pod(v); return v; }()) {
             if (!m.apic_) throw Error("save state has APIC data but the APIC is absent");
@@ -573,7 +578,12 @@ private:
         w.pod(p.host_address_); w.pod(p.host_data0_); w.pod(p.host_data1_);
         w.pod(p.slave_status_); w.pod(p.slave_cntl_); w.pod(p.slave_shadow_cmd_);
         w.pod(p.slave_event_); w.pod(p.slave_data_);
-        w.array(p.block_data_); w.pod(p.block_count_); w.array(p.ics_);
+        w.array(p.block_data_); w.pod(p.block_count_);
+        // Six-byte slot reserved by the retired ICS9248 latch block (the
+        // clock generator state now lives in the W124 section); kept so the
+        // section layout stays byte-compatible across versions.
+        constexpr u8 reserved6[6] = {};
+        w.bytes(reserved6, sizeof reserved6);
         w.pod(p.block_index_); w.pod(p.busy_); w.pod(p.alert_in_);
     }
     static void load_smbus(Smbus& p, StateReader& r) {
@@ -582,19 +592,29 @@ private:
         r.pod(p.host_address_); r.pod(p.host_data0_); r.pod(p.host_data1_);
         r.pod(p.slave_status_); r.pod(p.slave_cntl_); r.pod(p.slave_shadow_cmd_);
         r.pod(p.slave_event_); r.pod(p.slave_data_);
-        r.array(p.block_data_); r.pod(p.block_count_); r.array(p.ics_);
+        r.array(p.block_data_); r.pod(p.block_count_);
+        u8 reserved6[6];
+        r.bytes(reserved6, sizeof reserved6); // retired ICS9248 latch slot
         r.pod(p.block_index_); r.pod(p.busy_); r.pod(p.alert_in_);
     }
 
-    static void save_superio(const W83877TF& p, StateWriter& w) {
-        w.pod(p.in_config_); w.pod(i32(p.entry_)); w.pod(p.pending_87_);
-        w.pod(p.index_); w.pod(p.lock_); w.array(p.cr_);
+    // Section v6 replaced the W83877TF stub with the W83977TF PnP space
+    // (the chip on the reference board) and added the W124 clock generator.
+    static void save_superio(const W83977TF& p, StateWriter& w) {
+        w.pod(p.in_config_); w.pod(p.pending_87_); w.pod(p.index_);
+        w.array(p.global_);
+        for (const auto& block : p.ldn_) w.array(block);
     }
-    static void load_superio(W83877TF& p, StateReader& r) {
-        i32 entry = 0;
-        r.pod(p.in_config_); r.pod(entry); r.pod(p.pending_87_);
-        r.pod(p.index_); r.pod(p.lock_); r.array(p.cr_);
-        p.entry_ = W83877TF::Entry(entry);
+    static void load_superio(W83977TF& p, StateReader& r) {
+        r.pod(p.in_config_); r.pod(p.pending_87_); r.pod(p.index_);
+        r.array(p.global_);
+        for (auto& block : p.ldn_) r.array(block);
+    }
+    static void save_w124(const W124& p, StateWriter& w) {
+        w.pod(p.byte3_); w.pod(p.byte4_); w.pod(p.byte5_); w.pod(p.byte6_);
+    }
+    static void load_w124(W124& p, StateReader& r) {
+        r.pod(p.byte3_); r.pod(p.byte4_); r.pod(p.byte5_); r.pod(p.byte6_);
     }
 
     static void save_lm78(const Lm78& p, StateWriter& w) {
@@ -852,8 +872,7 @@ private:
         w.pod(d.atapi_bc_limit_);
     }
 
-    static void load_ata_device(AtaDevice& d, StateReader& r,
-                                bool exact_cd_clock, u64 cd_clock_hz) {
+    static void load_ata_device(AtaDevice& d, StateReader& r) {
         r.str(d.path_); r.pod(d.sectors_); r.pod(d.present_); r.pod(d.atapi_); r.pod(d.removable_);
         r.bytes(d.identify_, sizeof d.identify_);
         u64 ntracks = 0;
@@ -874,35 +893,9 @@ private:
         auto& p = d.cd_play_;
         constexpr u64 max_frames = u64(0xffffffffu) * AtaDevice::cd_sector_frames;
         r.pod(p.active); r.pod(p.paused); r.pod(p.completed);
-        if (exact_cd_clock) {
-            r.pod(p.pos); r.pod(p.end);
-            r.pod(p.start_lba); r.pod(p.end_lba); r.pod(p.clock_remainder);
-        } else {
-            // Payload v2/v3 stored floating-point source positions and the
-            // cached LBA (without its bytes). Convert the fractional position
-            // to the current scheduler's sample clock and discard that cache.
-            double pos = 0, end = 0;
-            u64 cached_lba = 0;
-            r.pod(pos); r.pod(end);
-            r.pod(p.start_lba); r.pod(p.end_lba); r.pod(cached_lba);
-            if (!std::isfinite(pos) || !std::isfinite(end) || pos < 0 || end < 0 ||
-                pos > double(max_frames) || end > double(max_frames))
-                throw Error("invalid save-state CD-DA position");
-            pos = std::min(pos, end);
-            p.pos = u64(pos);
-            p.end = u64(end);
-            p.clock_remainder = u64(std::llround((pos - double(p.pos)) * double(cd_clock_hz)));
-            if (p.clock_remainder == cd_clock_hz) {
-                ++p.pos;
-                p.clock_remainder = 0;
-            }
-            if (p.active && p.pos >= p.end) {
-                p.active = p.paused = false;
-                p.completed = true;
-                p.clock_remainder = 0;
-            }
-        }
-        if (p.pos > p.end || p.end > max_frames || p.clock_remainder >= cd_clock_hz)
+        r.pod(p.pos); r.pod(p.end);
+        r.pod(p.start_lba); r.pod(p.end_lba); r.pod(p.clock_remainder);
+        if (p.pos > p.end || p.end > max_frames)
             throw Error("invalid save-state CD-DA clock");
         r.pod(d.error_); r.pod(d.feature_); r.pod(d.sector_count_);
         r.pod(d.lba_low_); r.pod(d.lba_mid_); r.pod(d.lba_high_);
@@ -947,12 +940,11 @@ private:
         w.array(a.idetim_); w.pod(a.udma_ctl_); w.pod(a.tick_acc_);
     }
 
-    static void load_ata(PiixIde& a, StateReader& r, u32 section_ver) {
-        const bool exact_cd_clock = section_ver >= 4;
+    static void load_ata(PiixIde& a, StateReader& r) {
         load_pci_base(a, r);
         for (auto& ch : a.channels_) {
             r.pod(ch.io_base); r.pod(ch.ctrl_base); r.pod(ch.irq);
-            for (auto& d : ch.drives) load_ata_device(d, r, exact_cd_clock, a.cd_clock_hz_);
+            for (auto& d : ch.drives) load_ata_device(d, r);
             r.pod(ch.control); r.pod(ch.irq_reason); r.pod(ch.selected);
             bool pending = false;
             bool asserted = false;

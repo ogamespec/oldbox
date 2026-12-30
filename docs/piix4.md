@@ -134,7 +134,7 @@ Host: Quick/Byte/Byte Data/Word/Block протоколы, KILL, INTEREN,
 W1C status, block FIFO с index pointer, START игнорируется пока не сброшены
 W1C-биты, `SMB_INTRSEL` выбирает SMI# или IRQ9 (маршрутизируется внутрь
 PIIX4), SMB_HST_EN + function-3 IOSE.  Устройства на шине: SPD EEPROM
-(50h–53h), LM78 (2Dh), ICS (69h/4Ch).
+(50h–53h), LM78 (2Dh), IC Works W124 (69h, slave-байт 11010010b; write-only, конфигурация — байты 3-6 блочной записи).
 
 Slave: host slave port 10h (word write), два shadow-порта (SMBSHDW1/2),
 SMBSLVC/SMBSLVEVT match, SMBSHDWCMD/SMBSLVDAT, ALERT_STS при

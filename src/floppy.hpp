@@ -22,6 +22,21 @@ public:
     ~FloppyController() override;
 
     bool attach(const std::string& path);
+    // Board decode of logical device 0 (the W83977TF FDC function): the
+    // machine re-decodes these when the SuperIO configuration changes.
+    // `active=false` floats the register window (LDN0 deactivated).
+    void set_decode(bool active, u16 base);
+    void map_windows();
+    void set_irq_line(int irq) { irq_line_ = irq; }
+    void set_dma_channel(int channel) { dma_channel_ = u8(channel & 7); }
+    // Tape Drive Register (read base+3): media ID / drive type / boot drive
+    // bits composed by the SuperIO from LDN0 CRF1/CRF2 (spec 2.2.4).
+    void set_tape_drive_register(u8 value) { tape_drive_ = value; }
+    // CRF1 bit 0 (SWWP): the drive reports write-protected regardless of WP.
+    void set_forced_write_protect(bool on) { forced_write_protect_ = on; }
+    // CRF1 bit 1 (DISFDDWR): write gating to the medium is disabled.
+    void set_write_disabled(bool on) { write_disabled_ = on; }
+    [[nodiscard]] u16 base() const { return base_; }
     // Ejects the medium without resetting the 82077AA: only the disk-change
     // line latches, so the guest sees the same media-change sequence as on a
     // real drive.  Dirty media is written back first.
@@ -66,6 +81,14 @@ private:
     Bus& bus_;
     Dma& dma_;
     IrqFn irq_;
+    u16 base_ = 0x3f0;
+    bool decoded_ = false;
+    u8 irq_line_ = 6;   // LDN0 CR70
+    u8 dma_channel_ = 2; // LDN0 CR74
+    u8 tape_drive_ = 0x30; // CRF2 drive type A = 11 (2.88 MB), rest 0
+    bool power_down_ = false; // DSR bit 6
+    bool forced_write_protect_ = false; // LDN0 CRF1 bit 0 (SWWP)
+    bool write_disabled_ = false;       // LDN0 CRF1 bit 1 (DISFDDWR)
     std::string path_;
     std::vector<u8> disk_;
     std::vector<u8> disk_b_;

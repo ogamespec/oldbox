@@ -64,8 +64,14 @@
     Super I/O W83977TF, модель повторяет семантику 82077AA);
   - `src/keyboard.*` — 8042 и PS/2-устройства (внешний чип на X-Bus,
     обслуживаемый PIIX4);
-  - `src/lm78.*`, `src/w83877tf.cpp`, `src/flash.*` — LM78, Super I/O
-    W83877TF (только config mode) и W29C020.
+  - `src/w83977tf.*` — Super I/O Winbond W83977TF: plug-and-play
+    конфигурационное пространство (EFER/EFIR/EFDR, LDN-блоки); при
+    PNPCSV=0 регистры ресурсов LDN держат жёсткие дефолты платы (FDC 3F0h
+    IRQ6 DMA2 активен), ядро FDC — модель 82077 во `src/floppy.cpp`;
+  - `src/w124.*` — генератор тактов IC Works W124 на SMBus (адрес 0x69):
+    запись потока IC WORKS (байты конфигурации 3-6), частоты CPU/PCI,
+    spread spectrum, отключение выходов;
+  - `src/lm78.*`, `src/flash.*` — LM78 и W29C020.
 - Прерывания идут по печатным связям: PCI INTA# видео-слота — на вход
   PIRQA# PIIX4 (`Piix4::set_pirq`), и Award POST разводит его через PIRQRC A
   на IRQ11; INTRQ IDE-кабелей — на входы IRQ14/15, IRQ FDC (Super I/O) и

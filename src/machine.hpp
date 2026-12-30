@@ -5,7 +5,8 @@
 #include "cpu.hpp"
 using CpuBackend = oldbox::Cpu;
 #include "i440bx.hpp"
-#include "w83877tf.hpp"
+#include "w83977tf.hpp"
+#include "w124.hpp"
 #include "cpu_apic.hpp"
 #include "s3_trio64.hpp"
 #include "voodoo.hpp"
@@ -86,6 +87,8 @@ public:
     [[nodiscard]] Flash* flash() { return flash_.get(); }
     [[nodiscard]] Piix4& piix4() { return piix4_; }
     [[nodiscard]] Lm78& lm78() { return lm78_; }
+    [[nodiscard]] W83977TF& superio() { return superio_; }
+    [[nodiscard]] W124& w124() { return w124_; }
     [[nodiscard]] const Lm78& lm78() const { return lm78_; }
 
     [[nodiscard]] VideoFrame display_frame() const;
@@ -159,7 +162,9 @@ private:
     std::vector<i16> cd_audio_buffer_;
     PiixIde ide_;
     FloppyController floppy_;
-    W83877TF superio_;
+    W83977TF superio_;
+    W124 w124_;
+    u16 superio_config_mapped_ = 0; // currently mapped config window
     UsbController usb_;
     Lm78 lm78_;
     std::unique_ptr<SmbusPci> smbus_pci_;
@@ -190,6 +195,9 @@ private:
     void attach_storage();
     void map_bios();
     void map_devices();
+    // Re-decodes the FDC window/IRQ/DMA and the config window from the
+    // W83977TF logical device 0 (fired on configuration writes).
+    void apply_superio_config();
     void setup_pci();
     void run_bios_post();
     // Runs the CPU until the scheduler cycle counter reaches `target`, ticking

@@ -579,6 +579,72 @@ TEST(s3_inta_reaches_the_pic_through_pirq_routing) {
     CHECK(!machine.cpu().irq_line());
 }
 
+TEST(superio_ldn0_redecodes_the_fdc_window) {
+    // The W83977TF owns logical device 0: the Award setup values (FDC at
+    // 3F0h IRQ6 DMA2) come from the chip defaults, and a configuration write
+    // must move the whole decode — window, interrupt line and DMA channel —
+    // exactly like the real chip re-decodes its own FDC function.
+    const std::string bios = find_asset("assets/bios/EP-ZXA.bin");
+    if (bios.empty()) {
+        std::printf("[ SKIP ] SuperIO LDN0 integration: assets/bios/EP-ZXA.bin missing\n");
+        return;
+    }
+    SystemConfig cfg;
+    cfg.firmware.bios_path = bios;
+    cfg.headless = true;
+    cfg.no_sdl_audio = true;
+    cfg.audio.enabled = false;
+    cfg.video.voodoo_enabled = false;
+    Machine machine(cfg);
+    auto& sio = machine.superio();
+    auto& bus = machine.bus();
+    auto efer_write = [&](u8 index, u8 value) {
+        bus.io_write8(sio.config_base(), index);
+        bus.io_write8(u16(sio.config_base() + 1), value);
+    };
+    // Enter config mode and check the PNPCSV=0 defaults the machine decoded.
+    bus.io_write8(sio.config_base(), 0x87);
+    bus.io_write8(sio.config_base(), 0x87);
+    CHECK(sio.fdc_active());
+    CHECK_EQ(sio.fdc_base(), 0x03f0);
+    // PNPCSV=0 freezes the resources at the board defaults; unlock them the
+    // way a configured BIOS does before re-routing the device.
+    efer_write(0x24, 0xa5);
+    // Deactivate LDN0: the FDC register window floats (reads return FFh).
+    efer_write(0x30, 0x00);
+    CHECK(!sio.fdc_active());
+    CHECK_EQ(bus.io_read8(0x3f5), 0xffu);
+    CHECK_EQ(bus.io_read8(0x3f7), 0xffu);
+    // Reactivate at 370h with IRQ5 and DMA3 (the secondary convention).
+    efer_write(0x60, 0x03);
+    efer_write(0x61, 0x70);
+    efer_write(0x70, 0x05);
+    efer_write(0x74, 0x03);
+    efer_write(0x30, 0x01);
+    CHECK(sio.fdc_active());
+    CHECK_EQ(sio.fdc_base(), 0x0370);
+    CHECK_EQ(sio.fdc_irq(), 5);
+    CHECK_EQ(sio.fdc_dma(), 3);
+    // The controller answers at the new window (MSR reads RQM after reset).
+    CHECK_EQ(bus.io_read8(0x375) & 0x80, 0x80u);
+    CHECK_EQ(bus.io_read8(0x3f5), 0xffu); // the old window is gone
+    // CRF1 media bits surface in the Tape Drive Register (base+3).
+    efer_write(0xf1, 0x20); // media ID1 (CRF1 bit 5)
+    CHECK_EQ(bus.io_read8(0x373) & 0x80, 0x80u);
+    // A DOR reset pulse raises the controller interrupt on the CR70 line.
+    bus.io_write8(0x372, 0x00); // RESET asserted
+    bus.io_write8(0x372, 0x04); // released, no motor yet
+    CHECK(machine.piix4().pic().irr() & (1u << 5));
+    // Back to the reference defaults for the rest of the process lifetime.
+    efer_write(0x60, 0x03);
+    efer_write(0x61, 0xf0);
+    efer_write(0x70, 0x06);
+    efer_write(0x74, 0x02);
+    efer_write(0xf1, 0x00);
+    efer_write(0x30, 0x01);
+    CHECK_EQ(bus.io_read8(0x3f4) & 0x80, 0x80u);
+}
+
 TEST(machine_type_text_encodes_underscore_as_shifted_minus) {
     // DOS paths contain underscores (C:\GAMES\MONKEY_I); --type must be able
     // to type them.  On PC/AT set 1 underscore is Shift + the minus key.
