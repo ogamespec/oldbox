@@ -32,9 +32,10 @@ MS-DOS, Windows 95/98 и DOS- и Windows-игры — без высокоуро�
   клавиш).
 - **Процессор.** Pentium II 233 или 333 МГц: интерпретатор IA-32 с x87 и MMX
   (real/protected/V86, SMM, APIC) и JIT для x86-64 и AArch64.
-- **Платформа.** i440BX + PIIX4: PCI/ISA, IDE/ATA/ATAPI, PIC, PIT, RTC, DMA,
-  SMBus, UHCI USB, 8042 и LM78. Прерывания идут по печатным связям платы:
-  PCI INTA# видео-слота — через вход PIRQA# и PIRQ-стеринг PIIX4, IRQ
+- **Платформа.** i440BX + PIIX4: PCI/ISA, IDE/ATA/ATAPI (PIO и bus-master
+  DMA, в том числе Ultra DMA/33 с PRD-цепочками и CRC-16), PIC, PIT, RTC,
+  DMA, SMBus, UHCI USB, 8042 и LM78. Прерывания идут по печатным связям
+  платы: PCI INTA# видео-слота — через вход PIRQA# и PIRQ-стеринг PIIX4, IRQ
   ISA-устройств (FDC, AWE64) и INTRQ IDE — через входы IRQ PIIX4. S3 Trio64
   (VGA, VBE, 2D-движок) и 3dfx Voodoo Graphics (SST-1: текстуры, Z/alpha,
   LFB, swapbuffer).
