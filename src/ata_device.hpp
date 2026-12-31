@@ -24,6 +24,13 @@ namespace oldbox {
 // cable (control_write), and INTRQ comes back as a level that this device
 // raises after its command latency.  The peer pointer is the other device
 // on the same cable (EXECUTE DEVICE DIAGNOSTIC resets both devices).
+//
+// DMA transfers run over the same cable as the printed DMA signals
+// (82371AB signal description: PDDREQ/PDDACK#, SDDREQ/SDDACK#): the device
+// raises DMARQ while a DMA command has data to move (dmarq_level), the
+// controller answers with DMACK# (dma_ack) — the UDMA burst CRC segment is
+// exactly the DMACK# window — and moves the bytes themselves through
+// dma_read_data/dma_write_data.
 class AtaDevice {
     friend class StateCodec;
 public:
@@ -77,6 +84,37 @@ public:
     }
     void raise_intrq(u64 latency);
     void clear_intrq(bool notify = true);
+
+    // --- cable: DMA (PDDREQ/PDDACK#, SDDREQ/SDDACK#) ------------------------
+    // True while a DMA command (ATA READ/WRITE DMA or ATAPI PACKET with the
+    // DMA protocol bit) holds data for the bus-master engine.
+    [[nodiscard]] bool dma_command_active() const { return dma_cmd_; }
+    // DMARQ level: asserted once the command data is staged, dropped when the
+    // programmed count has crossed the interface.
+    [[nodiscard]] bool dmarq_level(u64 now) const {
+        return dma_cmd_ && !dma_await_end_ && now >= dma_ready_at_;
+    }
+    // True when the pending DMA command uses the synchronous UDMA protocol
+    // (SET FEATURES 03h transfer mode 4Xh); MW-DMA (2Xh) runs without CRC.
+    [[nodiscard]] bool dma_udma_active() const { return dma_cmd_ && udma_mode_ != kNoDmaMode; }
+    // Selected MW-DMA mode (SET FEATURES 03h 2Xh), kNoDmaMode when none.
+    [[nodiscard]] u8 mwdma_mode() const { return mwdma_mode_; }
+    // DMACK# from the controller.  Assertion opens a burst segment and resets
+    // the CRC register; negation terminates the burst: the device latches the
+    // controller CRC value (UDMA) and finishes or aborts the command.
+    void dma_ack(bool asserted, u16 host_crc = 0);
+    // DMA data cycles on DD[15:0]: the engine pulls/stores bytes of the
+    // command buffer.  Both return the number of bytes actually moved (the
+    // programmed sector count bounds the transfer, not the PRD size).
+    u32 dma_read_data(u8* dst, u32 bytes);
+    u32 dma_write_data(const u8* src, u32 bytes);
+    // ATA-5 UDMA CRC-16 (x^16+x^15+x^2+1, initial value 4C49h, data words
+    // fed most significant bit first, low cable byte first).  Shared by the
+    // device and the PIIX4 engine so a burst comparison uses one definition.
+    static u16 udma_crc_word(u16 crc, u16 word);
+    static constexpr u16 kUdmaCrcInit = 0x4C49;
+    // SET FEATURES 03h has not selected a DMA transfer mode.
+    static constexpr u8 kNoDmaMode = 0xFF;
     // Controller-side SRST/reset handling (see PiixIde::reset_channel).
     void reset_registers();
     // Drops an in-flight request without telling the controller (used when
@@ -149,7 +187,8 @@ public:
     [[nodiscard]] std::string describe() const;
 
 private:
-    enum class Phase { idle, ata_read, ata_write, identify, atapi_cmd, atapi_in };
+    enum class Phase { idle, ata_read, ata_write, ata_dma_read, ata_dma_write,
+                       identify, atapi_cmd, atapi_in };
 
     // One entry of the CD table of contents.  `start_lba`/`end_lba` use the
     // logical block address space of the whole disc (LBA 0 = MSF 00:02:00),
@@ -203,6 +242,9 @@ private:
     void present_packet_signature();
     void start_ata_read(bool lba48, bool multiple);
     void start_ata_write(bool lba48, bool multiple);
+    // READ/WRITE DMA: stage the whole programmed count in the drive buffer
+    // and hand it to the bus-master engine over DMARQ/DMACK#.
+    void start_ata_dma(bool read, bool lba48);
     // The first block of a command waits for the command latency; a block
     // that continues a running transfer follows the previous one at the
     // interface pace (see block_latency).
@@ -274,6 +316,11 @@ private:
     bool lba_mode_ = false;
     bool lba48_ = false;
     u8 pio_mode_ = 4;
+    // Selected DMA transfer modes (SET FEATURES 03h, ATA-4 8.44.2): one of
+    // Multiword DMA (2Xh) or Ultra DMA (4Xh) is active at a time; both
+    // forgotten on reset like the PIO default.
+    u8 mwdma_mode_ = kNoDmaMode;
+    u8 udma_mode_ = kNoDmaMode;
     u32 heads_ = 16;
     u32 spt_ = 63;
     u32 cylinders_ = 0;
@@ -294,6 +341,18 @@ private:
     bool drq_ = false;
     bool data_in_ = false;
     bool multiple_ = false;
+    // DMA command state: `dma_cmd_` spans the whole command (ATA READ/
+    // WRITE DMA or an ATAPI PACKET issued with the DMA protocol bit),
+    // `dma_await_end_` marks the programmed count delivered and the
+    // burst waiting for its CRC-terminated end.
+    bool dma_cmd_ = false;
+    bool dma_await_end_ = false;
+    bool atapi_dma_cmd_ = false;
+    u64 dma_ready_at_ = 0;
+    u16 dma_crc_ = kUdmaCrcInit;
+    // Error register bit 7 (ATA-4 8.44.2.1): UltraDMA CRC mismatch latched at
+    // burst termination, reported together with ABRT.
+    static constexpr u8 kErrIcrc = 0x80;
 
     // --- ATAPI state --------------------------------------------------------
     std::array<u8, 12> packet_{};

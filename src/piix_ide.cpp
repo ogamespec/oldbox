@@ -240,6 +240,7 @@ void PiixIde::reset_channel(Channel& ch) {
     ch.bm_command = 0;
     ch.bm_status = 0;
     ch.bm_dtp = 0;
+    ch.dma = DmaBurst{};
     for (AtaDevice& d : ch.drives) {
         d.reset_registers();
         d.clear_intrq(false);
@@ -261,6 +262,7 @@ void PiixIde::tick(u64 cpu_cycles) {
     for (Channel& ch : channels_) {
         for (AtaDevice& d : ch.drives) d.tick(tick_acc_);
     }
+    for (Channel& ch : channels_) run_dma_engine(ch, cpu_cycles);
     if (channels_[1].drives[0].audio_playing()) {
         if (cd_cycle_source_) sync_cd_clock();
         else channels_[1].drives[0].advance_cd_audio(cpu_cycles);
@@ -502,8 +504,10 @@ void PiixIde::io_write32(u16 port, u32 value) {
 }
 
 // ---------------------------------------------------------------------------
-// Bus-master IDE registers (BAR4).  PIO is used for all transfers, but the
-// register block is implemented so the PCI BAR behaves like a PIIX4.
+// Bus-master IDE registers (BAR4) and the DMA engine (82371AB 5.2/9.4/9.5).
+// The engine walks the PRD descriptor table in guest memory and moves the
+// bytes of the drive's DMA command over the cable at the programmed rate;
+// UDMA bursts carry the CRC-16 the drive verifies at termination.
 // ---------------------------------------------------------------------------
 
 u8 PiixIde::bmi_read(u16 offset) const {
@@ -524,11 +528,18 @@ void PiixIde::bmi_write(u16 offset, u8 value) {
     const u16 reg = u16(offset & 7);
     Channel& ch = channels_[ci];
     switch (reg) {
-    case 0:
-        ch.bm_command = value;
-        if (value & 0x01) ch.bm_status |= 0x01;
-        else ch.bm_status &= u8(~0x01);
+    case 0: {
+        // BMICx: bit 0 starts/stops the engine, bit 3 (RWCON) selects the
+        // direction and is READ ONLY while the bus master function is
+        // active (82371AB 5.2.1); bits 2:1 are reserved.
+        const bool start = (value & 0x01) != 0;
+        const bool was = (ch.bm_command & 0x01) != 0;
+        const u8 rwcon = ch.dma.active ? u8(ch.bm_command & 0x08) : u8(value & 0x08);
+        ch.bm_command = u8(u8(ch.bm_command & ~0x09) | (value & 0x01) | rwcon);
+        if (start && !was) dma_start(ch);
+        else if (!start && was) dma_stop(ch);
         break;
+    }
     case 2:
         if (value & 0x04) ch.bm_status &= u8(~0x04);
         if (value & 0x02) ch.bm_status &= u8(~0x02);
@@ -541,6 +552,162 @@ void PiixIde::bmi_write(u16 offset, u8 value) {
     }
     default:
         break;
+    }
+}
+
+// Loads the descriptor at prd_index into the burst state.  Entry format
+// (82371AB 9.4): dword physical address, 16-bit byte count (0 = 64 Kbytes),
+// bit 7 of the last byte = EOT.  When the engine reads memory (drive ->
+// memory) bit 1 of the base address is masked, as on the silicon.
+void PiixIde::fetch_prd(Channel& ch) {
+    DmaBurst& b = ch.dma;
+    u8 d[8];
+    for (int i = 0; i < 8; ++i) d[i] = bus_.read8(b.prd_base + b.prd_index * 8 + u32(i));
+    u32 addr = u32(d[0]) | (u32(d[1]) << 8) | (u32(d[2]) << 16) | (u32(d[3]) << 24);
+    u32 count = u32(d[4]) | (u32(d[5]) << 8);
+    if (count == 0) count = 65536;
+    b.region_eot = (d[7] & 0x80) != 0;
+    if (!b.write_dir) addr &= ~2u;
+    b.region_addr = addr;
+    b.region_left = count;
+}
+
+void PiixIde::dma_start(Channel& ch) {
+    DmaBurst& b = ch.dma;
+    b.active = true;
+    ch.bm_status |= 0x01; // BMIDEA
+    b.dmack = false;
+    b.unit = ch.selected;
+    b.write_dir = (ch.bm_command & 0x08) != 0;
+    b.prd_base = ch.bm_dtp & ~3u;
+    b.prd_index = 0;
+    b.region_addr = 0;
+    b.region_left = 0;
+    b.region_eot = false;
+    b.acc = 0;
+    b.crc = AtaDevice::kUdmaCrcInit;
+    fetch_prd(ch);
+}
+
+// SSBM cleared, channel reset, or the EOT descriptor retired: the burst is
+// terminated with the CRC handshake and all engine state is lost (82371AB
+// 5.2.1: master operation cannot be stopped and then resumed).
+void PiixIde::dma_stop(Channel& ch) {
+    DmaBurst& b = ch.dma;
+    if (b.dmack) {
+        ch.drives[b.unit].dma_ack(false, b.crc);
+        b.dmack = false;
+    }
+    b.active = false;
+    ch.bm_status &= u8(~0x01);
+}
+
+// The burst terminates while the engine stays armed: the drive negated
+// DMARQ (its programmed count has crossed the cable) with descriptors left,
+// the bit2=1/bit0=1 completion case of 82371AB table 15.  Software clears
+// SSBM afterwards; dma_stop() does the bookkeeping then.
+void PiixIde::dma_burst_end(Channel& ch) {
+    DmaBurst& b = ch.dma;
+    if (b.dmack) {
+        ch.drives[b.unit].dma_ack(false, b.crc);
+        b.dmack = false;
+    }
+    b.crc = AtaDevice::kUdmaCrcInit;
+}
+
+// Cable period for the transferring drive: the UDMA cycle-time bits of
+// UDMATIM (PCT0/PCT1/SCT0/SCT1, 00 = mode 0 120 ns .. 10 = mode 2 60 ns)
+// when the synchronous protocol is in play, otherwise the Multiword DMA
+// mode cycle time the drive accepted (480/150/120 ns per word).
+u32 PiixIde::dma_ct_ns(const Channel& ch, int unit, bool udma) const {
+    if (udma) {
+        static constexpr u32 kUdmaCt[4] = {120, 90, 60, 120};
+        // UDMATIM fields: PCT0 [1:0], PCT1 [5:4], SCT0 [9:8], SCT1 [13:12].
+        const bool primary = &channels_[0] == &ch;
+        const unsigned shift = unsigned(primary ? (unit ? 4 : 0) : (unit ? 12 : 8));
+        return kUdmaCt[(udmatim_ >> shift) & 3u];
+    }
+    static constexpr u32 kMwdmaCt[8] = {480, 150, 120, 120, 120, 120, 120, 120};
+    return kMwdmaCt[ch.drives[unit].mwdma_mode() & 7u];
+}
+
+void PiixIde::run_dma_engine(Channel& ch, u64 cpu_cycles) {
+    DmaBurst& b = ch.dma;
+    if (!b.active) return;
+
+    // The burst is open against the drive that raised DMARQ: the selected
+    // position first, then the peer (only one drive runs a DMA command).
+    AtaDevice* d = nullptr;
+    for (int i = 0; i < 2; ++i) {
+        const int u = (ch.selected + i) & 1;
+        if (ch.drives[u].dma_command_active() && ch.drives[u].dmarq_level(tick_acc_)) {
+            d = &ch.drives[u];
+            b.unit = u;
+            break;
+        }
+    }
+    if (!b.dmack) {
+        // Startup phase: DMARQ asserted, so DMACK# goes out and opens the
+        // CRC segment; the cable period latches here (9.5, "Operation").
+        if (!d) return;
+        b.dmack = true;
+        b.crc = AtaDevice::kUdmaCrcInit;
+        b.ct_ns = dma_ct_ns(ch, b.unit, d->dma_udma_active());
+        d->dma_ack(true);
+    }
+
+    // Budget: two bytes per cable period (one word per UDMATIM cycle-time /
+    // MW-DMA cycle), in 1/256-byte fixed point so no rate is lost to
+    // rounding across tick batches.
+    const u64 cycles_per_byte_fp =
+        std::max<u64>(1, u64(b.ct_ns) * cd_clock_hz_ / 7'812'500ull); // ct*Hz*256/2e9
+    b.acc += cpu_cycles;
+    u64 budget = b.acc * 256 / cycles_per_byte_fp;
+    b.acc -= budget * cycles_per_byte_fp / 256;
+
+    u8 tmp[4];
+    while (budget > 0) {
+        if (b.region_left == 0) {
+            if (b.region_eot) {
+                // Last transfer for the EOT descriptor performed: BMIDEA
+                // clears and the engine terminates (82371AB 5.2.2 bit 0).
+                dma_stop(ch);
+                return;
+            }
+            ++b.prd_index;
+            fetch_prd(ch);
+            continue;
+        }
+        const u32 chunk = u32(std::min<u64>({budget, b.region_left, 4}));
+        u32 moved = 0;
+        if (b.write_dir) {
+            for (u32 i = 0; i < chunk; ++i) tmp[i] = bus_.read8(b.region_addr + i);
+            moved = d->dma_write_data(tmp, chunk);
+        } else {
+            moved = d->dma_read_data(tmp, chunk);
+            for (u32 i = 0; i < moved; ++i) bus_.write8(b.region_addr + i, tmp[i]);
+        }
+        // The engine's CRC mirrors the device's over the same words.
+        for (u32 i = 0; i + 1 < moved; i += 2) {
+            b.crc = AtaDevice::udma_crc_word(b.crc, u16(u16(tmp[i]) | (u16(tmp[i + 1]) << 8)));
+        }
+        b.region_addr += moved;
+        b.region_left -= moved;
+        budget -= std::min<u64>(budget, moved);
+        if (b.region_left == 0 && b.region_eot) {
+            // Last transfer for the EOT descriptor performed: BMIDEA clears
+            // and the engine terminates, even when the drive finished its
+            // programmed count with the same word.
+            dma_stop(ch);
+            return;
+        }
+        if (moved == 0 || !d->dmarq_level(tick_acc_)) {
+            // The drive negated DMARQ: programmed count complete, burst
+            // terminated with the CRC handshake (9.4 step 6).  The engine
+            // stays armed until software clears SSBM.
+            dma_burst_end(ch);
+            return;
+        }
     }
 }
 

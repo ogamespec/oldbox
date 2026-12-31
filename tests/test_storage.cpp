@@ -300,10 +300,13 @@ TEST(ata_identify) {
     CHECK_EQ(identify_string(id, 27, 20), std::string("OLDBOX VIRTUAL HDD"));
     CHECK_EQ(u32(id[60]) | (u32(id[61]) << 16), 4096u);
     CHECK((id[49] & 0x0200) != 0); // LBA supported
-    CHECK((id[49] & 0x0100) == 0); // DMA deliberately not advertised
+    CHECK((id[49] & 0x0100) != 0); // DMA capable
     CHECK_EQ(int(id[64]), 0x0003); // PIO modes 3 and 4
-    CHECK_EQ(int(id[88]), 0x0000); // no UDMA
-    CHECK_EQ(int(id[63]), 0x0000); // no multiword DMA
+    CHECK_EQ(int(id[53] & 0x0004), 0x0004); // word 88 valid
+    CHECK_EQ(int(id[88] & 0x8007), 0x8007); // UDMA modes 0-2, word valid
+    CHECK_EQ(int(id[88] & 0x7700), 0x0000); // no mode selected yet
+    CHECK_EQ(int(id[63] & 0x0007), 0x0007); // multiword DMA 0-2 supported
+    CHECK_EQ(int(id[63] & 0x7700), 0x0000);
 
     u32 sum = 0;
     for (int i = 0; i < 256; ++i) sum += id[i];
@@ -1100,6 +1103,465 @@ TEST(ata_command_set) {
     bus.io_write8(0x1F7, 0x08);
     CHECK_EQ(int(bus.io_read8(0x1F7)) & 0x40, 0x40);
     drop(path);
+}
+
+// ---------------------------------------------------------------------------
+// Bus-master IDE / Ultra DMA (82371AB sections 5.2, 9.4, 9.5)
+// ---------------------------------------------------------------------------
+
+constexpr u16 kDmaBar = 0x2200; // BMIA used by the DMA tests
+
+// Payload pattern that differs per 512-byte sector (i >> 9 is the sector
+// index inside the image).
+constexpr u8 dma_pattern(u32 i) { return u8(i ^ (i >> 9)); }
+
+// Writes a descriptor table (82371AB 9.4): dword address, 16-bit byte count,
+// EOT on the last entry.
+void bm_write_prd(Bus& bus, u32 base, std::initializer_list<std::pair<u32, u32>> regions) {
+    u32 off = base;
+    for (const auto& [addr, count] : regions) {
+        bus.write32(off, addr);
+        bus.write16(off + 4, u16(count));
+        bus.write8(off + 6, 0);
+        bus.write8(off + 7, 0x00);
+        off += 8;
+    }
+    if (!regions.empty()) bus.write8(base + 8 * (regions.size() - 1) + 7, 0x80);
+}
+
+// Steps 2-4 of 82371AB 9.4 "Operation": pointer set, status cleared, SSBM
+// written with the direction bit.
+void bm_start(Bus& bus, int channel, u32 prd_base, bool write) {
+    const u16 bar = u16(kDmaBar + channel * 8);
+    bus.io_write8(u16(bar + 2), 0x06); // clear Error + Interrupt status
+    bus.io_write32(u16(bar + 4), prd_base);
+    bus.io_write8(bar, u8((write ? 0x08 : 0x00) | 0x01));
+}
+
+// Runs until the engine retires its descriptor chain (BMIDEA clear) or the
+// cycle budget runs out; ~0 on timeout.
+u64 run_dma(PiixIde& ata, Bus& bus, int channel, u64 limit = 2'000'000) {
+    const u16 bar = u16(kDmaBar + channel * 8);
+    u64 waited = 0;
+    while (waited < limit) {
+        ata.tick(64);
+        waited += 64;
+        if ((bus.io_read8(u16(bar + 2)) & 0x01) == 0) return waited;
+    }
+    return ~u64(0);
+}
+
+// A primary-master HDD on a programmed PIIX4 IDE function: the fixture the
+// bus-master tests share.  `pattern` fills the image with the payload the
+// DMA tests compare against.
+struct DmaHddRig {
+    std::string path;
+    Bus bus{4u * 1024 * 1024};
+    IrqLog irq;
+    PiixIde ata;
+    explicit DmaHddRig(const char* tag, size_t bytes = 512u * 1024, bool pattern = false)
+        : ata(bus, irq.ata()) {
+        path = unique_path(tag);
+        if (pattern) {
+            std::vector<u8> img(bytes);
+            for (u32 i = 0; i < img.size(); ++i) img[i] = dma_pattern(i);
+            write_file(path, img);
+        } else {
+            write_file(path, std::vector<u8>(bytes, 0));
+        }
+        CHECK(ata.attach_primary_master(path));
+        ata.config_write32(0x20, kDmaBar);     // BMIA
+        ata.config_write32(0x04, 0x00000005u); // IOSE + BME
+    }
+    ~DmaHddRig() { drop(path); }
+
+    void select_udma(u8 mode) {
+        ata_select(bus, 0x1F0, 0xA0);
+        bus.io_write8(0x1F2, u8(0x40 | mode)); // SET TRANSFER MODE 4Xh
+        bus.io_write8(0x1F1, 0x03);            // SET FEATURES
+        bus.io_write8(0x1F7, 0xEF);
+        ata.tick(100'000);
+        // Chip side: synchronous DMA enabled for primary drive 0 with the
+        // matching cycle-time bits in UDMATIM (PCT0).
+        ata.config_write8(0x48, 0x01);
+        ata.config_write8(0x4A, mode);
+    }
+
+    void command(u32 lba, u8 count, u8 op) {
+        ata_select(bus, 0x1F0, 0xA0);
+        ata_set_lba(bus, 0x1F0, lba, count);
+        bus.io_write8(0x1F7, op);
+    }
+};
+
+TEST(ata_set_features_selects_dma_modes) {
+    DmaHddRig rig("ata_setfeatures");
+
+    auto id = read_identify(rig.bus, 0x1F0);
+    CHECK_EQ(int(id[88] & 0x7700), 0x0000); // nothing selected yet
+    CHECK_EQ(int(id[63] & 0x7700), 0x0000);
+
+    // UDMA mode 2: word 88 gains the selected bit, word 63 keeps only the
+    // supported mask.
+    rig.select_udma(2);
+    id = read_identify(rig.bus, 0x1F0);
+    CHECK_EQ(int(id[88]), 0x8407);
+    CHECK_EQ(int(id[63]), 0x0007);
+
+    // A mode the drive does not advertise ends in ABRT and changes nothing.
+    ata_select(rig.bus, 0x1F0, 0xA0);
+    rig.bus.io_write8(0x1F2, 0x43); // UDMA mode 3
+    rig.bus.io_write8(0x1F1, 0x03);
+    rig.bus.io_write8(0x1F7, 0xEF);
+    rig.ata.tick(100'000);
+    CHECK_EQ(int(rig.bus.io_read8(0x1F1)), 0x04); // ABRT
+    id = read_identify(rig.bus, 0x1F0);
+    CHECK_EQ(int(id[88]), 0x8407);
+
+    // Selecting Multiword DMA mode 1 replaces the synchronous mode.
+    ata_select(rig.bus, 0x1F0, 0xA0);
+    rig.bus.io_write8(0x1F2, 0x21); // MW-DMA mode 1
+    rig.bus.io_write8(0x1F1, 0x03);
+    rig.bus.io_write8(0x1F7, 0xEF);
+    rig.ata.tick(100'000);
+    id = read_identify(rig.bus, 0x1F0);
+    CHECK_EQ(int(id[63]), 0x0207); // selected bit 8+m for mode m
+    CHECK_EQ(int(id[88]), 0x8007);
+
+    // SRST forgets the transfer modes like the PIO default (the host driver
+    // re-programs SET FEATURES after the reset protocol).
+    rig.bus.io_write8(0x3F6, 0x04); // SRST
+    rig.bus.io_write8(0x3F6, 0x00);
+    rig.ata.tick(100'000);
+    id = read_identify(rig.bus, 0x1F0);
+    CHECK_EQ(int(id[63] & 0x7700), 0x0000);
+    CHECK_EQ(int(id[88] & 0x7700), 0x0000);
+}
+
+TEST(ata_read_dma_udma_roundtrip) {
+    DmaHddRig rig("ata_read_dma", 512u * 1024, true);
+    rig.select_udma(2); // 60 ns strobe, the PIIX4 "Ultra DMA/33" mode
+
+    // Descriptor table at 20000h: one region of 1 KB at 100000h.
+    bm_write_prd(rig.bus, 0x20000, {{0x100000, 1024}});
+    rig.command(0, 2, 0xC8); // READ DMA
+    rig.ata.tick(100'000);   // first DMARQ comes after the command latency
+    bm_start(rig.bus, 0, 0x20000, false);
+    CHECK(run_dma(rig.ata, rig.bus, 0) < 2'000'000ull);
+
+    const u8 bmis = rig.bus.io_read8(u16(kDmaBar + 2));
+    CHECK_EQ(int(bmis & 0x04), 0x04); // the drive raised INTRQ
+    CHECK_EQ(int(bmis & 0x01), 0x00); // EOT retired BMIDEA
+    CHECK_EQ(int(rig.bus.io_read8(u16(kDmaBar + 0)) & 0x01), 0x01); // SSBM left set
+
+    // The payload landed in guest memory.
+    for (u32 i = 0; i < 1024; ++i) {
+        CHECK_EQ(int(rig.bus.read8(0x100000 + i)), int(dma_pattern(i)));
+    }
+    // Drive side: completed without error, DRQ released.
+    const u8 status = rig.bus.io_read8(0x1F7);
+    CHECK((status & 0x08) == 0);
+    CHECK((status & 0x01) == 0);
+    CHECK_EQ(int(rig.bus.io_read8(0x1F1)), 0x00);
+    // Software clears SSBM after the interrupt (82371AB 9.4 step 7).
+    rig.bus.io_write8(kDmaBar, 0x00);
+    CHECK_EQ(int(rig.bus.io_read8(u16(kDmaBar + 2)) & 0x01), 0x00);
+}
+
+TEST(ata_dma_pacing_follows_udmatim) {
+    // Interface time for 4096 bytes: one word per cable period, i.e. 2048
+    // periods of 60 ns (UDMA mode 2) or 120 ns (the compatible fast timing
+    // the chip falls back to when synchronous DMA is not enabled).  At the
+    // 48 MHz scheduler that is 5898 vs 11796 cycles, on top of one command
+    // latency before the first DMARQ; the engine is clocked from the command
+    // issue onward, so the total sits right above latency + interface time.
+    DmaHddRig rig("ata_dma_pace");
+    bm_write_prd(rig.bus, 0x20000, {{0x100000, 4096}});
+    rig.select_udma(2);
+    rig.command(0, 8, 0xC8);
+    bm_start(rig.bus, 0, 0x20000, false);
+    const u64 udma2 = run_dma(rig.ata, rig.bus, 0);
+    if (std::getenv("OLDBOX_ATA_TRACE")) {
+        std::fprintf(stderr, "udma2=%llu\n", (unsigned long long)udma2);
+    }
+    CHECK(udma2 < 2'000'000ull);
+    // run_dma() counts from the cycle select_udma() already spent (100000):
+    // the command's own latency (50000) plus the interface time sits on top.
+    CHECK(udma2 > 50'000ull + 5898ull - 1'000ull);
+    CHECK(udma2 < 50'000ull + 5898ull + 3'000ull);
+
+    // Same transfer with the synchronous timing disabled in UDMACTL: the
+    // engine falls back to the compatible fast timing (120 ns per word).
+    DmaHddRig rig2("ata_dma_pace_compat");
+    bm_write_prd(rig2.bus, 0x20000, {{0x100000, 4096}});
+    ata_select(rig2.bus, 0x1F0, 0xA0);
+    rig2.bus.io_write8(0x1F2, 0x42);
+    rig2.bus.io_write8(0x1F1, 0x03);
+    rig2.bus.io_write8(0x1F7, 0xEF);
+    rig2.ata.tick(100'000);
+    // no UDMACTL/UDMATIM programming: the chip runs the compatible timing
+    rig2.command(0, 8, 0xC8);
+    bm_start(rig2.bus, 0, 0x20000, false);
+    const u64 compat = run_dma(rig2.ata, rig2.bus, 0);
+    if (std::getenv("OLDBOX_ATA_TRACE")) {
+        std::fprintf(stderr, "compat=%llu\n", (unsigned long long)compat);
+    }
+    CHECK(compat < 2'000'000ull);
+    CHECK(compat > udma2); // half the rate takes longer
+    CHECK(compat > 50'000ull + 11796ull - 1'000ull);
+    CHECK(compat < 50'000ull + 11796ull + 3'000ull);
+}
+
+TEST(ata_write_dma_udma_roundtrip) {
+    DmaHddRig rig("ata_write_dma");
+    rig.select_udma(2);
+
+    // The data starts in guest memory; two PRD regions cover one command.
+    for (u32 i = 0; i < 512; ++i) {
+        rig.bus.write8(0x100000 + i, dma_pattern(i));
+        rig.bus.write8(0x101000 + i, dma_pattern(512 + i));
+    }
+    bm_write_prd(rig.bus, 0x20000, {{0x100000, 512}, {0x101000, 512}});
+    rig.command(4, 2, 0xCA); // WRITE DMA to LBA 4
+    rig.ata.tick(100'000);
+    bm_start(rig.bus, 0, 0x20000, true);
+    CHECK(run_dma(rig.ata, rig.bus, 0) < 2'000'000ull);
+
+    CHECK_EQ(int(rig.bus.io_read8(u16(kDmaBar + 2)) & 0x04), 0x04);
+    const u8 status = rig.bus.io_read8(0x1F7);
+    CHECK((status & 0x01) == 0);
+    CHECK_EQ(int(rig.bus.io_read8(0x1F1)), 0x00);
+    rig.bus.io_write8(kDmaBar, 0x00); // clear SSBM
+
+    // The image on the host carries the new sectors.
+    rig.ata.flush_all();
+    const std::vector<u8> img = read_file(rig.path);
+    for (u32 i = 0; i < 1024; ++i) {
+        CHECK_EQ(int(img[size_t(4) * 512 + i]), int(dma_pattern(i)));
+    }
+}
+
+TEST(ata_read_dma_mwdma_roundtrip) {
+    // Multiword DMA runs without the synchronous CRC protocol and without
+    // any UDMACTL programming.
+    DmaHddRig rig("ata_mwdma", 512u * 1024, true);
+    ata_select(rig.bus, 0x1F0, 0xA0);
+    rig.bus.io_write8(0x1F2, 0x22); // MW-DMA mode 2
+    rig.bus.io_write8(0x1F1, 0x03);
+    rig.bus.io_write8(0x1F7, 0xEF);
+    rig.ata.tick(100'000);
+
+    bm_write_prd(rig.bus, 0x20000, {{0x100000, 512}, {0x101000, 512}});
+    rig.command(2, 2, 0xC8);
+    rig.ata.tick(100'000);
+    bm_start(rig.bus, 0, 0x20000, false);
+    CHECK(run_dma(rig.ata, rig.bus, 0) < 2'000'000ull);
+    for (u32 i = 0; i < 512; ++i) {
+        CHECK_EQ(int(rig.bus.read8(0x100000 + i)), int(dma_pattern(i + 1024)));
+        CHECK_EQ(int(rig.bus.read8(0x101000 + i)), int(dma_pattern(i + 1536)));
+    }
+    const u8 status = rig.bus.io_read8(0x1F7);
+    CHECK((status & 0x01) == 0);
+    CHECK_EQ(int(rig.bus.io_read8(0x1F1)), 0x00);
+}
+
+TEST(ata_dma_prd_smaller_than_transfer_aborts) {
+    // The PRD table ends before the programmed sector count: an error
+    // condition (82371AB table 15), the drive discards the rest and aborts.
+    DmaHddRig rig("ata_dma_truncated");
+    rig.select_udma(2);
+    bm_write_prd(rig.bus, 0x20000, {{0x100000, 512}});
+    rig.command(0, 2, 0xC8);
+    rig.ata.tick(100'000);
+    bm_start(rig.bus, 0, 0x20000, false);
+    CHECK(run_dma(rig.ata, rig.bus, 0) < 2'000'000ull);
+    CHECK_EQ(int(rig.bus.io_read8(u16(kDmaBar + 2)) & 0x01), 0x00);
+    const u8 status = rig.bus.io_read8(0x1F7);
+    CHECK((status & 0x01) != 0); // ERR
+    CHECK_EQ(int(rig.bus.io_read8(0x1F1)), 0x04); // ABRT
+}
+
+TEST(ata_dma_prd_larger_leaves_engine_active) {
+    // The descriptor chain outlasts the transfer: the drive interrupts, the
+    // engine stays armed (BMIDEA=1) until software clears SSBM — the
+    // bit2=1/bit0=1 completion case of 82371AB table 15.
+    DmaHddRig rig("ata_dma_overrun", 512u * 1024, true);
+    rig.select_udma(2);
+    bm_write_prd(rig.bus, 0x20000, {{0x100000, 512}, {0x101000, 512}});
+    rig.command(0, 1, 0xC8);
+    rig.ata.tick(100'000);
+    bm_start(rig.bus, 0, 0x20000, false);
+    u64 waited = 0;
+    while (waited < 2'000'000ull) {
+        rig.ata.tick(64);
+        waited += 64;
+        if ((rig.bus.io_read8(u16(kDmaBar + 2)) & 0x04) != 0) break;
+    }
+    CHECK(waited < 2'000'000ull);
+    const u8 bmis = rig.bus.io_read8(u16(kDmaBar + 2));
+    CHECK_EQ(int(bmis & 0x04), 0x04); // interrupt from the drive
+    CHECK_EQ(int(bmis & 0x01), 0x01); // descriptors left: engine still armed
+    for (u32 i = 0; i < 512; ++i) {
+        CHECK_EQ(int(rig.bus.read8(0x100000 + i)), int(dma_pattern(i)));
+    }
+    rig.bus.io_write8(kDmaBar, 0x00);
+    CHECK_EQ(int(rig.bus.io_read8(u16(kDmaBar + 2)) & 0x01), 0x00);
+}
+
+TEST(atapi_read_dma_roundtrip) {
+    constexpr u32 iso_sectors = 20;
+    std::vector<u8> iso(size_t(iso_sectors) * 2048, 0);
+    u8* pvd = iso.data() + 16 * 2048;
+    pvd[0] = 0x01;
+    std::memcpy(pvd + 1, "CD001", 5);
+    put_le32(pvd + 80, iso_sectors);
+    put_le32(pvd + 84, iso_sectors);
+    for (u32 i = 0; i < 2048; ++i) iso[size_t(18) * 2048 + i] = dma_pattern(i);
+    const std::string path = unique_path("atapi_dma");
+    write_file(path, iso);
+
+    Bus bus(4u * 1024 * 1024);
+    IrqLog irq;
+    PiixIde ata(bus, irq.ata());
+    CHECK(ata.mount_cdrom(path));
+    ata.config_write32(0x20, kDmaBar);
+    ata.config_write32(0x04, 0x00000005u);
+
+    // UDMA mode 2 for the secondary master: SSDE0 and SCT0.
+    ata_select(bus, 0x170, 0xA0);
+    bus.io_write8(0x172, 0x42);
+    bus.io_write8(0x171, 0x03);
+    bus.io_write8(0x177, 0xEF);
+    ata.tick(100'000);
+    ata.config_write8(0x48, 0x04);
+    ata.config_write16(0x4A, 0x0200); // SCT0 = mode 2 cycle time
+
+    // PACKET with the DMA protocol bit in the Feature register.
+    ata_select(bus, 0x170, 0xA0);
+    bus.io_write8(0x171, 0x01); // DMA
+    bus.io_write8(0x177, 0xA0);
+    ata.tick(100'000);
+    const u8 read10[12] = {0x28, 0, 0, 0, 0, 18, 0, 0, 1, 0, 0, 0};
+    for (u8 b : read10) bus.io_write8(0x170, b);
+
+    bm_write_prd(bus, 0x20000, {{0x100000, 2048}});
+    bm_start(bus, 1, 0x20000, false); // secondary channel engine
+    CHECK(run_dma(ata, bus, 1) < 2'000'000ull);
+    const u16 bar2 = u16(kDmaBar + 8);
+    CHECK_EQ(int(bus.io_read8(u16(bar2 + 2)) & 0x04), 0x04);
+    CHECK_EQ(int(bus.io_read8(u16(bar2 + 2)) & 0x01), 0x00);
+    for (u32 i = 0; i < 2048; ++i) {
+        CHECK_EQ(int(bus.read8(0x100000 + i)), int(dma_pattern(i)));
+    }
+    const u8 status = bus.io_read8(0x177);
+    CHECK((status & 0x01) == 0);
+    CHECK_EQ(int(bus.io_read8(0x171)), 0x00);
+    bus.io_write8(bar2, 0x00);
+    drop(path);
+}
+
+TEST(ata_udma_crc_mismatch_is_reported) {
+    // The device half of the cable on its own: the burst ends with the
+    // controller CRC latched on DMACK# negation, and a mismatch latches
+    // ICRC|ABRT into the Error register (ATA-4 8.44.2.1).  The reference
+    // LFSR here transcribes the documented definition (x^16+x^15+x^2+1,
+    // initial value 4C49h, words fed MSB first, low cable byte first).
+    const std::string path = make_image("ata_crc", 512u * 1024);
+    Bus bus(4u * 1024 * 1024);
+    AtaDevice drive;
+    CHECK(drive.attach(path, false));
+
+    auto ref_crc = [](const u8* p, u32 n) {
+        u16 crc = 0x4C49;
+        for (u32 i = 0; i + 1 < n; i += 2) {
+            const u16 word = u16(u16(p[i]) | (u16(p[i + 1]) << 8));
+            for (int bit = 15; bit >= 0; --bit) {
+                const u16 fb = u16(((crc >> 15) ^ (word >> bit)) & 1);
+                crc = u16(crc << 1);
+                if (fb) crc ^= 0x8005;
+            }
+        }
+        return crc;
+    };
+    u64 now = 0;
+    auto tick = [&](u64 cycles) { now += cycles; drive.tick(now); };
+    auto set_udma2 = [&] {
+        drive.task_write8(6, 0xA0, false);
+        drive.task_write8(2, 0x42, false);
+        drive.task_write8(1, 0x03, false);
+        drive.task_write8(7, 0xEF, false);
+        tick(100'000);
+    };
+    auto read_dma = [&](u32 lba, u8 count) {
+        drive.task_write8(6, 0xE0 | u8(lba >> 24), false);
+        drive.task_write8(2, count, false);
+        drive.task_write8(3, u8(lba), false);
+        drive.task_write8(4, u8(lba >> 8), false);
+        drive.task_write8(5, u8(lba >> 16), false);
+        drive.task_write8(7, 0xC8, false);
+        tick(100'000);
+    };
+
+    set_udma2();
+    read_dma(0, 1);
+    CHECK(drive.dmarq_level(now));
+    drive.dma_ack(true);
+    u8 buf[512];
+    u32 got = 0;
+    while (got < 512) got += drive.dma_read_data(buf + got, 2);
+    CHECK_EQ(got, 512u);
+    // Correct CRC: the command completes without error.
+    drive.dma_ack(false, ref_crc(buf, 512));
+    const u8 ok = drive.status_read();
+    CHECK((ok & 0x01) == 0);
+    CHECK_EQ(int(drive.task_read8(1, false)), 0x00);
+
+    // Complemented CRC: ICRC | ABRT in the Error register, ERR in Status.
+    read_dma(2, 1);
+    CHECK(drive.dmarq_level(now));
+    drive.dma_ack(true);
+    got = 0;
+    while (got < 512) got += drive.dma_read_data(buf + got, 2);
+    drive.dma_ack(false, u16(ref_crc(buf, 512) ^ 0xFFFF));
+    const u8 bad = drive.status_read();
+    CHECK((bad & 0x01) != 0);
+    CHECK_EQ(int(drive.task_read8(1, false)), 0x84);
+
+    // A burst ended before the programmed count (PRD table smaller than the
+    // transfer) aborts even with a matching CRC: DMARQ is still up when the
+    // controller closes the burst, so the drive treats it as truncated.
+    read_dma(4, 1);
+    CHECK(drive.dmarq_level(now));
+    drive.dma_ack(true);
+    got = 0;
+    while (got < 128) got += drive.dma_read_data(buf + got, 2);
+    CHECK(drive.dmarq_level(now)); // the count is not exhausted yet
+    drive.dma_ack(false, ref_crc(buf, got));
+    CHECK((drive.status_read() & 0x01) != 0);
+    CHECK_EQ(int(drive.task_read8(1, false)), 0x04); // plain ABRT
+    drop(path);
+}
+
+TEST(bmide_registers_follow_82371ab) {
+    DmaHddRig rig("ata_bmide_regs");
+    // UDMACTL keeps four enable bits, UDMATIM fourteen bits.
+    rig.ata.config_write8(0x48, 0xFF);
+    CHECK_EQ(int(rig.ata.config_read8(0x48)), 0x0F);
+    rig.ata.config_write16(0x4A, 0xFFFF);
+    CHECK_EQ(int(rig.ata.config_read16(0x4A)), 0x3FFF);
+
+    // RWCON is read-only while the engine is armed (5.2.1), BMIDEA follows
+    // the engine, and stopping releases both.
+    bm_write_prd(rig.bus, 0x20000, {{0x100000, 512}});
+    rig.bus.io_write8(kDmaBar, 0x01); // start, reads
+    CHECK_EQ(int(rig.bus.io_read8(u16(kDmaBar + 2)) & 0x01), 0x01);
+    rig.bus.io_write8(kDmaBar, 0x09); // direction write ignored
+    CHECK_EQ(int(rig.bus.io_read8(kDmaBar) & 0x08), 0x00);
+    rig.bus.io_write8(kDmaBar, 0x00); // stop
+    CHECK_EQ(int(rig.bus.io_read8(u16(kDmaBar + 2)) & 0x01), 0x00);
+    rig.bus.io_write8(kDmaBar, 0x08); // writable again
+    CHECK_EQ(int(rig.bus.io_read8(kDmaBar) & 0x08), 0x08);
+    rig.bus.io_write8(kDmaBar, 0x00);
 }
 TEST(floppy_write_protected) {
     const std::string path = make_image("fdc_ro", 1474560);

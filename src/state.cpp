@@ -81,12 +81,13 @@ public:
     }
 
     static void save(const Machine& m, StateWriter& w) {
-        // Section version 6: the W83977TF PnP space replaces the retired
-        // W83877TF stub, the W124 clock generator joins the snapshot, and
-        // the pre-v6 layouts (float CD-DA positions, stub SuperIO) are no
-        // longer accepted.  The optional Voodoo section retains the version
-        // 3 layout.
-        w.pod<u32>(6);
+        // Section version 7: the IDE snapshot grows the bus-master DMA
+        // engine (descriptor walk, burst state, CRC) and the per-device
+        // DMA transfer modes, and now carries SIDETIM/UDMATIM (previously
+        // omitted).  The pre-v7 layouts (PIO-only IDE, v6 SuperIO set) are
+        // no longer accepted.  The optional Voodoo section retains the
+        // version 3 layout.
+        w.pod<u32>(7);
         save_machine(m, w);
         save_cpu(m.cpu_, w);
         save_bus(m.bus_, w);
@@ -122,7 +123,7 @@ public:
 
     static void load(Machine& m, StateReader& r, u32 file_version) {
         const u32 ver = [&] { u32 v = 0; r.pod(v); return v; }();
-        if (ver < 6 || ver > 6) throw Error("unsupported save-state section version");
+        if (ver < 7 || ver > 7) throw Error("unsupported save-state section version");
         load_machine_and_cpu_registers(m, r, file_version);
         load_cpu_context(m.cpu_, r);
         load_bus(m.bus_, r);
@@ -870,6 +871,9 @@ private:
         w.pod(d.atapi_block_size_); w.pod(d.atapi_speed_);
         w.pod(d.atapi_phase_cmd_); w.pod(d.atapi_phase_data_); w.pod(d.atapi_check_);
         w.pod(d.atapi_bc_limit_);
+        w.pod(d.mwdma_mode_); w.pod(d.udma_mode_);
+        w.pod(d.dma_cmd_); w.pod(d.dma_await_end_); w.pod(d.atapi_dma_cmd_);
+        w.pod(d.dma_ready_at_); w.pod(d.dma_crc_);
     }
 
     static void load_ata_device(AtaDevice& d, StateReader& r) {
@@ -914,6 +918,9 @@ private:
         r.pod(d.atapi_block_size_); r.pod(d.atapi_speed_);
         r.pod(d.atapi_phase_cmd_); r.pod(d.atapi_phase_data_); r.pod(d.atapi_check_);
         r.pod(d.atapi_bc_limit_);
+        r.pod(d.mwdma_mode_); r.pod(d.udma_mode_);
+        r.pod(d.dma_cmd_); r.pod(d.dma_await_end_); r.pod(d.atapi_dma_cmd_);
+        r.pod(d.dma_ready_at_); r.pod(d.dma_crc_);
     }
 
     // Section payload v5 appends the per-device INTRQ state (pending,
@@ -934,10 +941,17 @@ private:
             w.pod(ch.drives[0].nien_);
             w.pod(ch.drives[0].intrq_pending_ ? ch.drives[0].intrq_due_at_ : 0);
             w.pod(ch.bm_command); w.pod(ch.bm_status); w.pod(ch.bm_dtp);
+            // Bus-master engine (descriptor walk and burst) plus the slave
+            // and Ultra DMA timing registers.
+            w.pod(ch.dma.active); w.pod(ch.dma.dmack); w.pod(ch.dma.unit);
+            w.pod(ch.dma.write_dir); w.pod(ch.dma.prd_base); w.pod(ch.dma.prd_index);
+            w.pod(ch.dma.region_addr); w.pod(ch.dma.region_left); w.pod(ch.dma.region_eot);
+            w.pod(ch.dma.acc); w.pod(ch.dma.ct_ns); w.pod(ch.dma.crc);
         }
         w.pod(a.pci_command_); w.pod(a.io_enabled_);
         w.array(a.mapped_bar_); w.array(a.mapped_size_);
-        w.array(a.idetim_); w.pod(a.udma_ctl_); w.pod(a.tick_acc_);
+        w.array(a.idetim_); w.pod(a.sidetim_); w.pod(a.udma_ctl_); w.pod(a.udmatim_);
+        w.pod(a.tick_acc_);
     }
 
     static void load_ata(PiixIde& a, StateReader& r) {
@@ -959,10 +973,15 @@ private:
             ch.drives[1].nien_ = nien;
             (void)asserted; // the line level is recomputed from the devices
             r.pod(ch.bm_command); r.pod(ch.bm_status); r.pod(ch.bm_dtp);
+            r.pod(ch.dma.active); r.pod(ch.dma.dmack); r.pod(ch.dma.unit);
+            r.pod(ch.dma.write_dir); r.pod(ch.dma.prd_base); r.pod(ch.dma.prd_index);
+            r.pod(ch.dma.region_addr); r.pod(ch.dma.region_left); r.pod(ch.dma.region_eot);
+            r.pod(ch.dma.acc); r.pod(ch.dma.ct_ns); r.pod(ch.dma.crc);
         }
         r.pod(a.pci_command_); r.pod(a.io_enabled_);
         r.array(a.mapped_bar_); r.array(a.mapped_size_);
-        r.array(a.idetim_); r.pod(a.udma_ctl_); r.pod(a.tick_acc_);
+        r.array(a.idetim_); r.pod(a.sidetim_); r.pod(a.udma_ctl_); r.pod(a.udmatim_);
+        r.pod(a.tick_acc_);
         // Device command latencies measure from the same clock as the chip.
         for (auto& ch : a.channels_) {
             for (auto& d : ch.drives) d.tick(a.tick_acc_);

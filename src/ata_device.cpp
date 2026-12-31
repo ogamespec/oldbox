@@ -306,6 +306,15 @@ void AtaDevice::reset_registers() {
     d.standby_ = false;
     d.drq_ = false;
     d.data_in_ = false;
+    // A reset forgets the selected transfer modes along with everything else
+    // volatile (ATA-6 8.13: the device reverts to its default PIO mode); the
+    // host driver re-programs SET FEATURES 03h after the reset protocol.
+    d.mwdma_mode_ = kNoDmaMode;
+    d.udma_mode_ = kNoDmaMode;
+    d.dma_cmd_ = false;
+    d.dma_await_end_ = false;
+    d.atapi_dma_cmd_ = false;
+    d.dma_crc_ = kUdmaCrcInit;
     d.phase_ = Phase::idle;
     d.buffer_.clear();
     d.buf_pos_ = 0;
@@ -378,6 +387,9 @@ void AtaDevice::abort_command(u8 err) {
     d.error_ = err;
     d.drq_ = false;
     d.data_in_ = false;
+    d.dma_cmd_ = false;
+    d.dma_await_end_ = false;
+    d.atapi_dma_cmd_ = false;
     d.phase_ = Phase::idle;
     d.buffer_.clear();
     d.buf_pos_ = 0;
@@ -467,12 +479,22 @@ void AtaDevice::build_identify(bool atapi) {
         id[20] = 0x0003;
         put_ident_string(id, 23, 4, "OLDBOX1.");
         put_ident_string(id, 27, 20, "OLDBOX VIRTUAL CD-ROM");
-        id[49] = 0x0000;
+        // Word 49 bit 8: DMA capable (SFF-8020i 6.2.1); bit 9: LBA.  Words
+        // 63/88 advertise Multiword DMA 0-2 and Ultra DMA 0-2, the sets the
+        // PIIX4 IDE function can run; the selected-mode bits follow the
+        // SET FEATURES 03h state so a re-IDENTIFY mirrors the device.
+        id[49] = 0x0300;
         id[50] = 0x0000;
         id[51] = 0x0000;
         id[52] = 0x0000;
-        id[53] = 0x0000;
+        id[53] = 0x0007; // words 54-58, 64-70 and 88 valid
+        id[62] = 0x0000;
+        id[63] = u16(0x0007 | (d.mwdma_mode_ != kNoDmaMode ? 0x0100 << d.mwdma_mode_ : 0));
         id[64] = 0x0000;
+        id[65] = 0x0078; // MW-DMA cycle times, 120 ns
+        id[66] = 0x0078;
+        id[67] = 0x0000;
+        id[68] = 0x0000;
         id[80] = 0x0010; // ATA-4
         id[81] = 0x001F;
         id[82] = 0x0000;
@@ -481,7 +503,7 @@ void AtaDevice::build_identify(bool atapi) {
         id[85] = 0x0000;
         id[86] = 0x0000;
         id[87] = 0x0000;
-        id[88] = 0x0000;
+        id[88] = u16(0x8007 | (d.udma_mode_ != kNoDmaMode ? 0x0100 << d.udma_mode_ : 0));
         id[127] = 0x0000;
         id[128] = 0x0000;
     } else {
@@ -497,11 +519,11 @@ void AtaDevice::build_identify(bool atapi) {
         put_ident_string(id, 23, 4, "OLDBOX1.");
         put_ident_string(id, 27, 20, "OLDBOX VIRTUAL HDD");
         id[47] = u16(0x0110 | ((d.multiple_sectors_ & 0x1F) << 8));
-        id[49] = 0x2E00; // LBA, IORDY, IORDY disable, standby timer (no DMA)
+        id[49] = 0x2F00; // LBA, DMA, IORDY, IORDY disable, standby timer
         id[50] = 0x0000;
         id[51] = u16(d.pio_mode_) << 8;
         id[52] = 0x0000;
-        id[53] = 0x0003; // words 54-58 and 64-70 valid
+        id[53] = 0x0007; // words 54-58, 64-70 and 88 valid
         id[54] = u16(d.cylinders_);
         id[55] = u16(d.heads_);
         id[56] = u16(d.spt_);
@@ -511,7 +533,9 @@ void AtaDevice::build_identify(bool atapi) {
         id[60] = u16(lba28 & 0xFFFF);
         id[61] = u16((lba28 >> 16) & 0xFFFF);
         id[62] = 0x0000;
-        id[63] = 0x0000;
+        // Words 63/88: Multiword DMA 0-2 and Ultra DMA 0-2 supported (the
+        // PIIX4 sets); the selected-mode byte follows SET FEATURES 03h.
+        id[63] = u16(0x0007 | (d.mwdma_mode_ != kNoDmaMode ? 0x0100 << d.mwdma_mode_ : 0));
         id[64] = 0x0003; // advanced PIO modes 3 and 4
         id[65] = 0x0078;
         id[66] = 0x0078;
@@ -525,7 +549,7 @@ void AtaDevice::build_identify(bool atapi) {
         id[85] = 0x4228;
         id[86] = 0x3400;
         id[87] = 0x0000;
-        id[88] = 0x0000; // UDMA not advertised
+        id[88] = u16(0x8007 | (d.udma_mode_ != kNoDmaMode ? 0x0100 << d.udma_mode_ : 0));
         id[89] = 0x0000;
         const u64 lba48 = d.sectors_ ? d.sectors_ - 1 : 0;
         id[100] = u16(lba48 & 0xFFFF);
@@ -890,6 +914,59 @@ void AtaDevice::start_ata_write(bool lba48, bool multiple) {
     prepare_write_block(false);
 }
 
+// READ/WRITE DMA (ATA-4 8.24/8.40).  The whole programmed count is staged in
+// the drive buffer first — like a real drive filling its read-ahead cache —
+// and then crosses the cable at the interface pace while DMARQ is asserted;
+// the bus-master engine in piix_ide.cpp decides the actual byte flow.
+void AtaDevice::start_ata_dma(bool read, bool lba48) {
+    AtaDevice& d = *this;
+
+    d.lba48_ = lba48;
+    // A DMA command without a transfer mode selected ends in ABRT (ATA-4
+    // 8.24.1: "if DMA is not enabled, the device shall return command
+    // aborted").
+    if (d.mwdma_mode_ == kNoDmaMode && d.udma_mode_ == kNoDmaMode) {
+        abort_command();
+        return;
+    }
+    const u64 lba = selected_lba();
+    const u32 count = selected_count(lba48);
+    if (!d.present_ || d.sectors_ == 0 || lba == ~u64(0) ||
+        lba > d.sectors_ || u64(count) > d.sectors_ - lba) {
+        abort_command(kErrIdnf);
+        return;
+    }
+    d.error_ = 0;
+    d.data_in_ = read;
+    d.multiple_ = false;
+    d.block_sectors_ = count;
+    d.transfer_remaining_ = count;
+    d.transfer_lba_ = lba;
+    d.current_block_ = 0;
+    d.buf_pos_ = 0;
+    d.dma_cmd_ = true;
+    d.dma_await_end_ = false;
+    if (read) {
+        // Reading the sectors out of the image is the drive's own time, the
+        // same accounting the PIO path uses.
+        PerfScope scope(PerfNode::Ata);
+        d.buffer_.assign(size_t(count) * 512, 0);
+        for (u32 i = 0; i < count; ++i) {
+            if (!read_image_sector(d.transfer_lba_ + i, d.buffer_.data() + size_t(i) * 512)) {
+                abort_command(kErrIdnf);
+                return;
+            }
+        }
+        perf().add_event(PerfNode::Ata, count);
+    } else {
+        d.buffer_.assign(size_t(count) * 512, 0);
+    }
+    d.phase_ = read ? Phase::ata_dma_read : Phase::ata_dma_write;
+    d.drq_ = true;
+    d.dma_crc_ = kUdmaCrcInit;
+    d.dma_ready_at_ = d.now_ + kCommandLatency;
+}
+
 void AtaDevice::start_identify(bool atapi) {
     AtaDevice& d = *this;
 
@@ -909,6 +986,7 @@ void AtaDevice::start_identify(bool atapi) {
 u8 AtaDevice::read_data_byte() {
     AtaDevice& d = *this;
 
+    if (d.dma_cmd_) return 0; // the data port is not the DMA window
     if (!d.drq_ || !d.data_in_) return 0;
     if (d.buf_pos_ >= d.buffer_.size()) {
         if (d.phase_ == Phase::ata_read) finish_read_block();
@@ -947,9 +1025,117 @@ void AtaDevice::write_data_byte(u8 value) {
         }
         return;
     }
+    if (d.dma_cmd_) return; // the data port is not the DMA window
     if (d.phase_ != Phase::ata_write || !d.drq_ || d.data_in_) return;
     if (d.buf_pos_ < d.buffer_.size()) d.buffer_[d.buf_pos_++] = value;
     if (d.buf_pos_ >= d.buffer_.size()) finish_write_block();
+}
+
+// ---------------------------------------------------------------------------
+// Cable: DMA.  DMARQ is a level the engine samples (82371AB 9.4: "The IDE
+// device DMA request signal is sampled on same PCI clock that the IO strobe
+// is negated"); DMACK# frames the UDMA burst segment, the data cycles move
+// command-buffer bytes, and the burst ends with the controller CRC compare.
+// ---------------------------------------------------------------------------
+
+u16 AtaDevice::udma_crc_word(u16 crc, u16 word) {
+    // ATA-5 "UltraDMA CRC": polynomial x^16 + x^15 + x^2 + 1 (8005h), the
+    // register initialized to 4C49h, data words fed most significant bit
+    // first.  Both ends of the cable run this exact function, so the value
+    // the controller delivers at burst termination matches unless a byte was
+    // lost on the way.
+    for (int i = 15; i >= 0; --i) {
+        const u16 bit = u16((word >> i) & 1);
+        const u16 msb = u16((crc >> 15) & 1);
+        crc = u16(crc << 1);
+        if (msb != bit) crc ^= 0x8005;
+    }
+    return crc;
+}
+
+static void dma_crc_add(u16& crc, const u8* p, u32 n) {
+    // Cable words cross low byte first; the CRC covers complete words only.
+    while (n >= 2) {
+        crc = AtaDevice::udma_crc_word(crc, u16(u16(p[0]) | (u16(p[1]) << 8)));
+        p += 2;
+        n -= 2;
+    }
+}
+
+u32 AtaDevice::dma_read_data(u8* dst, u32 bytes) {
+    AtaDevice& d = *this;
+
+    if (!d.dma_cmd_ || d.dma_await_end_ || !d.data_in_) return 0;
+    const u32 n = std::min<u32>(bytes, u32(d.buffer_.size()) - d.buf_pos_);
+    if (n == 0) return 0;
+    std::memcpy(dst, d.buffer_.data() + d.buf_pos_, n);
+    if (d.udma_mode_ != kNoDmaMode) dma_crc_add(d.dma_crc_, d.buffer_.data() + d.buf_pos_, n);
+    d.buf_pos_ += n;
+    if (d.buf_pos_ >= d.buffer_.size()) d.dma_await_end_ = true;
+    return n;
+}
+
+u32 AtaDevice::dma_write_data(const u8* src, u32 bytes) {
+    AtaDevice& d = *this;
+
+    if (!d.dma_cmd_ || d.dma_await_end_ || d.data_in_) return 0;
+    const u32 n = std::min<u32>(bytes, u32(d.buffer_.size()) - d.buf_pos_);
+    if (n == 0) return 0;
+    std::memcpy(d.buffer_.data() + d.buf_pos_, src, n);
+    if (d.udma_mode_ != kNoDmaMode) dma_crc_add(d.dma_crc_, d.buffer_.data() + d.buf_pos_, n);
+    d.buf_pos_ += n;
+    if (d.buf_pos_ >= d.buffer_.size()) d.dma_await_end_ = true;
+    return n;
+}
+
+void AtaDevice::dma_ack(bool asserted, u16 host_crc) {
+    AtaDevice& d = *this;
+
+    if (asserted) {
+        // DMACK# opens a burst segment; the CRC covers exactly this window.
+        d.dma_crc_ = kUdmaCrcInit;
+        return;
+    }
+    if (!d.dma_cmd_) return;
+    // Burst termination (82371AB 9.5): the controller drives its CRC value
+    // and negates DMACK#.  The device compares for UDMA bursts (ATA-4
+    // 8.44.2.1: ICRC + ABRT on mismatch).  A burst that ends before the
+    // programmed count has crossed the cable is the "PRD smaller than the
+    // IDE transfer size" error condition of 82371AB table 15 — the data is
+    // discarded.
+    const bool truncated = !d.dma_await_end_;
+    const bool crc_bad = d.udma_mode_ != kNoDmaMode && host_crc != d.dma_crc_;
+    d.dma_cmd_ = false;
+    d.dma_await_end_ = false;
+    d.atapi_dma_cmd_ = false;
+    if (truncated || crc_bad) {
+        abort_command(u8(kErrAbort | (crc_bad ? kErrIcrc : 0)));
+        return;
+    }
+    if (d.phase_ == Phase::ata_dma_write) {
+        // Commit the whole burst to the image, the same write path as PIO.
+        PerfScope scope(PerfNode::Ata);
+        for (u32 i = 0; i < d.transfer_remaining_; ++i) {
+            write_image_bytes(d.transfer_lba_ + i, d.buffer_.data() + size_t(i) * 512);
+        }
+        if (!persist_sectors(d.transfer_lba_, d.buffer_.data(), d.transfer_remaining_))
+            d.dirty_ = true;
+        perf().add_event(PerfNode::Ata, d.transfer_remaining_);
+        d.transfer_remaining_ = 0;
+        d.phase_ = Phase::idle;
+        d.drq_ = false;
+        raise_intrq(kCommandLatency);
+    } else if (d.phase_ == Phase::ata_dma_read) {
+        d.transfer_remaining_ = 0;
+        d.phase_ = Phase::idle;
+        d.drq_ = false;
+        d.data_in_ = false;
+        raise_intrq(kCommandLatency);
+    } else if (d.phase_ == Phase::atapi_in) {
+        atapi_complete();
+    } else {
+        d.phase_ = Phase::idle;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1041,6 +1227,17 @@ void AtaDevice::atapi_data_in(std::vector<u8> data) {
     d.atapi_phase_cmd_ = false;
     d.atapi_phase_data_ = true;
     d.atapi_check_ = false;
+    if (d.atapi_dma_cmd_) {
+        // DMA protocol for the data phase (PACKET feature bit 0): the CDB
+        // crossed the cable PIO, the payload goes over DMARQ/DMACK#.
+        d.dma_cmd_ = true;
+        d.dma_await_end_ = false;
+        d.dma_crc_ = kUdmaCrcInit;
+        d.dma_ready_at_ = d.now_ + kCommandLatency;
+        d.sector_count_ = 0x02;
+        raise_intrq(kCommandLatency);
+        return;
+    }
     // Interrupt reason: IO=1/CoD=0 (data to the host).  The byte count
     // registers are answered dynamically in io_read8() so they always reflect
     // the rest of the current DRQ data block.
@@ -1916,7 +2113,7 @@ void AtaDevice::write_command(u8 command) {
             }
             raise_intrq(kCommandLatency);
             break;
-        case 0x03: { // SET TRANSFER MODE
+        case 0x03: { // SET TRANSFER MODE (ATA-4 8.44.2)
             const u8 mode = d.sector_count_;
             if ((mode & 0xF8) == 0x08) {
                 const u8 pio = mode & 0x07;
@@ -1925,11 +2122,32 @@ void AtaDevice::write_command(u8 command) {
                     break;
                 }
                 d.pio_mode_ = pio;
-                build_identify(false);
+                build_identify(d.atapi_);
                 raise_intrq(kCommandLatency);
-            } else if ((mode & 0xE0) == 0x20 || (mode & 0xE0) == 0x40) {
-                // Multiword DMA / UDMA are intentionally not offered.
-                abort_command();
+            } else if ((mode & 0xF8) == 0x20) {
+                // Multiword DMA modes 0-2, the set words 62/63 advertise; a
+                // selected mode replaces a previously selected one.
+                const u8 m = mode & 0x07;
+                if (m > 2) {
+                    abort_command();
+                    break;
+                }
+                d.mwdma_mode_ = m;
+                d.udma_mode_ = kNoDmaMode;
+                build_identify(d.atapi_);
+                raise_intrq(kCommandLatency);
+            } else if ((mode & 0xF8) == 0x40) {
+                // Ultra DMA modes 0-2 (60 ns strobe = 33 MB/s at mode 2),
+                // the set word 88 advertises.
+                const u8 m = mode & 0x07;
+                if (m > 2) {
+                    abort_command();
+                    break;
+                }
+                d.udma_mode_ = m;
+                d.mwdma_mode_ = kNoDmaMode;
+                build_identify(d.atapi_);
+                raise_intrq(kCommandLatency);
             } else {
                 abort_command();
             }
@@ -1980,15 +2198,32 @@ void AtaDevice::write_command(u8 command) {
         // validates the read-back value after the command packet.
         d.atapi_bc_limit_ = u16((u16(d.lba_high_) << 8) | d.lba_mid_);
         if (d.atapi_bc_limit_ == 0) d.atapi_bc_limit_ = 0xFFFF;
+        // Feature bit 0 selects the DMA protocol for the data phase
+        // (SFF-8090 8.1.4); the device aborts when no DMA transfer mode has
+        // been selected (ATA-4 8.18.5).
+        d.atapi_dma_cmd_ = (d.feature_ & 0x01) != 0;
+        if (d.atapi_dma_cmd_ && d.mwdma_mode_ == kNoDmaMode && d.udma_mode_ == kNoDmaMode) {
+            abort_command();
+            break;
+        }
         atapi_command();
         break;
     }
-    case 0xC8: case 0xCA: case 0xCB: // READ/WRITE DMA
-    case 0x25: case 0x35:          // READ/WRITE DMA EXT
-        // Bus-master DMA is not offered.  On a PACKET device these are
-        // ATA-only commands and end with the signature like the others.
+    case 0xC8: case 0xC9: // READ DMA (with/without retry)
         if (d.atapi_) abort_ata_command();
-        else abort_command();
+        else start_ata_dma(true, false);
+        break;
+    case 0xCA: case 0xCB: // WRITE DMA (with/without retry)
+        if (d.atapi_) abort_ata_command();
+        else start_ata_dma(false, false);
+        break;
+    case 0x25: // READ DMA EXT
+        if (d.atapi_) abort_ata_command();
+        else start_ata_dma(true, true);
+        break;
+    case 0x35: // WRITE DMA EXT
+        if (d.atapi_) abort_ata_command();
+        else start_ata_dma(false, true);
         break;
     default:
         if (d.atapi_) abort_ata_command();
@@ -2356,8 +2591,11 @@ std::string AtaDevice::describe() const {
     std::string s = atapi_ ? "ATAPI CD-ROM " : "ATA ";
     s += atapi_ ? "OLDBOX VIRTUAL CD-ROM" : "OLDBOX VIRTUAL HDD";
     const u64 bytes = atapi_ ? cd_.bytes : data_.size();
-    s += std::format(" {} ({} sectors, PIO{}, {:04x})",
-                     format_bytes(bytes), sectors_, pio_mode_, u32(identify_[0]));
+    std::string dma;
+    if (udma_mode_ != kNoDmaMode) dma = std::format(" UDMA{}", udma_mode_);
+    else if (mwdma_mode_ != kNoDmaMode) dma = std::format(" MWDMA{}", mwdma_mode_);
+    s += std::format(" {} ({} sectors, PIO{}{}, {:04x})",
+                     format_bytes(bytes), sectors_, pio_mode_, dma, u32(identify_[0]));
     if (atapi_) {
         s += " CD-ROM";
         if (!cd_.tracks.empty()) {

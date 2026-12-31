@@ -14,6 +14,12 @@ namespace oldbox {
 // control blocks, whose cycles it forwards to the selected device on the
 // cable.  INTRQ from either drive is collected into the IRQ14/IRQ15 lines
 // (82371AB section 9.2: primary IRQ14, secondary IRQ15).
+//
+// The bus-master engine (82371AB section 9.4) walks the PRD descriptor
+// table in guest memory and moves the data of the DMA command across the
+// cable while the drive holds DMARQ (PDDREQ/SDDREQ) and the engine holds
+// DMACK# (PDDACK#/SDDACK#); Ultra DMA bursts additionally carry the CRC-16
+// the device verifies at burst termination (section 9.5).
 class PiixIde : public PciDevice, public IoDevice {
     friend class StateCodec;
 public:
@@ -105,6 +111,24 @@ public:
     void config_write32(u8 off, u32 value) override;
 
 private:
+    // One bus-master IDE burst on a channel (82371AB sections 5.2/9.4): the
+    // engine walks the descriptor table and moves bytes between the region
+    // of the current PRD and the drive while DMARQ/DMACK# are up.
+    struct DmaBurst {
+        bool active = false;    // BMIDEA: SSBM set, EOT descriptor not retired
+        bool dmack = false;     // DMACK# level to the transferring drive
+        int unit = 0;           // cable position of the drive in the burst
+        bool write_dir = false; // RWCON latched at start: 1 = memory -> drive
+        u32 prd_base = 0;       // descriptor table base (BMIDTP)
+        u32 prd_index = 0;      // ordinal of the current descriptor
+        u32 region_addr = 0;    // next physical address in the current PRD
+        u32 region_left = 0;    // bytes left in the current PRD
+        bool region_eot = false;
+        u64 acc = 0;            // pacing remainder (scheduler cycles)
+        u32 ct_ns = 120;        // cable period latched when the burst opens
+        u16 crc = AtaDevice::kUdmaCrcInit; // host CRC-16 over the burst
+    };
+
     struct Channel {
         u16 io_base = 0;
         u16 ctrl_base = 0;
@@ -117,6 +141,7 @@ private:
         u8 bm_command = 0;
         u8 bm_status = 0;
         u32 bm_dtp = 0;
+        DmaBurst dma;
     };
 
     Bus& bus_;
@@ -149,6 +174,18 @@ private:
     void unmap_bar(int idx);
     [[nodiscard]] u8 bmi_read(u16 offset) const;
     void bmi_write(u16 offset, u8 value);
+    // Bus-master IDE engine (82371AB 9.4/9.5): start on SSBM, stop on SSBM
+    // clear, close the burst when the drive drops DMARQ or the EOT
+    // descriptor retires.
+    void dma_start(Channel& ch);
+    void dma_stop(Channel& ch);
+    void dma_burst_end(Channel& ch);
+    void fetch_prd(Channel& ch);
+    void run_dma_engine(Channel& ch, u64 cpu_cycles);
+    // Cable period in nanoseconds for a drive of the channel: the UDMA
+    // cycle-time bits of UDMATIM when the drive runs the synchronous
+    // protocol, the Multiword DMA cycle time otherwise.
+    [[nodiscard]] u32 dma_ct_ns(const Channel& ch, int unit, bool udma) const;
 };
 
 } // namespace oldbox
