@@ -62,6 +62,9 @@ Machine::Machine(SystemConfig cfg)
                   ? std::make_unique<Voodoo>(bus_, cfg_.video.voodoo_memory_mb,
                                              Voodoo::TextureLodLayout::Sst1, cfg_.video.voodoo_threads)
                   : nullptr),
+      nv15_(cfg_.video.nv15_enabled
+                ? std::make_unique<Nv15>(bus_, cfg_.video.nv15_memory_mb)
+                : nullptr),
       // INTRQ of each IDE cable is the IRQ14/IRQ15 input of the PIIX4
       // interrupt controller (82371AB 9.2: primary IRQ14, secondary IRQ15),
       // and the FDC in the Super I/O drives the ISA IRQ6 line; both travel
@@ -413,6 +416,17 @@ void Machine::load_firmware() {
         log(LogLevel::info, "firmware", "loaded S3 Trio64 option ROM");
     }
 
+    if (nv15_) {
+        const auto nv15_rom = try_read(cfg_.video.nv15_rom_path);
+        if (!nv15_rom.empty()) {
+            nv15_->load_option_rom(nv15_rom);
+            logf(LogLevel::info, "firmware", "loaded NV15 option ROM: {} bytes", nv15_rom.size());
+        } else {
+            logf(LogLevel::warn, "firmware", "no NV15 option ROM at {}; PCI function still available",
+                 cfg_.video.nv15_rom_path);
+        }
+    }
+
     // The reference board always has its W29C020 flash fitted.  Without an
     // explicit --flash backing file it lives in memory only (changes are
     // discarded on exit); the boot block's flash detection needs it either
@@ -449,6 +463,26 @@ void Machine::setup_pci() {
         pci_.add_device(voodoo_.get(), 12, 0);
         voodoo_->config_write32(0x10, 0xf8000000);
         voodoo_->config_write32(0x04, 0x00000002);
+    }
+    if (nv15_) {
+        // 82443BX Device 1 bridges primary PCI to AGP bus 1.  This is the
+        // firmware resource assignment for the tested reference combination:
+        // AGP card at bus 1/dev 0, a 16 MiB non-prefetch control window at
+        // F0000000 and a 128 MiB prefetchable framebuffer window at
+        // E8000000..EFFFFFFF.  The S3/Voodoo windows stay disjoint.
+        agp_.config_write8(0x18, 0x00); // PBUSN
+        agp_.config_write8(0x19, 0x01); // SBUSN: AGP secondary bus
+        agp_.config_write8(0x1a, 0x01); // SUBUSN
+        agp_.config_write16(0x20, 0xf000u);
+        agp_.config_write16(0x22, 0xf0ffu);
+        agp_.config_write16(0x24, 0xe800u);
+        agp_.config_write16(0x26, 0xefffu);
+        pci_.add_device(nv15_.get(), 0, 0, 1);
+        nv15_->config_write32(0x10, 0xf0000000u);
+        nv15_->config_write32(0x14, 0xe8000000u);
+        nv15_->config_write32(0x04, 0x00000002u);
+        // Deliberately leave BCTRL.VGA_EN clear: the S3 remains the legacy
+        // VGA device and the NV15 is an additional 3D accelerator on AGP.
     }
     s3_.config_write32(0x04, 0x00000002);
     s3_.config_write32(0x10, 0xe0000000);
@@ -587,6 +621,7 @@ void Machine::reset() {
     s3_.reset();
     s3_.set_text_mode();
     if (voodoo_) voodoo_->reset();
+    if (nv15_) nv15_->reset();
     ide_.reset();
     floppy_.reset();
     // Award derives the INT 13h geometry from the CMOS drive type.  A 720K
@@ -923,10 +958,12 @@ void Machine::render_audio(std::span<i16> out, u32 host_rate) {
 }
 
 VideoFrame Machine::display_frame() const {
+    if (nv15_ && nv15_->output_active()) return nv15_->frame();
     if (voodoo_ && !voodoo_->passthrough() && voodoo_->output_active()) return voodoo_->frame();
     return s3_.frame();
 }
 VideoSource* Machine::active_video() {
+    if (nv15_ && nv15_->output_active()) return nv15_.get();
     if (voodoo_ && !voodoo_->passthrough() && voodoo_->output_active()) return voodoo_.get();
     return &s3_;
 }
@@ -1003,6 +1040,7 @@ std::string Machine::status_text() const {
     o << std::format("BIOS    {} bytes {}\n", bios_.size(), vga_bios_.empty() ? "(no VGA ROM)" : "(S3 Trio64 ROM loaded)");
     o << std::format("Video   S3 Trio64 {} MiB, {}\n", cfg_.video.s3_memory_mb,
                      voodoo_ ? std::format("Voodoo {} MiB", cfg_.video.voodoo_memory_mb) : "no Voodoo");
+    if (nv15_) o << "NV15    " << nv15_->status() << "\n";
     o << "Mode    " << s3_.status() << "\n";
     o << std::format("Audio   {}\n", audio_ ? audio_->status() : "disabled");
     o << std::format("Storage {}\n", ide_.status());
@@ -1049,6 +1087,7 @@ std::string Machine::device_list() const {
     o << "Firmware: " << (bios_.empty() ? "none" : std::to_string(bios_.size()) + " bytes") << "\n";
     o << "Video: S3 Trio64 " << cfg_.video.s3_memory_mb << " MiB\n";
     if (voodoo_) o << "3D: 3dfx Voodoo Graphics (SST-1) " << cfg_.video.voodoo_memory_mb << " MiB\n";
+    if (nv15_) o << "3D: NVIDIA NV15 GeForce2 GTS (AGP) " << cfg_.video.nv15_memory_mb << " MiB\n";
     o << "Audio: " << (audio_ ? audio_->status() : "disabled") << "\n";
     o << "Storage: " << ide_.status() << "\n";
     o << "Floppy: " << floppy_.status() << "\n";
@@ -1126,6 +1165,7 @@ bool Machine::self_test(std::string& report) {
     if (pci_.devices().empty()) { ok = false; o << "  FAIL: no PCI devices\n"; }
     if (!pci_.find_vendor(0x5333, 0x8811)) { ok = false; o << "  FAIL: S3 Trio64 missing\n"; }
     if (cfg_.video.voodoo_enabled && !pci_.find_vendor(0x121a, 0x0001)) { ok = false; o << "  FAIL: Voodoo missing\n"; }
+    if (cfg_.video.nv15_enabled && !pci_.find_vendor(0x10de, 0x0150)) { ok = false; o << "  FAIL: NV15 missing\n"; }
     const auto f = s3_.frame();
     if (!f.valid()) { ok = false; o << "  FAIL: S3 produced no frame\n"; }
     else o << std::format("  S3 frame: {}x{}\n", f.width, f.height);
@@ -1133,6 +1173,11 @@ bool Machine::self_test(std::string& report) {
         const auto vf = voodoo_->frame();
         if (vf.valid()) o << std::format("  Voodoo frame: {}x{}\n", vf.width, vf.height);
         else o << "  Voodoo: no swap yet\n";
+    }
+    if (nv15_) {
+        const auto nf = nv15_->frame();
+        if (nf.valid()) o << std::format("  NV15 frame: {}x{}\n", nf.width, nf.height);
+        else o << "  NV15: no 3D frame yet\n";
     }
     if (audio_) {
         std::vector<i16> buf(1024);

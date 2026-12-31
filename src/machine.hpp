@@ -10,6 +10,7 @@ using CpuBackend = oldbox::Cpu;
 #include "cpu_apic.hpp"
 #include "s3_trio64.hpp"
 #include "voodoo.hpp"
+#include "nv15.hpp"
 #include "awe64.hpp"
 #include "speaker.hpp"
 #include "piix_ide.hpp"
@@ -77,6 +78,7 @@ public:
     [[nodiscard]] PciBus& pci() { return pci_; }
     [[nodiscard]] S3Trio64& s3() { return s3_; }
     [[nodiscard]] Voodoo* voodoo() { return voodoo_.get(); }
+    [[nodiscard]] Nv15* nv15() { return nv15_.get(); }
     [[nodiscard]] Awe64* audio() { return audio_.get(); }
     // Renders the sound card and the PC speaker into one interleaved stereo
     // buffer.  The beeper is mixed on top of the card's stream, never in
@@ -151,6 +153,7 @@ private:
     Piix4 piix4_;
     S3Trio64 s3_;
     std::unique_ptr<Voodoo> voodoo_;
+    std::unique_ptr<Nv15> nv15_;
     std::unique_ptr<S3Trio64::Window> legacy_vga_;
     std::unique_ptr<SmramWindow> smram_window_;
     std::unique_ptr<PamWindow> pam_window_;

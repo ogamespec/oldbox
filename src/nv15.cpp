@@ -1,0 +1,1288 @@
+#include "nv15.hpp"
+#include <algorithm>
+#include <bit>
+#include <cmath>
+#include <cstring>
+#include <format>
+#include <limits>
+#include <sstream>
+
+namespace oldbox {
+
+namespace {
+
+constexpr u32 kDmaNotify = 0x180;
+constexpr u32 kRtHoriz = 0x200;
+constexpr u32 kRtVert = 0x204;
+constexpr u32 kRtFormat = 0x208;
+constexpr u32 kRtPitch = 0x20c;
+constexpr u32 kColorOffset = 0x210;
+constexpr u32 kZetaOffset = 0x214;
+constexpr u32 kTexFormat = 0x220;
+constexpr u32 kTexEnable = 0x228;
+constexpr u32 kTexOffset = 0x218;
+constexpr u32 kTexNpotPitch = 0x230;
+constexpr u32 kTexNpotSize = 0x240;
+constexpr u32 kTexFilter = 0x248;
+constexpr u32 kRcInAlpha = 0x260;
+constexpr u32 kRcInRgb = 0x268;
+constexpr u32 kRcColor = 0x270;
+constexpr u32 kRcOutAlpha = 0x278;
+constexpr u32 kRcOutRgb = 0x280;
+constexpr u32 kRcFinal0 = 0x288;
+constexpr u32 kRcFinal1 = 0x28c;
+constexpr u32 kAlphaFuncEnable = 0x300;
+constexpr u32 kBlendEnable = 0x304;
+constexpr u32 kCullEnable = 0x308;
+constexpr u32 kDepthTestEnable = 0x30c;
+constexpr u32 kLightingEnable = 0x314;
+constexpr u32 kStencilEnable = 0x32c;
+constexpr u32 kAlphaFunc = 0x33c;
+constexpr u32 kAlphaRef = 0x340;
+constexpr u32 kBlendSrc = 0x344;
+constexpr u32 kBlendDst = 0x348;
+constexpr u32 kBlendColor = 0x34c;
+constexpr u32 kBlendEquation = 0x350;
+constexpr u32 kDepthFunc = 0x354;
+constexpr u32 kColorMask = 0x358;
+constexpr u32 kDepthWrite = 0x35c;
+constexpr u32 kStencilMask = 0x360;
+constexpr u32 kStencilFunc = 0x364;
+constexpr u32 kStencilRef = 0x368;
+constexpr u32 kStencilFuncMask = 0x36c;
+constexpr u32 kStencilFail = 0x370;
+constexpr u32 kStencilZfail = 0x374;
+constexpr u32 kStencilZpass = 0x378;
+constexpr u32 kCullFace = 0x39c;
+constexpr u32 kFrontFace = 0x3a0;
+constexpr u32 kVertexPos3fX = 0xc00;
+constexpr u32 kVertexPos4fX = 0xc18;
+constexpr u32 kVertexColor4fR = 0xc50;
+constexpr u32 kVertexColor1 = 0xc80;
+constexpr u32 kVertexTex0 = 0xca0;
+constexpr u32 kVertexTex1 = 0xcc8;
+constexpr u32 kVertexFog = 0xce0;
+constexpr u32 kVertexBeginEnd = 0xdfc;
+constexpr u32 kVtxbufBeginEnd = 0x13fc;
+constexpr u32 kNop = 0x100;
+
+constexpr u32 kPrimStop = 0;
+constexpr u32 kPrimTriangles = 5;
+constexpr u32 kPrimTriangleStrip = 6;
+constexpr u32 kPrimTriangleFan = 7;
+constexpr u32 kPrimQuads = 8;
+constexpr u32 kPrimQuadStrip = 9;
+
+float clampf(float v, float lo, float hi) { return std::max(lo, std::min(hi, v)); }
+float clamp01(float v) { return clampf(v, 0.0f, 1.0f); }
+
+u32 bytes_per_pixel_for_rt(u32 color_format) {
+    switch (color_format & 0x0fu) {
+    case 3: return 2; // R5G6B5
+    case 5: // X8R8G8B8
+    case 8: // A8R8G8B8
+    case 9: // B8
+        return 4;
+    default: return 4;
+    }
+}
+
+bool compare_func(u32 func, float lhs, float rhs) {
+    switch (func & 0xffu) {
+    case 0x00: return false;          // NEVER 0x200
+    case 0x01: return lhs < rhs;      // LESS
+    case 0x02: return lhs == rhs;     // EQUAL
+    case 0x03: return lhs <= rhs;     // LEQUAL
+    case 0x04: return lhs > rhs;      // GREATER
+    case 0x05: return lhs != rhs;     // NOTEQUAL
+    case 0x06: return lhs >= rhs;     // GEQUAL
+    case 0x07: return true;           // ALWAYS
+    default: return false;
+    }
+}
+
+float blend_factor(u32 factor, const float src[4], const float dst[4], const float constant[4],
+                   int channel) {
+    switch (factor) {
+    case 0x0000: return 0.0f;
+    case 0x0001: return 1.0f;
+    case 0x0300: return src[channel];
+    case 0x0301: return 1.0f - src[channel];
+    case 0x0302: return src[3];
+    case 0x0303: return 1.0f - src[3];
+    case 0x0304: return dst[3];
+    case 0x0305: return 1.0f - dst[3];
+    case 0x0306: return dst[channel];
+    case 0x0307: return 1.0f - dst[channel];
+    case 0x0308: return channel < 3 ? std::min(src[3], 1.0f - dst[3]) : 1.0f;
+    case 0x8001: return constant[channel];
+    case 0x8002: return 1.0f - constant[channel];
+    case 0x8003: return constant[3];
+    case 0x8004: return 1.0f - constant[3];
+    default: return 0.0f;
+    }
+}
+
+u32 stencil_op(u32 op, u32 current, u32 ref) {
+    switch (op) {
+    case 0x0000: return 0;
+    case 0x150a: return (~current) & 0xffu;
+    case 0x1e00: return current & 0xffu;
+    case 0x1e01: return ref & 0xffu;
+    case 0x1e02: return std::min(current + 1u, 0xffu);
+    case 0x1e03: return current ? current - 1u : 0u;
+    case 0x8507: return (current + 1u) & 0xffu;
+    case 0x8508: return (current - 1u) & 0xffu;
+    default: return current & 0xffu;
+    }
+}
+
+float expand5(u32 v) { return float((v << 3) | (v >> 2)); }
+float expand6(u32 v) { return float((v << 2) | (v >> 4)); }
+
+// The following helpers are small local casts so the pixel math stays readable.
+Nv15::Rgba make_rgba(float r, float g, float b, float a) { return {clamp01(r), clamp01(g), clamp01(b), clamp01(a)}; }
+Nv15::Rgba mul_rgba(const Nv15::Rgba& a, const Nv15::Rgba& b) {
+    return {a.r * b.r, a.g * b.g, a.b * b.b, a.a * b.a};
+}
+Nv15::Rgba add_rgba(const Nv15::Rgba& a, const Nv15::Rgba& b) {
+    return {a.r + b.r, a.g + b.g, a.b + b.b, a.a + b.a};
+}
+
+int wrap_coord(int mode, float coordinate, int size, bool& border) {
+    border = false;
+    if (size <= 0) return 0;
+    const float xf = coordinate * float(size);
+    const int x = int(std::floor(xf));
+    switch (mode) {
+    case 1: return ((x % size) + size) % size; // repeat
+    case 2: { // mirrored repeat
+        const int period = size * 2;
+        int m = ((x % period) + period) % period;
+        if (m >= size) m = period - 1 - m;
+        return m;
+    }
+    case 4: { // clamp to border
+        if (x < 0 || x >= size) { border = true; return 0; }
+        return x;
+    }
+    case 5: // clamp (Mesa's NV10 CLAMP uses edge semantics in this path)
+    case 3: // clamp to edge
+    default:
+        return std::max(0, std::min(size - 1, x));
+    }
+}
+
+} // namespace
+
+// ===========================================================================
+// PCI / BAR / control aperture
+// ===========================================================================
+
+Nv15::Nv15(Bus& bus, u32 memory_mb)
+    : PciDevice(0x10de, 0x0150, 0x03, 0x00, 0x00, 0xa3),
+      bus_(bus),
+      memory_mb_(std::max<u32>(memory_mb, 8)),
+      vram_(std::size_t(std::max<u32>(memory_mb, 8)) * 1024u * 1024u, 0) {
+    set_name("NVIDIA NV15 GeForce2 GTS (AGP)");
+    set_bar(0, kControlBarSize);
+    set_bar(1, kFramebufferBarSize);
+    set_expansion_rom(0x10000);
+    set_interrupt_pin(1);
+    cfg_[0x0c] = 0x08; // cache line, informative
+    cfg_[0x2c] = 0xde; // NVIDIA subsystem IDs (reference board)
+    cfg_[0x2d] = 0x10;
+    cfg_[0x2e] = 0x00;
+    cfg_[0x2f] = 0x00;
+    reset();
+}
+
+Nv15::~Nv15() = default;
+
+void Nv15::reset() {
+    std::fill(regs_.begin(), regs_.end(), 0u);
+    std::fill(pmc_.begin(), pmc_.end(), 0u);
+    std::fill(pbus_.begin(), pbus_.end(), 0u);
+    std::fill(pfifo_.begin(), pfifo_.end(), 0u);
+    std::fill(pfb_.begin(), pfb_.end(), 0u);
+    std::fill(pextdev_.begin(), pextdev_.end(), 0u);
+    pmc_[0x200 / 4] = 0x00111110u; // PMEDIA/PFIFO/PGRAPH/PPMI/PFB/PCRTC enabled
+    pfb_[0x200 / 4] = 0;           // configured by BIOS/driver
+    std::fill(vram_.begin(), vram_.end(), 0u);
+    output_.clear();
+    width_ = height_ = 0;
+    output_active_ = false;
+    ++scanout_revision_;
+    triangles_ = 0;
+    fragments_ = 0;
+    primitive_ = 0;
+    current_ = Vertex{};
+    vertices_.clear();
+}
+
+void Nv15::load_option_rom(std::span<const u8> rom) {
+    if (rom_map_base_ && rom_mapped_) {
+        bus_.unmap_rom(rom_map_base_, rom_map_size_, rom_.data());
+        rom_mapped_ = false;
+    }
+    rom_.assign(rom.begin(), rom.end());
+    u32 size = 0x10000;
+    if (!rom_.empty()) {
+        size = 1;
+        while (size < rom_.size() && size < 0x100000u) size <<= 1;
+        rom_.resize(std::max<std::size_t>(rom_.size(), size), 0xffu);
+    }
+    set_expansion_rom(size);
+    map_option_rom();
+}
+
+void Nv15::map_option_rom() {
+    if (rom_mapped_) {
+        bus_.unmap_rom(rom_map_base_, rom_map_size_, rom_.data());
+        rom_mapped_ = false;
+        rom_map_base_ = rom_map_size_ = 0;
+    }
+    if (rom_base_ && rom_enable_ && !rom_.empty()) {
+        bus_.map_rom(rom_base_, u32(rom_.size()), rom_.data(), "NV15 option ROM");
+        rom_mapped_ = true;
+        rom_map_base_ = rom_base_;
+        rom_map_size_ = u32(rom_.size());
+    }
+}
+
+u32 Nv15::config_read32(u8 off) {
+    if ((off & 0xfcu) == 0x30) {
+        if (rom_probe_ || rom_base_ == 0) {
+            u32 mask = (~(rom_size_ - 1u)) & 0xfffff800u;
+            return mask | 1u;
+        }
+        return (rom_base_ & 0xfffff800u) | (rom_enable_ ? 1u : 0u);
+    }
+    return PciDevice::config_read32(off);
+}
+
+void Nv15::config_write32(u8 off, u32 value) {
+    const u8 aligned = u8(off & 0xfcu);
+    if (aligned == 0x30) {
+        if (value == 0xffffffffu) { rom_probe_ = true; return; }
+        rom_probe_ = false;
+        rom_enable_ = (value & 1u) != 0;
+        rom_base_ = value & 0xfffff800u;
+        map_option_rom();
+        return;
+    }
+    PciDevice::config_write32(off, value);
+}
+
+void Nv15::on_bar_written(u8 index, u32 value, u32 /*size*/) {
+    if (index == 0) bar0_base_ = value & ~(kControlBarSize - 1u);
+    else if (index == 1) bar1_base_ = value & ~(kFramebufferBarSize - 1u);
+    else return;
+    map_windows();
+}
+
+void Nv15::map_windows() {
+    if (bar0_mapped_ && bar0_base_ != bar0_map_base_) {
+        bus_.unmap_device(bar0_map_base_, kControlBarSize, this);
+        bar0_mapped_ = false;
+    }
+    if (bar1_mapped_ && bar1_base_ != bar1_map_base_) {
+        bus_.unmap_device(bar1_map_base_, kFramebufferBarSize, &framebuffer_window_);
+        bar1_mapped_ = false;
+    }
+    if (bar0_base_ && !bar0_mapped_) {
+        bus_.map_mmio(bar0_base_, kControlBarSize, this, "NV15 control registers");
+        bar0_mapped_ = true;
+        bar0_map_base_ = bar0_base_;
+    }
+    if (bar1_base_ && !bar1_mapped_) {
+        bus_.map_mmio(bar1_base_, kFramebufferBarSize, &framebuffer_window_, "NV15 framebuffer");
+        bar1_mapped_ = true;
+        bar1_map_base_ = bar1_base_;
+    }
+}
+
+u32 Nv15::control_read(u32 offset) const {
+    if ((offset & 3u) != 0) return 0;
+    if (offset < 0x1000) return pmc_[offset >> 2];
+    if (offset >= 0x1000 && offset < 0x2000) return pbus_[(offset - 0x1000) >> 2];
+    if (offset >= 0x2000 && offset < 0x4000) return pfifo_[(offset - 0x2000) >> 2];
+    if (offset >= 0x100000 && offset < 0x101000) {
+        if (offset == 0x10020c) return memory_mb_ << 20; // NV_PFB_CSTATUS RAMAMOUNT
+        return pfb_[(offset - 0x100000) >> 2];
+    }
+    if (offset >= 0x101000 && offset < 0x102000) return pextdev_[(offset - 0x101000) >> 2];
+    if (offset >= 0x400000 && offset < 0x402000) return read_method(offset - 0x400000);
+    return 0;
+}
+
+void Nv15::control_write(u32 offset, u32 value) {
+    if ((offset & 3u) != 0) return;
+    if (offset < 0x1000) { pmc_[offset >> 2] = value; return; }
+    if (offset >= 0x1000 && offset < 0x2000) { pbus_[(offset - 0x1000) >> 2] = value; return; }
+    if (offset >= 0x2000 && offset < 0x4000) { pfifo_[(offset - 0x2000) >> 2] = value; return; }
+    if (offset >= 0x100000 && offset < 0x101000) { pfb_[(offset - 0x100000) >> 2] = value; return; }
+    if (offset >= 0x101000 && offset < 0x102000) { pextdev_[(offset - 0x101000) >> 2] = value; return; }
+    if (offset >= 0x400000 && offset < 0x402000) {
+        write_method(offset - 0x400000, value);
+        return;
+    }
+}
+
+u32 Nv15::read32(u32 offset) { return control_read(offset); }
+void Nv15::write32(u32 offset, u32 value) { control_write(offset, value); }
+u8 Nv15::read8(u32 offset) {
+    const u32 word = control_read(offset & ~3u);
+    return u8(word >> ((offset & 3u) * 8u));
+}
+u16 Nv15::read16(u32 offset) {
+    const u32 word = control_read(offset & ~3u);
+    return u16(word >> ((offset & 2u) * 8u));
+}
+void Nv15::write8(u32 offset, u8 value) {
+    const u32 a = offset & ~3u;
+    control_write(a, (control_read(a) & ~(0xffu << ((offset & 3u) * 8u))) |
+                     (u32(value) << ((offset & 3u) * 8u)));
+}
+void Nv15::write16(u32 offset, u16 value) {
+    const u32 a = offset & ~3u;
+    control_write(a, (control_read(a) & ~(0xffffu << ((offset & 2u) * 8u))) |
+                     (u32(value) << ((offset & 2u) * 8u)));
+}
+
+u8 Nv15::vram_read8(u32 offset) const {
+    return offset < vram_.size() ? vram_[offset] : 0xffu;
+}
+void Nv15::vram_write8(u32 offset, u8 value) {
+    if (offset < vram_.size()) vram_[offset] = value;
+}
+u32 Nv15::vram_read32(u32 offset) const {
+    return u32(vram_read8(offset)) | (u32(vram_read8(offset + 1)) << 8) |
+           (u32(vram_read8(offset + 2)) << 16) | (u32(vram_read8(offset + 3)) << 24);
+}
+void Nv15::vram_write32(u32 offset, u32 value) {
+    for (unsigned i = 0; i < 4; ++i) vram_write8(offset + i, u8(value >> (i * 8)));
+}
+
+u8 Nv15::FramebufferWindow::read8(u32 offset) { return owner_.vram_read8(offset); }
+void Nv15::FramebufferWindow::write8(u32 offset, u8 value) { owner_.vram_write8(offset, value); }
+u16 Nv15::FramebufferWindow::read16(u32 offset) {
+    return u16(owner_.vram_read8(offset)) | (u16(owner_.vram_read8(offset + 1)) << 8);
+}
+void Nv15::FramebufferWindow::write16(u32 offset, u16 value) {
+    owner_.vram_write8(offset, u8(value));
+    owner_.vram_write8(offset + 1, u8(value >> 8));
+}
+u32 Nv15::FramebufferWindow::read32(u32 offset) { return owner_.vram_read32(offset); }
+void Nv15::FramebufferWindow::write32(u32 offset, u32 value) { owner_.vram_write32(offset, value); }
+
+// ===========================================================================
+// PGRAPH method dispatch and vertex collection
+// ===========================================================================
+
+u32 Nv15::read_method(u32 offset) const {
+    if ((offset & 3u) != 0 || offset >= kPgraphMethodBytes) return 0;
+    if (offset == 0x6b0 || offset == 0x6b4 || offset == 0x6b8 || offset == 0x6bc)
+        return 0; // STATUS idle; trapped address/data/instruction
+    return reg(offset);
+}
+
+void Nv15::write_method(u32 offset, u32 value) {
+    if ((offset & 3u) != 0 || offset >= kPgraphMethodBytes) return;
+    if (offset == 0x6b0 || offset == 0x6b4 || offset == 0x6b8 || offset == 0x6bc) return;
+    set_reg(offset, value);
+    if (offset >= kRtHoriz && offset <= kColorOffset) surface_dirty_ = true;
+
+    if (offset == kVertexBeginEnd || offset == kVtxbufBeginEnd) {
+        if (value == kPrimStop) {
+            if (current_.pos_set) { vertices_.push_back(current_); current_ = Vertex{}; }
+            flush_vertices();
+            primitive_ = 0;
+        } else {
+            if (current_.pos_set) { vertices_.push_back(current_); current_ = Vertex{}; }
+            flush_vertices();
+            primitive_ = value;
+            vertices_.clear();
+        }
+        return;
+    }
+    if (offset >= kVertexPos3fX && offset <= kVertexFog) method_vertex_attr(offset, value);
+}
+
+void Nv15::method_vertex_attr(u32 offset, u32 value) {
+    const float f = std::bit_cast<float>(value);
+    if (offset == kVertexPos4fX || offset == kVertexPos3fX) {
+        if (current_.pos_set) {
+            vertices_.push_back(current_);
+            current_ = Vertex{};
+        }
+        current_.pos_set = true;
+        current_.x = f;
+        if (offset == kVertexPos3fX) current_.z = 0.0f, current_.w = 1.0f;
+        return;
+    }
+    if (!current_.pos_set) return;
+    if (offset >= kVertexPos4fX + 4 && offset <= kVertexPos4fX + 12) {
+        const unsigned i = (offset - kVertexPos4fX) / 4;
+        if (i == 1) current_.y = f;
+        else if (i == 2) current_.z = f;
+        else if (i == 3) current_.w = f;
+        return;
+    }
+    if (offset >= kVertexPos3fX + 4 && offset <= kVertexPos3fX + 8) {
+        if (offset == kVertexPos3fX + 4) current_.y = f;
+        else current_.z = f;
+        return;
+    }
+    if (offset >= kVertexColor4fR && offset <= kVertexColor4fR + 12) {
+        current_.color[(offset - kVertexColor4fR) / 4] = f;
+        return;
+    }
+    if (offset >= kVertexColor1 && offset <= kVertexColor1 + 8) {
+        current_.color1[(offset - kVertexColor1) / 4] = f;
+        return;
+    }
+    if (offset >= kVertexTex0 && offset <= kVertexTex0 + 12) {
+        current_.tex[0][(offset - kVertexTex0) / 4] = f;
+        return;
+    }
+    if (offset >= kVertexTex1 && offset <= kVertexTex1 + 12) {
+        current_.tex[1][(offset - kVertexTex1) / 4] = f;
+        return;
+    }
+    // Normal, weight and fog are recorded in the register file but are not
+    // consumed by this first-stage fixed-function raster path.
+}
+
+void Nv15::submit(std::span<const u32> words) {
+    std::array<bool, 8> bound{};
+    std::size_t i = 0;
+    while (i < words.size()) {
+        const u32 header = words[i++];
+        if (header & 0x80030000u) break;
+        const u32 method = header & 0x1fffu;
+        const u32 count = (header >> 18) & 0xfffu;
+        const u32 subchannel = (header >> 13) & 7u;
+        const bool non_incrementing = (header & 0x40000000u) != 0;
+        if (count == 0 || i + count > words.size()) break;
+        if (method == 0 && count == 1 && !non_incrementing) {
+            bound[subchannel] = true;
+            i += count;
+            continue;
+        }
+        if (bound[subchannel]) {
+            for (u32 j = 0; j < count; ++j) {
+                const u32 m = (non_incrementing ? method : method + 4u * j) & 0x1fffu;
+                if (m != kNop) write_method(m, words[i + j]);
+            }
+        }
+        i += count;
+    }
+}
+
+// ===========================================================================
+// Texture access and register combiners
+// ===========================================================================
+
+bool Nv15::texture_enabled(unsigned unit) const {
+    return (reg(kTexEnable + 4u * unit) & 0x40000000u) != 0;
+}
+
+namespace {
+
+struct TexDesc {
+    u32 format = 0;
+    u32 width = 1, height = 1;
+    u32 pitch = 4;
+    u32 bpp = 4;
+    u32 wrap_s = 1, wrap_t = 1;
+    bool rect = false;
+};
+
+u32 tex_format_bpp(u32 f) {
+    switch (f) {
+    case 0: case 1: case 11: case 19: return 1;
+    case 2: case 4: case 5: case 16: case 17: return 2;
+    default: return 4;
+    }
+}
+
+} // namespace
+
+Nv15::Rgba Nv15::sample_texel(unsigned unit, int x, int y) const {
+    const u32 word = reg(kTexFormat + 4u * unit);
+    const u32 f = (word >> 7) & 0x1fu;
+    const u32 off = reg(kTexOffset + 4u * unit);
+    const bool rect = f >= 16 && f <= 19;
+    TexDesc desc{};
+    desc.format = f;
+    desc.bpp = tex_format_bpp(f);
+    if (rect) {
+        desc.width = (field(kTexNpotSize + 4u * unit, 16, 31));
+        desc.height = field(kTexNpotSize + 4u * unit, 0, 15);
+        desc.pitch = field(kTexNpotPitch + 4u * unit, 16, 31);
+    } else {
+        desc.width = 1u << field(kTexFormat + 4u * unit, 16, 19);
+        desc.height = 1u << field(kTexFormat + 4u * unit, 20, 23);
+        desc.pitch = desc.width * desc.bpp;
+    }
+    if (desc.width == 0 || desc.height == 0 || desc.pitch < desc.width * desc.bpp) return {};
+    x = ((x % int(desc.width)) + int(desc.width)) % int(desc.width);
+    y = ((y % int(desc.height)) + int(desc.height)) % int(desc.height);
+    const u32 a = off + u32(y) * desc.pitch + u32(x) * desc.bpp;
+    switch (f) {
+    case 0: { // L8
+        const float l = float(vram_read8(a)) / 255.0f;
+        return {l, l, l, 1.0f};
+    }
+    case 1: case 19: { // I8 / I8_RECT
+        const float i = float(vram_read8(a)) / 255.0f;
+        return {i, i, i, i};
+    }
+    case 2: case 16: { // A1R5G5B5
+        const u32 v = vram_read8(a) | (u32(vram_read8(a + 1)) << 8);
+        return {expand5((v >> 10) & 31u) / 255.0f, expand5((v >> 5) & 31u) / 255.0f,
+                expand5(v & 31u) / 255.0f, (v & 0x8000u) ? 1.0f : 0.0f};
+    }
+    case 4: { // A4R4G4B4
+        const u32 v = vram_read8(a) | (u32(vram_read8(a + 1)) << 8);
+        return {float((v >> 8) & 15u) / 15.0f, float((v >> 4) & 15u) / 15.0f,
+                float(v & 15u) / 15.0f, float((v >> 12) & 15u) / 15.0f};
+    }
+    case 5: case 17: { // R5G6B5
+        const u32 v = vram_read8(a) | (u32(vram_read8(a + 1)) << 8);
+        return {expand5((v >> 11) & 31u) / 255.0f, expand6((v >> 5) & 63u) / 255.0f,
+                expand5(v & 31u) / 255.0f, 1.0f};
+    }
+    case 6: case 18: { // A8R8G8B8
+        return {float(vram_read8(a + 2)) / 255.0f, float(vram_read8(a + 1)) / 255.0f,
+                float(vram_read8(a)) / 255.0f, float(vram_read8(a + 3)) / 255.0f};
+    }
+    case 7: { // X8R8G8B8
+        return {float(vram_read8(a + 2)) / 255.0f, float(vram_read8(a + 1)) / 255.0f,
+                float(vram_read8(a)) / 255.0f, 1.0f};
+    }
+    default:
+        return {1.0f, 0.0f, 1.0f, 1.0f};
+    }
+}
+
+Nv15::Rgba Nv15::sample_texture(unsigned unit, float s, float t) const {
+    if (!texture_enabled(unit)) return {};
+    const u32 word = reg(kTexFormat + 4u * unit);
+    const u32 f = (word >> 7) & 0x1fu;
+    const bool rect = f >= 16 && f <= 19;
+    u32 w = rect ? field(kTexNpotSize + 4u * unit, 16, 31)
+                 : (1u << field(kTexFormat + 4u * unit, 16, 19));
+    u32 h = rect ? field(kTexNpotSize + 4u * unit, 0, 15)
+                 : (1u << field(kTexFormat + 4u * unit, 20, 23));
+    if (w == 0 || h == 0) return {};
+    const u32 mode_s = (word >> 24) & 0x0fu;
+    const u32 mode_t = (word >> 28) & 0x0fu;
+    const u32 filt = reg(kTexFilter + 4u * unit);
+    const u32 minify = (filt >> 24) & 0x0fu;
+    const u32 magnify = (filt >> 28) & 0x0fu;
+    const bool linear = magnify == 2 || (texture_enabled(unit) && (minify == 2 || minify == 4 || minify == 6));
+    auto wrap_i = [&](u32 mode, int ix, u32 size, bool& border) {
+        return wrap_coord(int(mode), (float(ix) + 0.5f) / float(size), int(size), border);
+    };
+    if (!linear) {
+        bool bs = false, bt = false;
+        const int x = wrap_i(mode_s, int(std::floor(s * float(w))), w, bs);
+        const int y = wrap_i(mode_t, int(std::floor(t * float(h))), h, bt);
+        if (bs || bt) return {};
+        return sample_texel(unit, x, y);
+    }
+    const float u = s * float(w) - 0.5f;
+    const float v = t * float(h) - 0.5f;
+    const int x0 = int(std::floor(u)), y0 = int(std::floor(v));
+    const float fx = u - float(x0), fy = v - float(y0);
+    Rgba out{};
+    for (int dy = 0; dy < 2; ++dy) {
+        for (int dx = 0; dx < 2; ++dx) {
+            bool bs = false, bt = false;
+            const int ix = wrap_i(mode_s, x0 + dx, w, bs);
+            const int iy = wrap_i(mode_t, y0 + dy, h, bt);
+            const float weight = (dx ? fx : 1.0f - fx) * (dy ? fy : 1.0f - fy);
+            if (bs || bt) continue;
+            const Rgba c = sample_texel(unit, ix, iy);
+            out.r += c.r * weight; out.g += c.g * weight; out.b += c.b * weight; out.a += c.a * weight;
+        }
+    }
+    return out;
+}
+
+namespace {
+
+float rc_map(u32 mapping, float x) {
+    switch (mapping & 7u) {
+    case 0: return x;
+    case 1: return 1.0f - x;
+    case 2: return 2.0f * x - 1.0f;
+    case 3: return 1.0f - 2.0f * x;
+    case 4: return x - 0.5f;
+    case 5: return 0.5f - x;
+    case 6: return x;
+    case 7: return -x;
+    default: return x;
+    }
+}
+
+Nv15::Rgba unpack_argb8(u32 w) {
+    return {float((w >> 16) & 255u) / 255.0f, float((w >> 8) & 255u) / 255.0f,
+            float(w & 255u) / 255.0f, float((w >> 24) & 255u) / 255.0f};
+}
+
+Nv15::Rgba unpack_abgr8(u32 w) {
+    return {float(w & 255u) / 255.0f, float((w >> 8) & 255u) / 255.0f,
+            float((w >> 16) & 255u) / 255.0f, float((w >> 24) & 255u) / 255.0f};
+}
+
+} // namespace
+
+Nv15::Rgba Nv15::eval_rc_stage(u32 input, u32 output, std::array<Rgba, 16>& vars,
+                               bool rgb) const {
+    auto operand = [&](unsigned shift, unsigned channel) -> float {
+        const u32 src = (input >> shift) & 15u;
+        const bool alpha_usage = ((input >> (shift + 4)) & 1u) != 0;
+        const u32 mapping = (input >> (shift + 5)) & 7u;
+        const Rgba v = vars[src & 15u];
+        float x;
+        if (rgb) {
+            if (alpha_usage) x = v.a;
+            else x = channel == 0 ? v.r : channel == 1 ? v.g : v.b;
+        } else {
+            // NV10 alpha combiners use BLUE (0) or ALPHA (1), not red.
+            x = alpha_usage ? v.a : v.b;
+        }
+        return rc_map(mapping, x);
+    };
+    std::array<float, 3> a{}, b{}, c{}, d{};
+    for (unsigned ch = 0; ch < 3; ++ch) {
+        a[ch] = operand(24, ch); b[ch] = operand(16, ch);
+        c[ch] = operand(8, ch); d[ch] = operand(0, ch);
+    }
+    std::array<float, 3> ab{}, cd{}, sum{};
+    if (rgb && (output & (1u << 13))) {
+        const float dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        ab = {dot, dot, dot};
+    } else {
+        for (unsigned ch = 0; ch < 3; ++ch) ab[ch] = a[ch] * b[ch];
+    }
+    if (rgb && (output & (1u << 12))) {
+        const float dot = c[0] * d[0] + c[1] * d[1] + c[2] * d[2];
+        cd = {dot, dot, dot};
+    } else {
+        for (unsigned ch = 0; ch < 3; ++ch) cd[ch] = c[ch] * d[ch];
+    }
+    for (unsigned ch = 0; ch < 3; ++ch) sum[ch] = ab[ch] + cd[ch];
+    const u32 ab_out = (output >> 4) & 15u;
+    const u32 cd_out = output & 15u;
+    const u32 sum_out = (output >> 8) & 15u;
+    constexpr u32 kSpare0 = 12;
+    float result[3]{};
+    if (ab_out == kSpare0) {
+        std::copy(ab.begin(), ab.end(), result);
+    } else if (cd_out == kSpare0) {
+        std::copy(cd.begin(), cd.end(), result);
+    } else if (sum_out == kSpare0) {
+        std::copy(sum.begin(), sum.end(), result);
+    } else {
+        return {};
+    }
+    if (output & (1u << 15)) { // BIAS_BY_NEGATIVE_ONE_HALF
+        for (float& x : result) x -= 0.5f;
+    }
+    switch ((output >> 16) & 3u) {
+    case 1: for (float& x : result) x *= 2.0f; break;
+    case 2: for (float& x : result) x *= 4.0f; break;
+    case 3: for (float& x : result) x *= 0.5f; break;
+    default: break;
+    }
+    if (rgb) return {clamp01(result[0]), clamp01(result[1]), clamp01(result[2]), 0.0f};
+    const float alpha = clamp01(result[0]);
+    return {alpha, alpha, alpha, alpha};
+}
+
+Nv15::Rgba Nv15::evaluate_combiner(const Rgba& primary, const Rgba& secondary,
+                                   const Rgba& texture0, const Rgba& texture1) const {
+    std::array<Rgba, 16> vars{};
+    vars[1] = unpack_argb8(reg(kRcColor));
+    vars[2] = unpack_argb8(reg(kRcColor + 4));
+    vars[3] = unpack_abgr8(reg(0x2a8)); // FOG_COLOR, ABGR8
+    vars[4] = primary;
+    vars[5] = secondary;
+    vars[8] = texture0;
+    vars[9] = texture1;
+    vars[12] = primary; // PREVIOUS in stage 0 is PRIMARY_COLOR; hardware spare starts as zero
+    for (unsigned unit = 0; unit < 2; ++unit) {
+        const u32 rgb_out = reg(kRcOutRgb + 4u * unit);
+        const u32 a_out = reg(kRcOutAlpha + 4u * unit);
+        if ((rgb_out | a_out) == 0) continue;
+        Rgba rgb{};
+        if (rgb_out) rgb = eval_rc_stage(reg(kRcInRgb + 4u * unit), rgb_out, vars, true);
+        else rgb = {vars[12].r, vars[12].g, vars[12].b, 0.0f};
+        float alpha = vars[12].a;
+        if (a_out) alpha = eval_rc_stage(reg(kRcInAlpha + 4u * unit), a_out, vars, false).a;
+        vars[12] = {rgb.r, rgb.g, rgb.b, alpha};
+        vars[14] = add_rgba(vars[12], secondary);
+    }
+    const u32 f0 = reg(kRcFinal0);
+    const u32 f1 = reg(kRcFinal1);
+    auto final_slot = [&](u32 word, unsigned shift, int channel) -> float {
+        const u32 src = (word >> shift) & 15u;
+        const bool alpha_usage = ((word >> (shift + 4)) & 1u) != 0;
+        const u32 mapping = (word >> (shift + 5)) & 7u;
+        const Rgba v = vars[src & 15u];
+        float x;
+        if (channel < 0) x = v.a;
+        else if (alpha_usage) x = v.a;
+        else x = channel == 0 ? v.r : channel == 1 ? v.g : v.b;
+        return rc_map(mapping, x);
+    };
+    Rgba out{};
+    const u32 d_src = f0 & 15u;
+    float rgb[3]{};
+    for (int ch = 0; ch < 3; ++ch) {
+        const float a = final_slot(f0, 24, ch);
+        const float b = final_slot(f0, 16, ch);
+        const float c = final_slot(f0, 8, ch);
+        const float d_direct = final_slot(f0, 0, ch);
+        const float e = final_slot(f1, 24, ch);
+        const float f = final_slot(f1, 16, ch);
+        const float d = d_src == 15u ? e * f : d_direct;
+        rgb[ch] = clamp01(a * b + (1.0f - a) * c + d);
+    }
+    out.r = rgb[0]; out.g = rgb[1]; out.b = rgb[2];
+    out.a = clamp01(final_slot(f1, 8, -1));
+    return out;
+}
+
+// ===========================================================================
+// Rasterisation and output surface
+// ===========================================================================
+
+bool Nv15::surface_geometry(u32& w, u32& h, u32& bpp, u32& pitch) const {
+    w = field(kRtHoriz, 16, 31);
+    h = field(kRtVert, 16, 31);
+    if (w == 0 || h == 0 || w > 4096 || h > 4096) return false;
+    bpp = bytes_per_pixel_for_rt(reg(kRtFormat) & 0x0fu);
+    pitch = reg(kRtPitch) & 0xffffu;
+    if (pitch < w * bpp) pitch = w * bpp;
+    return true;
+}
+
+void Nv15::refresh_output() {
+    u32 w = 0, h = 0, bpp = 0, pitch = 0;
+    if (!surface_geometry(w, h, bpp, pitch)) {
+        surface_dirty_ = false;
+        output_active_ = false;
+        return;
+    }
+    width_ = w;
+    height_ = h;
+    output_.assign(std::size_t(w) * std::size_t(h), 0xff000000u);
+    const u32 rt = reg(kRtFormat);
+    const u32 cf = rt & 0x0fu;
+    const u32 base = color_offset();
+    for (u32 y = 0; y < h; ++y) {
+        for (u32 x = 0; x < w; ++x) {
+            const u32 a = base + y * pitch + x * bpp;
+            u32 rgb = 0;
+            if (cf == 3 && bpp == 2) {
+                const u32 v = vram_read8(a) | (u32(vram_read8(a + 1)) << 8);
+                rgb = (u32(std::lround(expand5((v >> 11) & 31u))) << 16) |
+                      (u32(std::lround(expand6((v >> 5) & 63u))) << 8) |
+                      u32(std::lround(expand5(v & 31u)));
+            } else if ((cf == 5 || cf == 8) && bpp == 4) {
+                const u32 v = vram_read32(a);
+                rgb = v & 0x00ffffffu;
+            }
+            output_[std::size_t(y) * w + x] = 0xff000000u | rgb;
+        }
+    }
+    surface_dirty_ = false;
+    ++scanout_revision_;
+}
+
+VideoFrame Nv15::frame() const {
+    if (!output_active_ || width_ == 0 || height_ == 0 || output_.empty()) return {};
+    if (surface_dirty_) {
+        const_cast<Nv15*>(this)->refresh_output();
+        if (!output_active_) return {};
+    }
+    return {output_.data(), int(width_), int(height_), int(width_), scanout_revision_};
+}
+
+std::string Nv15::status() const {
+    return std::format("NV15 GeForce2 GTS (AGP) {}x{}, {} triangles, {} fragments, {}",
+                       width_, height_, triangles_, fragments_,
+                       output_active_ ? "active" : "idle");
+}
+
+void Nv15::flush_vertices() {
+    if (current_.pos_set) {
+        vertices_.push_back(current_);
+        current_ = Vertex{};
+    }
+    if (vertices_.empty() || primitive_ == 0) {
+        vertices_.clear();
+        current_ = Vertex{};
+        return;
+    }
+    auto tri = [&](std::size_t i, std::size_t j, std::size_t k) {
+        if (k < vertices_.size()) draw_triangle(vertices_[i], vertices_[j], vertices_[k]);
+    };
+    switch (primitive_) {
+    case kPrimTriangles:
+        for (std::size_t i = 0; i + 2 < vertices_.size(); i += 3) tri(i, i + 1, i + 2);
+        break;
+    case kPrimTriangleStrip:
+        for (std::size_t i = 0; i + 2 < vertices_.size(); ++i) {
+            if (i & 1u) tri(i + 1, i, i + 2);
+            else tri(i, i + 1, i + 2);
+        }
+        break;
+    case kPrimTriangleFan:
+        for (std::size_t i = 1; i + 1 < vertices_.size(); ++i) tri(0, i, i + 1);
+        break;
+    case kPrimQuads:
+        for (std::size_t i = 0; i + 3 < vertices_.size(); i += 4) {
+            tri(i, i + 1, i + 2);
+            tri(i, i + 2, i + 3);
+        }
+        break;
+    case kPrimQuadStrip:
+        for (std::size_t i = 0; i + 3 < vertices_.size(); i += 2) {
+            tri(i, i + 1, i + 3);
+            tri(i, i + 3, i + 2);
+        }
+        break;
+    case 2: // LINES
+        for (std::size_t i = 0; i + 1 < vertices_.size(); i += 2) draw_line(vertices_[i], vertices_[i + 1]);
+        break;
+    case 4: // LINE_STRIP
+        for (std::size_t i = 0; i + 1 < vertices_.size(); ++i) draw_line(vertices_[i], vertices_[i + 1]);
+        break;
+    case 3: // LINE_LOOP
+        for (std::size_t i = 0; i + 1 < vertices_.size(); ++i) draw_line(vertices_[i], vertices_[i + 1]);
+        if (vertices_.size() > 2) draw_line(vertices_.back(), vertices_.front());
+        break;
+    default:
+        break;
+    }
+    vertices_.clear();
+    u32 w = 0, h = 0, bpp = 0, pitch = 0;
+    if (surface_geometry(w, h, bpp, pitch)) {
+        output_active_ = true;
+        refresh_output();
+    }
+}
+
+void Nv15::draw_triangle(const Vertex& a, const Vertex& b, const Vertex& c) {
+    u32 sw = 0, sh = 0, bpp = 0, spitch = 0;
+    if (!surface_geometry(sw, sh, bpp, spitch)) return;
+    const float area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+    if (std::fabs(area) < 1e-7f) return;
+    if (reg(kCullEnable) & 1u) {
+        const bool ccw = area > 0.0f;
+        const bool front = ccw == ((reg(kFrontFace) & 0x1u) != 0u);
+        const u32 mode = reg(kCullFace);
+        const bool cull = (mode == 0x404u && front) || (mode == 0x405u && !front) ||
+                          (mode == 0x408u);
+        if (cull) return;
+    }
+    const float minxf = std::min({a.x, b.x, c.x});
+    const float maxxf = std::max({a.x, b.x, c.x});
+    const float minyf = std::min({a.y, b.y, c.y});
+    const float maxyf = std::max({a.y, b.y, c.y});
+    const int minx = std::max(0, int(std::floor(minxf)));
+    const int maxx = std::min(int(sw) - 1, int(std::ceil(maxxf)));
+    const int miny = std::max(0, int(std::floor(minyf)));
+    const int maxy = std::min(int(sh) - 1, int(std::ceil(maxyf)));
+    if (minx > maxx || miny > maxy) return;
+    ++triangles_;
+    for (int y = miny; y <= maxy; ++y) {
+        for (int x = minx; x <= maxx; ++x) {
+            const float px = float(x) + 0.5f, py = float(y) + 0.5f;
+            const float w0 = ((b.y - c.y) * (px - c.x) + (c.x - b.x) * (py - c.y)) / area;
+            const float w1 = ((c.y - a.y) * (px - c.x) + (a.x - c.x) * (py - c.y)) / area;
+            const float w2 = 1.0f - w0 - w1;
+            if (w0 < 0.0f || w1 < 0.0f || w2 < 0.0f) continue;
+            Vertex v{};
+            v.x = a.x * w0 + b.x * w1 + c.x * w2;
+            v.y = a.y * w0 + b.y * w1 + c.y * w2;
+            v.z = a.z * w0 + b.z * w1 + c.z * w2;
+            v.w = a.w * w0 + b.w * w1 + c.w * w2;
+            for (int k = 0; k < 4; ++k) {
+                v.color[k] = a.color[k] * w0 + b.color[k] * w1 + c.color[k] * w2;
+                v.color1[k] = a.color1[k] * w0 + b.color1[k] * w1 + c.color1[k] * w2;
+            }
+            for (int unit = 0; unit < 2; ++unit)
+                for (int k = 0; k < 4; ++k)
+                    v.tex[unit][k] = a.tex[unit][k] * w0 + b.tex[unit][k] * w1 + c.tex[unit][k] * w2;
+            shade_pixel(x, y, v);
+        }
+    }
+}
+
+void Nv15::draw_line(const Vertex& a, const Vertex& b) {
+    const int x0 = int(std::lround(a.x)), y0 = int(std::lround(a.y));
+    const int x1 = int(std::lround(b.x)), y1 = int(std::lround(b.y));
+    const int dx = std::abs(x1 - x0), dy = -std::abs(y1 - y0);
+    const int sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1;
+    int err = dx + dy, x = x0, y = y0;
+    int steps = 0;
+    while (steps++ < 65536) {
+        const float t = (dx == 0 && dy == 0) ? 0.0f
+            : float(std::abs(x - x0) + std::abs(y - y0)) /
+              float(std::max(1, std::abs(x1 - x0) + std::abs(y1 - y0)));
+        Vertex v = a;
+        v.x = float(x); v.y = float(y);
+        v.z = a.z + (b.z - a.z) * t; v.w = a.w + (b.w - a.w) * t;
+        for (int k = 0; k < 4; ++k) {
+            v.color[k] = a.color[k] + (b.color[k] - a.color[k]) * t;
+            v.color1[k] = a.color1[k] + (b.color1[k] - a.color1[k]) * t;
+        }
+        for (int u = 0; u < 2; ++u)
+            for (int k = 0; k < 4; ++k) v.tex[u][k] = a.tex[u][k] + (b.tex[u][k] - a.tex[u][k]) * t;
+        shade_pixel(x, y, v);
+        if (x == x1 && y == y1) break;
+        const int e2 = 2 * err;
+        if (e2 >= dy) { err += dy; x += sx; }
+        if (e2 <= dx) { err += dx; y += sy; }
+    }
+}
+
+void Nv15::shade_pixel(int x, int y, const Vertex& v) {
+    u32 sw = 0, sh = 0, bpp = 0, spitch = 0;
+    if (!surface_geometry(sw, sh, bpp, spitch) || x < 0 || y < 0 || x >= int(sw) || y >= int(sh))
+        return;
+    const u32 rt = reg(kRtFormat);
+    const u32 cf = rt & 0x0fu;
+    const u32 base = color_offset();
+    auto load_pixel = [&](u32 addr, float out[4]) {
+        out[0] = out[1] = out[2] = 0.0f;
+        out[3] = 1.0f;
+        if (cf == 3 && bpp == 2) {
+            const u32 r = vram_read8(addr) | (u32(vram_read8(addr + 1)) << 8);
+            out[0] = expand5((r >> 11) & 31u) / 255.0f;
+            out[1] = expand6((r >> 5) & 63u) / 255.0f;
+            out[2] = expand5(r & 31u) / 255.0f;
+        } else if (cf == 5 && bpp == 4) {
+            const u32 r = vram_read32(addr);
+            out[0] = float((r >> 16) & 255u) / 255.0f;
+            out[1] = float((r >> 8) & 255u) / 255.0f;
+            out[2] = float(r & 255u) / 255.0f;
+        } else if (cf == 8 && bpp == 4) {
+            const u32 r = vram_read32(addr);
+            out[0] = float((r >> 16) & 255u) / 255.0f;
+            out[1] = float((r >> 8) & 255u) / 255.0f;
+            out[2] = float(r & 255u) / 255.0f;
+            out[3] = float((r >> 24) & 255u) / 255.0f;
+        }
+    };
+    const u32 pixel_addr = base + u32(y) * spitch + u32(x) * bpp;
+    float dst[4]{};
+    load_pixel(pixel_addr, dst);
+    Rgba primary{clamp01(v.color[0]), clamp01(v.color[1]), clamp01(v.color[2]), clamp01(v.color[3])};
+    Rgba secondary{clamp01(v.color1[0]), clamp01(v.color1[1]), clamp01(v.color1[2]), clamp01(v.color1[3])};
+    auto tex_coord = [&](unsigned unit) {
+        const float q = v.tex[unit][3];
+        const float inv = std::fabs(q) > 1e-6f ? 1.0f / q : 1.0f;
+        return std::pair<float, float>(v.tex[unit][0] * inv, v.tex[unit][1] * inv);
+    };
+    const auto [s0, t0] = tex_coord(0);
+    const auto [s1, t1] = tex_coord(1);
+    const Rgba tex0 = sample_texture(0, s0, t0);
+    const Rgba tex1 = sample_texture(1, s1, t1);
+    Rgba c = evaluate_combiner(primary, secondary, tex0, tex1);
+    if ((reg(kAlphaFuncEnable) & 1u) &&
+        !compare_func(reg(kAlphaFunc), c.a * 255.0f, float(reg(kAlphaRef) & 0xffu)))
+        return;
+
+    const bool z16 = ((rt >> 4) & 3u) == 1;
+    const bool depth_on = (reg(kDepthTestEnable) & 1u) != 0;
+    const bool depth_write = (reg(kDepthWrite) & 1u) != 0;
+    const bool stencil_on = (reg(kStencilEnable) & 1u) != 0 && !z16;
+    const u32 zbits = z16 ? 2u : 4u;
+    u32 zp = (reg(kRtPitch) >> 16) & 0xffffu;
+    if (zp < sw * zbits) zp = sw * zbits;
+    const u32 zaddr = zeta_offset() + u32(y) * zp + u32(x) * zbits;
+    float stored_z = 0.0f;
+    u32 stencil = 0;
+    if (depth_on || depth_write || stencil_on) {
+        if (z16) stored_z = float(vram_read8(zaddr) | (u32(vram_read8(zaddr + 1)) << 8)) / 65535.0f;
+        else {
+            const u32 zw = vram_read32(zaddr);
+            stored_z = float(zw >> 8) / 16777215.0f;
+            stencil = zw & 0xffu;
+        }
+    }
+    bool stencil_pass = true;
+    u32 new_stencil = stencil;
+    if (stencil_on) {
+        const u32 mask = reg(kStencilFuncMask) & 0xffu;
+        stencil_pass = compare_func(reg(kStencilFunc), float(reg(kStencilRef) & mask),
+                                    float(stencil & mask));
+        const bool depth_pass0 = !depth_on || compare_func(reg(kDepthFunc), clamp01(v.z), stored_z);
+        const u32 op = stencil_pass ? (depth_pass0 ? reg(kStencilZpass) : reg(kStencilZfail))
+                                    : reg(kStencilFail);
+        const u32 wm = reg(kStencilMask) & 0xffu;
+        new_stencil = (stencil_op(op, stencil, reg(kStencilRef)) & wm) | (stencil & ~wm & 0xffu);
+    }
+    const bool depth_pass = !depth_on || compare_func(reg(kDepthFunc), clamp01(v.z), stored_z);
+    if (!stencil_pass || !depth_pass) {
+        if (stencil_on && new_stencil != stencil)
+            vram_write32(zaddr, (vram_read32(zaddr) & 0xffffff00u) | new_stencil);
+        return;
+    }
+    if (stencil_on || depth_write) {
+        if (z16) {
+            if (depth_write) {
+                const u32 z = u32(std::lround(clamp01(v.z) * 65535.0f));
+                vram_write8(zaddr, u8(z));
+                vram_write8(zaddr + 1, u8(z >> 8));
+            }
+        } else if (depth_write || stencil_on) {
+            u32 zw = vram_read32(zaddr);
+            if (depth_write) zw = (u32(std::lround(clamp01(v.z) * 16777215.0f)) << 8) | (zw & 0xffu);
+            if (stencil_on) zw = (zw & 0xffffff00u) | new_stencil;
+            vram_write32(zaddr, zw);
+        }
+    }
+
+    float src[4] = {c.r, c.g, c.b, c.a};
+    if (reg(kBlendEnable) & 1u) {
+        const u32 bcw = reg(kBlendColor);
+        const float constant[4] = {float((bcw >> 16) & 255u) / 255.0f,
+                                   float((bcw >> 8) & 255u) / 255.0f,
+                                   float(bcw & 255u) / 255.0f,
+                                   float((bcw >> 24) & 255u) / 255.0f};
+        const u32 eq = reg(kBlendEquation);
+        const u32 sf = reg(kBlendSrc), df = reg(kBlendDst);
+        for (int ch = 0; ch < 4; ++ch) {
+            const float fs = blend_factor(sf, src, dst, constant, ch);
+            const float fd = blend_factor(df, src, dst, constant, ch);
+            const float s = src[ch] * fs, d = dst[ch] * fd;
+            float r;
+            switch (eq) {
+            case 0x8007: r = std::min(src[ch], dst[ch]); break;
+            case 0x8008: r = std::max(src[ch], dst[ch]); break;
+            case 0x800a: r = s - d; break;
+            case 0x800b: r = d - s; break;
+            case 0x8006:
+            default: r = s + d; break;
+            }
+            src[ch] = clamp01(r);
+        }
+    }
+    const u32 mask = reg(kColorMask);
+    float out[4];
+    for (int ch = 0; ch < 4; ++ch) {
+        const bool enabled = ch == 0 ? (mask & (1u << 16)) != 0 :
+                             ch == 1 ? (mask & (1u << 8)) != 0 :
+                             ch == 2 ? (mask & 1u) != 0 : (mask & (1u << 24)) != 0;
+        out[ch] = enabled ? src[ch] : dst[ch];
+    }
+    if (cf == 3 && bpp == 2) {
+        const u32 r = u32(std::lround(clamp01(out[0]) * 31.0f));
+        const u32 g = u32(std::lround(clamp01(out[1]) * 63.0f));
+        const u32 b = u32(std::lround(clamp01(out[2]) * 31.0f));
+        const u32 px = (r << 11) | (g << 5) | b;
+        vram_write8(pixel_addr, u8(px));
+        vram_write8(pixel_addr + 1, u8(px >> 8));
+    } else if ((cf == 5 || cf == 8) && bpp == 4) {
+        u32 px = (u32(std::lround(clamp01(out[0]) * 255.0f)) << 16) |
+                 (u32(std::lround(clamp01(out[1]) * 255.0f)) << 8) |
+                 u32(std::lround(clamp01(out[2]) * 255.0f));
+        if (cf == 8) px |= u32(std::lround(clamp01(out[3]) * 255.0f)) << 24;
+        vram_write32(pixel_addr, px);
+    }
+    ++fragments_;
+}
+
+// ===========================================================================
+// Host-side NV15 instance demo (push-buffer packets only)
+// ===========================================================================
+
+namespace {
+
+u32 fbits(float f) { return std::bit_cast<u32>(f); }
+
+struct DemoVertex {
+    float x, y, z;
+    float r, g, b, a;
+    float s, t;
+};
+
+} // namespace
+
+void nv15_self_demo(Nv15& nv15, u32 width, u32 height) {
+    width = std::clamp(width, 64u, 2048u);
+    height = std::clamp(height, 64u, 2048u);
+    const u32 color_offset = 0x00000000u;
+    const u32 zeta_offset = 0x00200000u;
+    const u32 texture_offset = 0x00500000u;
+    if (nv15.video_memory().size() < 0x00510000u + std::size_t(width) * height * 4u + 0x10000u)
+        return;
+
+    // Build a 64x64 ARGB8888 checker texture in video memory.  This is the
+    // usual guest-side texture upload (the PCI BAR0 memory write path does not
+    // have an upload engine in this stage).
+    auto vram = nv15.video_memory();
+    for (u32 y = 0; y < 64; ++y) {
+        for (u32 x = 0; x < 64; ++x) {
+            const bool cell = ((x / 16u) ^ (y / 16u)) & 1u;
+            const bool border = (x % 16u) == 0 || (y % 16u) == 0;
+            u8 r = cell ? 238 : 24;
+            u8 g = cell ? 152 : 138;
+            u8 b = cell ? 38 : 164;
+            if (border) { r = u8(r / 2 + 35); g = u8(g / 2 + 35); b = u8(b / 2 + 45); }
+            const u32 o = texture_offset + (y * 64u + x) * 4u;
+            vram[o + 0] = b; vram[o + 1] = g; vram[o + 2] = r; vram[o + 3] = 0xff;
+        }
+    }
+
+    std::vector<u32> pb;
+    auto ring = [&](u32 method, std::initializer_list<u32> values, bool ni = false) {
+        const u32 count = u32(values.size());
+        pb.push_back(((ni ? 1u : 0u) << 30) | (count << 18) | (method & 0x1fffu));
+        pb.insert(pb.end(), values.begin(), values.end());
+    };
+    auto begin = [&]() {
+        pb.clear();
+        pb.push_back(0x00040000u); // subchannel 0, method 0, count 1
+        pb.push_back(0xbeef0001u); // bound NV11_3D (0x96) object handle
+    };
+    auto submit = [&]() {
+        nv15.submit(pb);
+        pb.clear();
+    };
+    auto combiner = [&](bool textured) {
+        // RC_IN_RGB0: A=PRIMARY_COLOR (or TEXTURE0), B=ZERO with UNSIGNED_INVERT
+        // (=1), AB_OUTPUT=SPARE0.  Alpha uses ALPHA source/usage bits.
+        ring(kRcInRgb, {textured ? 0x08200000u : 0x04200000u});
+        ring(kRcInAlpha, {textured ? 0x18300000u : 0x14300000u});
+        ring(kRcOutRgb, {0x000000c0u});
+        ring(kRcOutAlpha, {0x000000c0u});
+        ring(kRcOutRgb + 4, {0u}); // unit 1 is unused in this scene
+        ring(kRcOutAlpha + 4, {0u});
+        ring(kRcFinal0, {0x200c0000u}); // A=1, B=SPARE0, C=D=0
+        ring(kRcFinal1, {0x00001c00u}); // alpha = SPARE0.a
+    };
+    auto submit_triangles = [&](const std::vector<DemoVertex>& vertices, bool textured,
+                                bool depth) {
+        begin();
+        combiner(textured);
+        ring(kDepthTestEnable, {depth ? 1u : 0u});
+        ring(kDepthWrite, {depth ? 1u : 0u});
+        ring(kDepthFunc, {0x201u}); // LESS
+        ring(kBlendEnable, {0u});
+        ring(kCullEnable, {0u});
+        ring(kAlphaFuncEnable, {0u});
+        ring(kStencilEnable, {0u});
+        ring(kColorMask, {0x01010101u});
+        ring(kVtxbufBeginEnd, {kPrimTriangles});
+        for (const DemoVertex& v : vertices) {
+            ring(kVertexPos4fX, {fbits(v.x), fbits(v.y), fbits(v.z), fbits(1.0f)});
+            ring(kVertexColor4fR, {fbits(v.r), fbits(v.g), fbits(v.b), fbits(v.a)});
+            ring(kVertexTex0, {fbits(v.s), fbits(v.t), fbits(0.0f), fbits(1.0f)});
+        }
+        ring(kVtxbufBeginEnd, {kPrimStop});
+        submit();
+    };
+
+    // Static surface, texture, and final combiner setup.
+    begin();
+    ring(kRtHoriz, {(width << 16) | 0u});
+    ring(kRtVert, {(height << 16) | 0u});
+    ring(kRtFormat, {0x00000108u}); // TYPE=LINEAR, DEPTH=Z24S8, COLOR=A8R8G8B8
+    ring(kRtPitch, {(width * 4u) | ((width * 4u) << 16)});
+    ring(kColorOffset, {color_offset});
+    ring(kZetaOffset, {zeta_offset});
+    ring(kColorMask, {0x01010101u});
+    ring(kTexOffset, {texture_offset});
+    ring(kTexFormat, {0x11660300u}); // A8R8G8B8, 64x64, repeat, no mipmap
+    ring(kTexFilter, {0x22000000u}); // MAG=LINEAR, MIN=LINEAR
+    ring(kTexEnable, {0x40000010u}); // ENABLE, anisotropy field=1
+    ring(kTexNpotPitch, {0u});
+    ring(kTexNpotSize, {0u});
+    submit();
+
+    // 1. Full-screen vertical blue gradient.
+    std::vector<DemoVertex> tris;
+    auto vtx = [&](float x, float y, float r, float g, float b, float s = 0.0f, float t = 0.0f,
+                   float z = 0.0f) {
+        tris.push_back({x, y, z, r, g, b, 1.0f, s, t});
+    };
+    vtx(0, 0, 9 / 255.0f, 15 / 255.0f, 42 / 255.0f);
+    vtx(float(width), 0, 24 / 255.0f, 49 / 255.0f, 94 / 255.0f);
+    vtx(0, float(height), 24 / 255.0f, 9 / 255.0f, 58 / 255.0f);
+    vtx(float(width), 0, 24 / 255.0f, 49 / 255.0f, 94 / 255.0f);
+    vtx(float(width), float(height), 5 / 255.0f, 17 / 255.0f, 42 / 255.0f);
+    vtx(0, float(height), 24 / 255.0f, 9 / 255.0f, 58 / 255.0f);
+    submit_triangles(tris, false, false);
+
+    // 2. A perspective checkerboard floor.
+    tris.clear();
+    const float floor_y = float(height) * 0.50f;
+    vtx(float(width) * 0.16f, floor_y, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f);
+    vtx(float(width) * 0.84f, floor_y, 1.0f, 1.0f, 1.0f, 3.0f, 0.0f);
+    vtx(float(width) * 1.06f, float(height) * 1.03f, 1.0f, 1.0f, 1.0f, 3.0f, 5.0f);
+    vtx(float(width) * 0.16f, floor_y, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f);
+    vtx(float(width) * 1.06f, float(height) * 1.03f, 1.0f, 1.0f, 1.0f, 3.0f, 5.0f);
+    vtx(float(width) * -0.06f, float(height) * 1.03f, 1.0f, 1.0f, 1.0f, 0.0f, 5.0f);
+    submit_triangles(tris, true, false);
+
+    // 3. Depth-tested floating cube.  Face coordinates are transformed on the
+    // host only to form a demonstration vertex stream; the GPU model computes
+    // the interpolation, texture fetch, depth test and final pixel writes.
+    std::fill(vram.begin() + zeta_offset,
+              vram.begin() + std::min<std::size_t>(vram.size(), zeta_offset + std::size_t(width) * height * 4u),
+              u8(0xff));
+    struct V3 { float x, y, z; };
+    const V3 cube[8] = {
+        {-1,-1,-1}, {1,-1,-1}, {1,1,-1}, {-1,1,-1},
+        {-1,-1,1}, {1,-1,1}, {1,1,1}, {-1,1,1},
+    };
+    const int faces[6][4] = {
+        {4,5,6,7}, {1,0,3,2}, {0,4,7,3}, {5,1,2,6}, {3,7,6,2}, {0,1,5,4},
+    };
+    const float face_color[6][3] = {
+        {1.0f, 0.82f, 0.32f}, {0.70f, 0.30f, 0.72f}, {0.36f, 0.50f, 1.0f},
+        {0.30f, 0.92f, 0.85f}, {0.95f, 0.96f, 1.0f}, {0.35f, 0.55f, 0.32f},
+    };
+    const float yaw = 0.62f, pitch = 0.34f;
+    const float cy = std::cos(yaw), sy = std::sin(yaw), cx = std::cos(pitch), sx = std::sin(pitch);
+    const float aspect = float(width) / float(height);
+    const float fcam = 2.35f, cam_dist = 4.8f, cube_scale = 1.08f, center_y = 0.10f;
+    auto project = [&](const V3& p) {
+        float x1 = p.x * cy + p.z * sy;
+        float z1 = -p.x * sy + p.z * cy;
+        float y2 = p.y * cx - z1 * sx;
+        float z2 = p.y * sx + z1 * cx + center_y;
+        const float d = cam_dist - z2;
+        const float ndc_x = (fcam / aspect) * x1 / d;
+        const float ndc_y = fcam * y2 / d;
+        const float ndc_z = (d - 1.0f) / 12.0f;
+        return DemoVertex{(ndc_x * 0.5f + 0.5f) * float(width),
+                          (1.0f - (ndc_y * 0.5f + 0.5f)) * float(height),
+                          clamp01(ndc_z), 0, 0, 0, 1, 0, 0};
+    };
+    tris.clear();
+    for (int f = 0; f < 6; ++f) {
+        DemoVertex q[4];
+        for (int k = 0; k < 4; ++k) {
+            const V3& p = cube[faces[f][k]];
+            q[k] = project({p.x * cube_scale, p.y * cube_scale, p.z * cube_scale});
+            q[k].r = face_color[f][0]; q[k].g = face_color[f][1]; q[k].b = face_color[f][2];
+            q[k].a = 1.0f; q[k].s = float(k == 1 || k == 2); q[k].t = float(k >= 2);
+        }
+        tris.push_back(q[0]); tris.push_back(q[1]); tris.push_back(q[2]);
+        tris.push_back(q[0]); tris.push_back(q[2]); tris.push_back(q[3]);
+    }
+    submit_triangles(tris, true, true);
+}
+
+} // namespace oldbox

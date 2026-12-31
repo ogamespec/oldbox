@@ -38,7 +38,9 @@ MS-DOS, Windows 95/98 и DOS- и Windows-игры — без высокоуро�
   платы: PCI INTA# видео-слота — через вход PIRQA# и PIRQ-стеринг PIIX4, IRQ
   ISA-устройств (FDC, AWE64) и INTRQ IDE — через входы IRQ PIIX4. S3 Trio64
   (VGA, VBE, 2D-движок) и 3dfx Voodoo Graphics (SST-1: текстуры, Z/alpha,
-  LFB, swapbuffer).
+  LFB, swapbuffer). Опционально `--nv15` добавляет NVIDIA NV15 (GeForce2 GTS)
+  на шине AGP: PCI/BAR, AGP-окна, FIFO/PGRAPH-регистры и исполняемый
+  растеризатор с self-demo (пока без бинарного драйвера NVIDIA и T&L).
 - **Звук.** Sound Blaster AWE64 Gold (SB16 DSP, CT1745, MPU-401, EMU8000),
   OPL3 и PC Speaker; CD-DA через CD-вход карты.
 - **Носители и ввод.** Жёсткие диски, CD-ROM (ISO и BIN/CUE с CD-DA),
@@ -88,6 +90,8 @@ ctest --test-dir build --output-on-failure
 - [HUD](docs/hud.md), [консоль команд](docs/console.md), [профайлер](docs/perf.md).
 - [CPU](docs/cpu.md), [PIIX4](docs/piix4.md), [S3 Trio64](docs/s3.md),
   [Voodoo](docs/voodoo.md), [OPL3](docs/opl3.md).
+- [NV15 (GeForce2 GTS)](specs/nv15.md) — спецификация интерфейсов 3D-ядра
+  и [отдельный харнесс](specs/nv15-coverage.md) для OpenGL/Direct3D-механизмов.
 - [Отладка](docs/debugging.md), [снимки машины](docs/state.md),
   [тесты](docs/testing.md), [производительность](docs/benchmark.md).
 - [Сборка под Windows](docs/windows.md) и [macOS](docs/macos.md).

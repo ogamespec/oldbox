@@ -1,0 +1,8744 @@
+{
+ "provenance": {
+  "mesa_release": "7.11.2",
+  "mesa_header": "src/mesa/drivers/dri/nouveau/nv10_3d.xml.h",
+  "rnndb": "envytools rnndb/graph/nv10_3d.xml",
+  "rnndb_sha256": "2f7270c7b89a0d2884c9d38ff03ae943c50848d8c51058061aa075f7e0910aab"
+ },
+ "chip": "NV15 / class NV11_3D (0x96)",
+ "note": "Expanded NV15-applicable PGRAPH methods. Offsets are method-space byte offsets. Deduplicated by offset/path/fields. Generated from Mesa rules-ng-ng XML database.",
+ "registers": [
+  {
+   "name": "FLIP_SET_READ",
+   "path": "FLIP_SET_READ",
+   "offset": 288,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "FLIP_SET_WRITE",
+   "path": "FLIP_SET_WRITE",
+   "offset": 292,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "FLIP_MAX",
+   "path": "FLIP_MAX",
+   "offset": 296,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "FLIP_INCR_WRITE",
+   "path": "FLIP_INCR_WRITE",
+   "offset": 300,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "FLIP_WAIT",
+   "path": "FLIP_WAIT",
+   "offset": 304,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "DMA_NOTIFY",
+   "path": "DMA_NOTIFY",
+   "offset": 384,
+   "width": 32,
+   "type": "object",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "DMA_TEXTURE0",
+   "path": "DMA_TEXTURE0",
+   "offset": 388,
+   "width": 32,
+   "type": "object",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "DMA_TEXTURE1",
+   "path": "DMA_TEXTURE1",
+   "offset": 392,
+   "width": 32,
+   "type": "object",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "DMA_VTXBUF",
+   "path": "DMA_VTXBUF",
+   "offset": 396,
+   "width": 32,
+   "type": "object",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "DMA_COLOR",
+   "path": "DMA_COLOR",
+   "offset": 404,
+   "width": 32,
+   "type": "object",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "DMA_ZETA",
+   "path": "DMA_ZETA",
+   "offset": 408,
+   "width": 32,
+   "type": "object",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "RT_HORIZ",
+   "path": "RT_HORIZ",
+   "offset": 512,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": [
+    {
+     "name": "X",
+     "low": 0,
+     "high": 15,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "W",
+     "low": 16,
+     "high": 31,
+     "type": "int",
+     "values": {}
+    }
+   ]
+  },
+  {
+   "name": "RT_VERT",
+   "path": "RT_VERT",
+   "offset": 516,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": [
+    {
+     "name": "Y",
+     "low": 0,
+     "high": 15,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "H",
+     "low": 16,
+     "high": 31,
+     "type": "int",
+     "values": {}
+    }
+   ]
+  },
+  {
+   "name": "RT_FORMAT",
+   "path": "RT_FORMAT",
+   "offset": 520,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": [
+    {
+     "name": "TYPE",
+     "low": 8,
+     "high": 11,
+     "type": "nv10_rt_type",
+     "values": {
+      "LINEAR": 1,
+      "SWIZZLED": 2
+     }
+    },
+    {
+     "name": "DEPTH",
+     "low": 4,
+     "high": 5,
+     "type": "nv10_rt_depth_format",
+     "values": {
+      "Z24S8": 0,
+      "Z16": 1
+     }
+    },
+    {
+     "name": "COLOR",
+     "low": 0,
+     "high": 3,
+     "type": "nv10_rt_color_format",
+     "values": {
+      "R5G6B5": 3,
+      "X8R8G8B8": 5,
+      "A8R8G8B8": 8,
+      "B8": 9
+     }
+    }
+   ]
+  },
+  {
+   "name": "RT_PITCH",
+   "path": "RT_PITCH",
+   "offset": 524,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": [
+    {
+     "name": "COLOR_PITCH",
+     "low": 0,
+     "high": 15,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "ZETA_PITCH",
+     "low": 16,
+     "high": 31,
+     "type": "int",
+     "values": {}
+    }
+   ]
+  },
+  {
+   "name": "COLOR_OFFSET",
+   "path": "COLOR_OFFSET",
+   "offset": 528,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "ZETA_OFFSET",
+   "path": "ZETA_OFFSET",
+   "offset": 532,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "OFFSET",
+   "path": "TEX_OFFSET",
+   "offset": 536,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "OFFSET",
+   "path": "TEX_OFFSET",
+   "offset": 540,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "FORMAT",
+   "path": "TEX_FORMAT",
+   "offset": 544,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": [
+    {
+     "name": "DMA0",
+     "low": 0,
+     "high": 0,
+     "type": "boolean",
+     "values": {}
+    },
+    {
+     "name": "DMA1",
+     "low": 1,
+     "high": 1,
+     "type": "boolean",
+     "values": {}
+    },
+    {
+     "name": "CUBE_MAP",
+     "low": 2,
+     "high": 2,
+     "type": "boolean",
+     "values": {}
+    },
+    {
+     "name": "FORMAT",
+     "low": 7,
+     "high": 11,
+     "type": "nv10_tex_format",
+     "values": {
+      "L8": 0,
+      "I8": 1,
+      "A1R5G5B5": 2,
+      "A4R4G4B4": 4,
+      "R5G6B5": 5,
+      "A8R8G8B8": 6,
+      "X8R8G8B8": 7,
+      "INDEX8": 11,
+      "DXT1": 12,
+      "DXT3": 14,
+      "DXT5": 15,
+      "A1R5G5B5_RECT": 16,
+      "R5G6B5_RECT": 17,
+      "A8R8G8B8_RECT": 18,
+      "I8_RECT": 19
+     }
+    },
+    {
+     "name": "MIPMAP",
+     "low": 15,
+     "high": 15,
+     "type": "boolean",
+     "values": {}
+    },
+    {
+     "name": "BASE_SIZE_U",
+     "low": 16,
+     "high": 19,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "BASE_SIZE_V",
+     "low": 20,
+     "high": 23,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "WRAP_S",
+     "low": 24,
+     "high": 27,
+     "type": "nv4_tex_wrap",
+     "values": {
+      "REPEAT": 1,
+      "MIRRORED_REPEAT": 2,
+      "CLAMP_TO_EDGE": 3,
+      "CLAMP_TO_BORDER": 4,
+      "CLAMP": 5
+     }
+    },
+    {
+     "name": "WRAP_T",
+     "low": 28,
+     "high": 31,
+     "type": "nv4_tex_wrap",
+     "values": {
+      "REPEAT": 1,
+      "MIRRORED_REPEAT": 2,
+      "CLAMP_TO_EDGE": 3,
+      "CLAMP_TO_BORDER": 4,
+      "CLAMP": 5
+     }
+    }
+   ]
+  },
+  {
+   "name": "FORMAT",
+   "path": "TEX_FORMAT",
+   "offset": 548,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": [
+    {
+     "name": "DMA0",
+     "low": 0,
+     "high": 0,
+     "type": "boolean",
+     "values": {}
+    },
+    {
+     "name": "DMA1",
+     "low": 1,
+     "high": 1,
+     "type": "boolean",
+     "values": {}
+    },
+    {
+     "name": "CUBE_MAP",
+     "low": 2,
+     "high": 2,
+     "type": "boolean",
+     "values": {}
+    },
+    {
+     "name": "FORMAT",
+     "low": 7,
+     "high": 11,
+     "type": "nv10_tex_format",
+     "values": {
+      "L8": 0,
+      "I8": 1,
+      "A1R5G5B5": 2,
+      "A4R4G4B4": 4,
+      "R5G6B5": 5,
+      "A8R8G8B8": 6,
+      "X8R8G8B8": 7,
+      "INDEX8": 11,
+      "DXT1": 12,
+      "DXT3": 14,
+      "DXT5": 15,
+      "A1R5G5B5_RECT": 16,
+      "R5G6B5_RECT": 17,
+      "A8R8G8B8_RECT": 18,
+      "I8_RECT": 19
+     }
+    },
+    {
+     "name": "MIPMAP",
+     "low": 15,
+     "high": 15,
+     "type": "boolean",
+     "values": {}
+    },
+    {
+     "name": "BASE_SIZE_U",
+     "low": 16,
+     "high": 19,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "BASE_SIZE_V",
+     "low": 20,
+     "high": 23,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "WRAP_S",
+     "low": 24,
+     "high": 27,
+     "type": "nv4_tex_wrap",
+     "values": {
+      "REPEAT": 1,
+      "MIRRORED_REPEAT": 2,
+      "CLAMP_TO_EDGE": 3,
+      "CLAMP_TO_BORDER": 4,
+      "CLAMP": 5
+     }
+    },
+    {
+     "name": "WRAP_T",
+     "low": 28,
+     "high": 31,
+     "type": "nv4_tex_wrap",
+     "values": {
+      "REPEAT": 1,
+      "MIRRORED_REPEAT": 2,
+      "CLAMP_TO_EDGE": 3,
+      "CLAMP_TO_BORDER": 4,
+      "CLAMP": 5
+     }
+    }
+   ]
+  },
+  {
+   "name": "ENABLE",
+   "path": "TEX_ENABLE",
+   "offset": 552,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": [
+    {
+     "name": "CULL",
+     "low": 0,
+     "high": 3,
+     "type": "nv10_tex_cull_mode",
+     "values": {
+      "DISABLED": 0,
+      "TEST_ALL": 3,
+      "TEST_ALPHA": 4
+     }
+    },
+    {
+     "name": "ANISOTROPY",
+     "low": 4,
+     "high": 5,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "MIPMAP_MAX_LOD",
+     "low": 14,
+     "high": 17,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "MIPMAP_MIN_LOD",
+     "low": 26,
+     "high": 29,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "ENABLE",
+     "low": 30,
+     "high": 30,
+     "type": "boolean",
+     "values": {}
+    }
+   ]
+  },
+  {
+   "name": "ENABLE",
+   "path": "TEX_ENABLE",
+   "offset": 556,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": [
+    {
+     "name": "CULL",
+     "low": 0,
+     "high": 3,
+     "type": "nv10_tex_cull_mode",
+     "values": {
+      "DISABLED": 0,
+      "TEST_ALL": 3,
+      "TEST_ALPHA": 4
+     }
+    },
+    {
+     "name": "ANISOTROPY",
+     "low": 4,
+     "high": 5,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "MIPMAP_MAX_LOD",
+     "low": 14,
+     "high": 17,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "MIPMAP_MIN_LOD",
+     "low": 26,
+     "high": 29,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "ENABLE",
+     "low": 30,
+     "high": 30,
+     "type": "boolean",
+     "values": {}
+    }
+   ]
+  },
+  {
+   "name": "NPOT_PITCH",
+   "path": "TEX_NPOT_PITCH",
+   "offset": 560,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": [
+    {
+     "name": "PITCH",
+     "low": 16,
+     "high": 31,
+     "type": "int",
+     "values": {}
+    }
+   ]
+  },
+  {
+   "name": "NPOT_PITCH",
+   "path": "TEX_NPOT_PITCH",
+   "offset": 564,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": [
+    {
+     "name": "PITCH",
+     "low": 16,
+     "high": 31,
+     "type": "int",
+     "values": {}
+    }
+   ]
+  },
+  {
+   "name": "NPOT_SIZE",
+   "path": "TEX_NPOT_SIZE",
+   "offset": 576,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": [
+    {
+     "name": "H",
+     "low": 0,
+     "high": 15,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "W",
+     "low": 16,
+     "high": 31,
+     "type": "int",
+     "values": {}
+    }
+   ]
+  },
+  {
+   "name": "NPOT_SIZE",
+   "path": "TEX_NPOT_SIZE",
+   "offset": 580,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": [
+    {
+     "name": "H",
+     "low": 0,
+     "high": 15,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "W",
+     "low": 16,
+     "high": 31,
+     "type": "int",
+     "values": {}
+    }
+   ]
+  },
+  {
+   "name": "FILTER",
+   "path": "TEX_FILTER",
+   "offset": 584,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": [
+    {
+     "name": "LOD_BIAS",
+     "low": 8,
+     "high": 11,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "MINIFY",
+     "low": 24,
+     "high": 27,
+     "type": "nv4_tex_min_filter",
+     "values": {
+      "NEAREST": 1,
+      "LINEAR": 2,
+      "NEAREST_MIPMAP_NEAREST": 3,
+      "LINEAR_MIPMAP_NEAREST": 4,
+      "NEAREST_MIPMAP_LINEAR": 5,
+      "LINEAR_MIPMAP_LINEAR": 6
+     }
+    },
+    {
+     "name": "MAGNIFY",
+     "low": 28,
+     "high": 31,
+     "type": "nv4_tex_mag_filter",
+     "values": {
+      "NEAREST": 1,
+      "LINEAR": 2
+     }
+    }
+   ]
+  },
+  {
+   "name": "FILTER",
+   "path": "TEX_FILTER",
+   "offset": 588,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": [
+    {
+     "name": "LOD_BIAS",
+     "low": 8,
+     "high": 11,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "MINIFY",
+     "low": 24,
+     "high": 27,
+     "type": "nv4_tex_min_filter",
+     "values": {
+      "NEAREST": 1,
+      "LINEAR": 2,
+      "NEAREST_MIPMAP_NEAREST": 3,
+      "LINEAR_MIPMAP_NEAREST": 4,
+      "NEAREST_MIPMAP_LINEAR": 5,
+      "LINEAR_MIPMAP_LINEAR": 6
+     }
+    },
+    {
+     "name": "MAGNIFY",
+     "low": 28,
+     "high": 31,
+     "type": "nv4_tex_mag_filter",
+     "values": {
+      "NEAREST": 1,
+      "LINEAR": 2
+     }
+    }
+   ]
+  },
+  {
+   "name": "PALETTE_OFFSET",
+   "path": "TEX_PALETTE_OFFSET",
+   "offset": 592,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "PALETTE_OFFSET",
+   "path": "TEX_PALETTE_OFFSET",
+   "offset": 596,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "RC_IN_ALPHA",
+   "path": "RC_IN_ALPHA",
+   "offset": 608,
+   "width": 32,
+   "type": "nv10_rc_in_alpha",
+   "values": {},
+   "fields": [
+    {
+     "name": "D_INPUT",
+     "low": 0,
+     "high": 3,
+     "type": "nv10_rc_variable",
+     "values": {
+      "ZERO": 0,
+      "CONSTANT_COLOR0": 1,
+      "CONSTANT_COLOR1": 2,
+      "FOG": 3,
+      "PRIMARY_COLOR": 4,
+      "SECONDARY_COLOR": 5,
+      "TEXTURE0": 8,
+      "TEXTURE1": 9,
+      "TEXTURE2": 10,
+      "TEXTURE3": 11,
+      "SPARE0": 12,
+      "SPARE1": 13,
+      "SPARE0_PLUS_SECONDARY_COLOR": 14,
+      "E_TIMES_F": 15
+     }
+    },
+    {
+     "name": "D_COMPONENT_USAGE",
+     "low": 4,
+     "high": 4,
+     "type": "nv10_rc_usage_alpha",
+     "values": {
+      "BLUE": 0,
+      "ALPHA": 1
+     }
+    },
+    {
+     "name": "D_MAPPING",
+     "low": 5,
+     "high": 7,
+     "type": "nv10_rc_mapping",
+     "values": {
+      "UNSIGNED_IDENTITY": 0,
+      "UNSIGNED_INVERT": 1,
+      "EXPAND_NORMAL": 2,
+      "EXPAND_NEGATE": 3,
+      "HALF_BIAS_NORMAL": 4,
+      "HALF_BIAS_NEGATE": 5,
+      "SIGNED_IDENTITY": 6,
+      "SIGNED_NEGATE": 7
+     }
+    },
+    {
+     "name": "C_INPUT",
+     "low": 8,
+     "high": 11,
+     "type": "nv10_rc_variable",
+     "values": {
+      "ZERO": 0,
+      "CONSTANT_COLOR0": 1,
+      "CONSTANT_COLOR1": 2,
+      "FOG": 3,
+      "PRIMARY_COLOR": 4,
+      "SECONDARY_COLOR": 5,
+      "TEXTURE0": 8,
+      "TEXTURE1": 9,
+      "TEXTURE2": 10,
+      "TEXTURE3": 11,
+      "SPARE0": 12,
+      "SPARE1": 13,
+      "SPARE0_PLUS_SECONDARY_COLOR": 14,
+      "E_TIMES_F": 15
+     }
+    },
+    {
+     "name": "C_COMPONENT_USAGE",
+     "low": 12,
+     "high": 12,
+     "type": "nv10_rc_usage_alpha",
+     "values": {
+      "BLUE": 0,
+      "ALPHA": 1
+     }
+    },
+    {
+     "name": "C_MAPPING",
+     "low": 13,
+     "high": 15,
+     "type": "nv10_rc_mapping",
+     "values": {
+      "UNSIGNED_IDENTITY": 0,
+      "UNSIGNED_INVERT": 1,
+      "EXPAND_NORMAL": 2,
+      "EXPAND_NEGATE": 3,
+      "HALF_BIAS_NORMAL": 4,
+      "HALF_BIAS_NEGATE": 5,
+      "SIGNED_IDENTITY": 6,
+      "SIGNED_NEGATE": 7
+     }
+    },
+    {
+     "name": "B_INPUT",
+     "low": 16,
+     "high": 19,
+     "type": "nv10_rc_variable",
+     "values": {
+      "ZERO": 0,
+      "CONSTANT_COLOR0": 1,
+      "CONSTANT_COLOR1": 2,
+      "FOG": 3,
+      "PRIMARY_COLOR": 4,
+      "SECONDARY_COLOR": 5,
+      "TEXTURE0": 8,
+      "TEXTURE1": 9,
+      "TEXTURE2": 10,
+      "TEXTURE3": 11,
+      "SPARE0": 12,
+      "SPARE1": 13,
+      "SPARE0_PLUS_SECONDARY_COLOR": 14,
+      "E_TIMES_F": 15
+     }
+    },
+    {
+     "name": "B_COMPONENT_USAGE",
+     "low": 20,
+     "high": 20,
+     "type": "nv10_rc_usage_alpha",
+     "values": {
+      "BLUE": 0,
+      "ALPHA": 1
+     }
+    },
+    {
+     "name": "B_MAPPING",
+     "low": 21,
+     "high": 23,
+     "type": "nv10_rc_mapping",
+     "values": {
+      "UNSIGNED_IDENTITY": 0,
+      "UNSIGNED_INVERT": 1,
+      "EXPAND_NORMAL": 2,
+      "EXPAND_NEGATE": 3,
+      "HALF_BIAS_NORMAL": 4,
+      "HALF_BIAS_NEGATE": 5,
+      "SIGNED_IDENTITY": 6,
+      "SIGNED_NEGATE": 7
+     }
+    },
+    {
+     "name": "A_INPUT",
+     "low": 24,
+     "high": 27,
+     "type": "nv10_rc_variable",
+     "values": {
+      "ZERO": 0,
+      "CONSTANT_COLOR0": 1,
+      "CONSTANT_COLOR1": 2,
+      "FOG": 3,
+      "PRIMARY_COLOR": 4,
+      "SECONDARY_COLOR": 5,
+      "TEXTURE0": 8,
+      "TEXTURE1": 9,
+      "TEXTURE2": 10,
+      "TEXTURE3": 11,
+      "SPARE0": 12,
+      "SPARE1": 13,
+      "SPARE0_PLUS_SECONDARY_COLOR": 14,
+      "E_TIMES_F": 15
+     }
+    },
+    {
+     "name": "A_COMPONENT_USAGE",
+     "low": 28,
+     "high": 28,
+     "type": "nv10_rc_usage_alpha",
+     "values": {
+      "BLUE": 0,
+      "ALPHA": 1
+     }
+    },
+    {
+     "name": "A_MAPPING",
+     "low": 29,
+     "high": 31,
+     "type": "nv10_rc_mapping",
+     "values": {
+      "UNSIGNED_IDENTITY": 0,
+      "UNSIGNED_INVERT": 1,
+      "EXPAND_NORMAL": 2,
+      "EXPAND_NEGATE": 3,
+      "HALF_BIAS_NORMAL": 4,
+      "HALF_BIAS_NEGATE": 5,
+      "SIGNED_IDENTITY": 6,
+      "SIGNED_NEGATE": 7
+     }
+    }
+   ]
+  },
+  {
+   "name": "RC_IN_ALPHA",
+   "path": "RC_IN_ALPHA",
+   "offset": 612,
+   "width": 32,
+   "type": "nv10_rc_in_alpha",
+   "values": {},
+   "fields": [
+    {
+     "name": "D_INPUT",
+     "low": 0,
+     "high": 3,
+     "type": "nv10_rc_variable",
+     "values": {
+      "ZERO": 0,
+      "CONSTANT_COLOR0": 1,
+      "CONSTANT_COLOR1": 2,
+      "FOG": 3,
+      "PRIMARY_COLOR": 4,
+      "SECONDARY_COLOR": 5,
+      "TEXTURE0": 8,
+      "TEXTURE1": 9,
+      "TEXTURE2": 10,
+      "TEXTURE3": 11,
+      "SPARE0": 12,
+      "SPARE1": 13,
+      "SPARE0_PLUS_SECONDARY_COLOR": 14,
+      "E_TIMES_F": 15
+     }
+    },
+    {
+     "name": "D_COMPONENT_USAGE",
+     "low": 4,
+     "high": 4,
+     "type": "nv10_rc_usage_alpha",
+     "values": {
+      "BLUE": 0,
+      "ALPHA": 1
+     }
+    },
+    {
+     "name": "D_MAPPING",
+     "low": 5,
+     "high": 7,
+     "type": "nv10_rc_mapping",
+     "values": {
+      "UNSIGNED_IDENTITY": 0,
+      "UNSIGNED_INVERT": 1,
+      "EXPAND_NORMAL": 2,
+      "EXPAND_NEGATE": 3,
+      "HALF_BIAS_NORMAL": 4,
+      "HALF_BIAS_NEGATE": 5,
+      "SIGNED_IDENTITY": 6,
+      "SIGNED_NEGATE": 7
+     }
+    },
+    {
+     "name": "C_INPUT",
+     "low": 8,
+     "high": 11,
+     "type": "nv10_rc_variable",
+     "values": {
+      "ZERO": 0,
+      "CONSTANT_COLOR0": 1,
+      "CONSTANT_COLOR1": 2,
+      "FOG": 3,
+      "PRIMARY_COLOR": 4,
+      "SECONDARY_COLOR": 5,
+      "TEXTURE0": 8,
+      "TEXTURE1": 9,
+      "TEXTURE2": 10,
+      "TEXTURE3": 11,
+      "SPARE0": 12,
+      "SPARE1": 13,
+      "SPARE0_PLUS_SECONDARY_COLOR": 14,
+      "E_TIMES_F": 15
+     }
+    },
+    {
+     "name": "C_COMPONENT_USAGE",
+     "low": 12,
+     "high": 12,
+     "type": "nv10_rc_usage_alpha",
+     "values": {
+      "BLUE": 0,
+      "ALPHA": 1
+     }
+    },
+    {
+     "name": "C_MAPPING",
+     "low": 13,
+     "high": 15,
+     "type": "nv10_rc_mapping",
+     "values": {
+      "UNSIGNED_IDENTITY": 0,
+      "UNSIGNED_INVERT": 1,
+      "EXPAND_NORMAL": 2,
+      "EXPAND_NEGATE": 3,
+      "HALF_BIAS_NORMAL": 4,
+      "HALF_BIAS_NEGATE": 5,
+      "SIGNED_IDENTITY": 6,
+      "SIGNED_NEGATE": 7
+     }
+    },
+    {
+     "name": "B_INPUT",
+     "low": 16,
+     "high": 19,
+     "type": "nv10_rc_variable",
+     "values": {
+      "ZERO": 0,
+      "CONSTANT_COLOR0": 1,
+      "CONSTANT_COLOR1": 2,
+      "FOG": 3,
+      "PRIMARY_COLOR": 4,
+      "SECONDARY_COLOR": 5,
+      "TEXTURE0": 8,
+      "TEXTURE1": 9,
+      "TEXTURE2": 10,
+      "TEXTURE3": 11,
+      "SPARE0": 12,
+      "SPARE1": 13,
+      "SPARE0_PLUS_SECONDARY_COLOR": 14,
+      "E_TIMES_F": 15
+     }
+    },
+    {
+     "name": "B_COMPONENT_USAGE",
+     "low": 20,
+     "high": 20,
+     "type": "nv10_rc_usage_alpha",
+     "values": {
+      "BLUE": 0,
+      "ALPHA": 1
+     }
+    },
+    {
+     "name": "B_MAPPING",
+     "low": 21,
+     "high": 23,
+     "type": "nv10_rc_mapping",
+     "values": {
+      "UNSIGNED_IDENTITY": 0,
+      "UNSIGNED_INVERT": 1,
+      "EXPAND_NORMAL": 2,
+      "EXPAND_NEGATE": 3,
+      "HALF_BIAS_NORMAL": 4,
+      "HALF_BIAS_NEGATE": 5,
+      "SIGNED_IDENTITY": 6,
+      "SIGNED_NEGATE": 7
+     }
+    },
+    {
+     "name": "A_INPUT",
+     "low": 24,
+     "high": 27,
+     "type": "nv10_rc_variable",
+     "values": {
+      "ZERO": 0,
+      "CONSTANT_COLOR0": 1,
+      "CONSTANT_COLOR1": 2,
+      "FOG": 3,
+      "PRIMARY_COLOR": 4,
+      "SECONDARY_COLOR": 5,
+      "TEXTURE0": 8,
+      "TEXTURE1": 9,
+      "TEXTURE2": 10,
+      "TEXTURE3": 11,
+      "SPARE0": 12,
+      "SPARE1": 13,
+      "SPARE0_PLUS_SECONDARY_COLOR": 14,
+      "E_TIMES_F": 15
+     }
+    },
+    {
+     "name": "A_COMPONENT_USAGE",
+     "low": 28,
+     "high": 28,
+     "type": "nv10_rc_usage_alpha",
+     "values": {
+      "BLUE": 0,
+      "ALPHA": 1
+     }
+    },
+    {
+     "name": "A_MAPPING",
+     "low": 29,
+     "high": 31,
+     "type": "nv10_rc_mapping",
+     "values": {
+      "UNSIGNED_IDENTITY": 0,
+      "UNSIGNED_INVERT": 1,
+      "EXPAND_NORMAL": 2,
+      "EXPAND_NEGATE": 3,
+      "HALF_BIAS_NORMAL": 4,
+      "HALF_BIAS_NEGATE": 5,
+      "SIGNED_IDENTITY": 6,
+      "SIGNED_NEGATE": 7
+     }
+    }
+   ]
+  },
+  {
+   "name": "RC_IN_RGB",
+   "path": "RC_IN_RGB",
+   "offset": 616,
+   "width": 32,
+   "type": "nv10_rc_in_rgb",
+   "values": {},
+   "fields": [
+    {
+     "name": "D_INPUT",
+     "low": 0,
+     "high": 3,
+     "type": "nv10_rc_variable",
+     "values": {
+      "ZERO": 0,
+      "CONSTANT_COLOR0": 1,
+      "CONSTANT_COLOR1": 2,
+      "FOG": 3,
+      "PRIMARY_COLOR": 4,
+      "SECONDARY_COLOR": 5,
+      "TEXTURE0": 8,
+      "TEXTURE1": 9,
+      "TEXTURE2": 10,
+      "TEXTURE3": 11,
+      "SPARE0": 12,
+      "SPARE1": 13,
+      "SPARE0_PLUS_SECONDARY_COLOR": 14,
+      "E_TIMES_F": 15
+     }
+    },
+    {
+     "name": "D_COMPONENT_USAGE",
+     "low": 4,
+     "high": 4,
+     "type": "nv10_rc_usage_rgb",
+     "values": {
+      "RGB": 0,
+      "ALPHA": 1
+     }
+    },
+    {
+     "name": "D_MAPPING",
+     "low": 5,
+     "high": 7,
+     "type": "nv10_rc_mapping",
+     "values": {
+      "UNSIGNED_IDENTITY": 0,
+      "UNSIGNED_INVERT": 1,
+      "EXPAND_NORMAL": 2,
+      "EXPAND_NEGATE": 3,
+      "HALF_BIAS_NORMAL": 4,
+      "HALF_BIAS_NEGATE": 5,
+      "SIGNED_IDENTITY": 6,
+      "SIGNED_NEGATE": 7
+     }
+    },
+    {
+     "name": "C_INPUT",
+     "low": 8,
+     "high": 11,
+     "type": "nv10_rc_variable",
+     "values": {
+      "ZERO": 0,
+      "CONSTANT_COLOR0": 1,
+      "CONSTANT_COLOR1": 2,
+      "FOG": 3,
+      "PRIMARY_COLOR": 4,
+      "SECONDARY_COLOR": 5,
+      "TEXTURE0": 8,
+      "TEXTURE1": 9,
+      "TEXTURE2": 10,
+      "TEXTURE3": 11,
+      "SPARE0": 12,
+      "SPARE1": 13,
+      "SPARE0_PLUS_SECONDARY_COLOR": 14,
+      "E_TIMES_F": 15
+     }
+    },
+    {
+     "name": "C_COMPONENT_USAGE",
+     "low": 12,
+     "high": 12,
+     "type": "nv10_rc_usage_rgb",
+     "values": {
+      "RGB": 0,
+      "ALPHA": 1
+     }
+    },
+    {
+     "name": "C_MAPPING",
+     "low": 13,
+     "high": 15,
+     "type": "nv10_rc_mapping",
+     "values": {
+      "UNSIGNED_IDENTITY": 0,
+      "UNSIGNED_INVERT": 1,
+      "EXPAND_NORMAL": 2,
+      "EXPAND_NEGATE": 3,
+      "HALF_BIAS_NORMAL": 4,
+      "HALF_BIAS_NEGATE": 5,
+      "SIGNED_IDENTITY": 6,
+      "SIGNED_NEGATE": 7
+     }
+    },
+    {
+     "name": "B_INPUT",
+     "low": 16,
+     "high": 19,
+     "type": "nv10_rc_variable",
+     "values": {
+      "ZERO": 0,
+      "CONSTANT_COLOR0": 1,
+      "CONSTANT_COLOR1": 2,
+      "FOG": 3,
+      "PRIMARY_COLOR": 4,
+      "SECONDARY_COLOR": 5,
+      "TEXTURE0": 8,
+      "TEXTURE1": 9,
+      "TEXTURE2": 10,
+      "TEXTURE3": 11,
+      "SPARE0": 12,
+      "SPARE1": 13,
+      "SPARE0_PLUS_SECONDARY_COLOR": 14,
+      "E_TIMES_F": 15
+     }
+    },
+    {
+     "name": "B_COMPONENT_USAGE",
+     "low": 20,
+     "high": 20,
+     "type": "nv10_rc_usage_rgb",
+     "values": {
+      "RGB": 0,
+      "ALPHA": 1
+     }
+    },
+    {
+     "name": "B_MAPPING",
+     "low": 21,
+     "high": 23,
+     "type": "nv10_rc_mapping",
+     "values": {
+      "UNSIGNED_IDENTITY": 0,
+      "UNSIGNED_INVERT": 1,
+      "EXPAND_NORMAL": 2,
+      "EXPAND_NEGATE": 3,
+      "HALF_BIAS_NORMAL": 4,
+      "HALF_BIAS_NEGATE": 5,
+      "SIGNED_IDENTITY": 6,
+      "SIGNED_NEGATE": 7
+     }
+    },
+    {
+     "name": "A_INPUT",
+     "low": 24,
+     "high": 27,
+     "type": "nv10_rc_variable",
+     "values": {
+      "ZERO": 0,
+      "CONSTANT_COLOR0": 1,
+      "CONSTANT_COLOR1": 2,
+      "FOG": 3,
+      "PRIMARY_COLOR": 4,
+      "SECONDARY_COLOR": 5,
+      "TEXTURE0": 8,
+      "TEXTURE1": 9,
+      "TEXTURE2": 10,
+      "TEXTURE3": 11,
+      "SPARE0": 12,
+      "SPARE1": 13,
+      "SPARE0_PLUS_SECONDARY_COLOR": 14,
+      "E_TIMES_F": 15
+     }
+    },
+    {
+     "name": "A_COMPONENT_USAGE",
+     "low": 28,
+     "high": 28,
+     "type": "nv10_rc_usage_rgb",
+     "values": {
+      "RGB": 0,
+      "ALPHA": 1
+     }
+    },
+    {
+     "name": "A_MAPPING",
+     "low": 29,
+     "high": 31,
+     "type": "nv10_rc_mapping",
+     "values": {
+      "UNSIGNED_IDENTITY": 0,
+      "UNSIGNED_INVERT": 1,
+      "EXPAND_NORMAL": 2,
+      "EXPAND_NEGATE": 3,
+      "HALF_BIAS_NORMAL": 4,
+      "HALF_BIAS_NEGATE": 5,
+      "SIGNED_IDENTITY": 6,
+      "SIGNED_NEGATE": 7
+     }
+    }
+   ]
+  },
+  {
+   "name": "RC_IN_RGB",
+   "path": "RC_IN_RGB",
+   "offset": 620,
+   "width": 32,
+   "type": "nv10_rc_in_rgb",
+   "values": {},
+   "fields": [
+    {
+     "name": "D_INPUT",
+     "low": 0,
+     "high": 3,
+     "type": "nv10_rc_variable",
+     "values": {
+      "ZERO": 0,
+      "CONSTANT_COLOR0": 1,
+      "CONSTANT_COLOR1": 2,
+      "FOG": 3,
+      "PRIMARY_COLOR": 4,
+      "SECONDARY_COLOR": 5,
+      "TEXTURE0": 8,
+      "TEXTURE1": 9,
+      "TEXTURE2": 10,
+      "TEXTURE3": 11,
+      "SPARE0": 12,
+      "SPARE1": 13,
+      "SPARE0_PLUS_SECONDARY_COLOR": 14,
+      "E_TIMES_F": 15
+     }
+    },
+    {
+     "name": "D_COMPONENT_USAGE",
+     "low": 4,
+     "high": 4,
+     "type": "nv10_rc_usage_rgb",
+     "values": {
+      "RGB": 0,
+      "ALPHA": 1
+     }
+    },
+    {
+     "name": "D_MAPPING",
+     "low": 5,
+     "high": 7,
+     "type": "nv10_rc_mapping",
+     "values": {
+      "UNSIGNED_IDENTITY": 0,
+      "UNSIGNED_INVERT": 1,
+      "EXPAND_NORMAL": 2,
+      "EXPAND_NEGATE": 3,
+      "HALF_BIAS_NORMAL": 4,
+      "HALF_BIAS_NEGATE": 5,
+      "SIGNED_IDENTITY": 6,
+      "SIGNED_NEGATE": 7
+     }
+    },
+    {
+     "name": "C_INPUT",
+     "low": 8,
+     "high": 11,
+     "type": "nv10_rc_variable",
+     "values": {
+      "ZERO": 0,
+      "CONSTANT_COLOR0": 1,
+      "CONSTANT_COLOR1": 2,
+      "FOG": 3,
+      "PRIMARY_COLOR": 4,
+      "SECONDARY_COLOR": 5,
+      "TEXTURE0": 8,
+      "TEXTURE1": 9,
+      "TEXTURE2": 10,
+      "TEXTURE3": 11,
+      "SPARE0": 12,
+      "SPARE1": 13,
+      "SPARE0_PLUS_SECONDARY_COLOR": 14,
+      "E_TIMES_F": 15
+     }
+    },
+    {
+     "name": "C_COMPONENT_USAGE",
+     "low": 12,
+     "high": 12,
+     "type": "nv10_rc_usage_rgb",
+     "values": {
+      "RGB": 0,
+      "ALPHA": 1
+     }
+    },
+    {
+     "name": "C_MAPPING",
+     "low": 13,
+     "high": 15,
+     "type": "nv10_rc_mapping",
+     "values": {
+      "UNSIGNED_IDENTITY": 0,
+      "UNSIGNED_INVERT": 1,
+      "EXPAND_NORMAL": 2,
+      "EXPAND_NEGATE": 3,
+      "HALF_BIAS_NORMAL": 4,
+      "HALF_BIAS_NEGATE": 5,
+      "SIGNED_IDENTITY": 6,
+      "SIGNED_NEGATE": 7
+     }
+    },
+    {
+     "name": "B_INPUT",
+     "low": 16,
+     "high": 19,
+     "type": "nv10_rc_variable",
+     "values": {
+      "ZERO": 0,
+      "CONSTANT_COLOR0": 1,
+      "CONSTANT_COLOR1": 2,
+      "FOG": 3,
+      "PRIMARY_COLOR": 4,
+      "SECONDARY_COLOR": 5,
+      "TEXTURE0": 8,
+      "TEXTURE1": 9,
+      "TEXTURE2": 10,
+      "TEXTURE3": 11,
+      "SPARE0": 12,
+      "SPARE1": 13,
+      "SPARE0_PLUS_SECONDARY_COLOR": 14,
+      "E_TIMES_F": 15
+     }
+    },
+    {
+     "name": "B_COMPONENT_USAGE",
+     "low": 20,
+     "high": 20,
+     "type": "nv10_rc_usage_rgb",
+     "values": {
+      "RGB": 0,
+      "ALPHA": 1
+     }
+    },
+    {
+     "name": "B_MAPPING",
+     "low": 21,
+     "high": 23,
+     "type": "nv10_rc_mapping",
+     "values": {
+      "UNSIGNED_IDENTITY": 0,
+      "UNSIGNED_INVERT": 1,
+      "EXPAND_NORMAL": 2,
+      "EXPAND_NEGATE": 3,
+      "HALF_BIAS_NORMAL": 4,
+      "HALF_BIAS_NEGATE": 5,
+      "SIGNED_IDENTITY": 6,
+      "SIGNED_NEGATE": 7
+     }
+    },
+    {
+     "name": "A_INPUT",
+     "low": 24,
+     "high": 27,
+     "type": "nv10_rc_variable",
+     "values": {
+      "ZERO": 0,
+      "CONSTANT_COLOR0": 1,
+      "CONSTANT_COLOR1": 2,
+      "FOG": 3,
+      "PRIMARY_COLOR": 4,
+      "SECONDARY_COLOR": 5,
+      "TEXTURE0": 8,
+      "TEXTURE1": 9,
+      "TEXTURE2": 10,
+      "TEXTURE3": 11,
+      "SPARE0": 12,
+      "SPARE1": 13,
+      "SPARE0_PLUS_SECONDARY_COLOR": 14,
+      "E_TIMES_F": 15
+     }
+    },
+    {
+     "name": "A_COMPONENT_USAGE",
+     "low": 28,
+     "high": 28,
+     "type": "nv10_rc_usage_rgb",
+     "values": {
+      "RGB": 0,
+      "ALPHA": 1
+     }
+    },
+    {
+     "name": "A_MAPPING",
+     "low": 29,
+     "high": 31,
+     "type": "nv10_rc_mapping",
+     "values": {
+      "UNSIGNED_IDENTITY": 0,
+      "UNSIGNED_INVERT": 1,
+      "EXPAND_NORMAL": 2,
+      "EXPAND_NEGATE": 3,
+      "HALF_BIAS_NORMAL": 4,
+      "HALF_BIAS_NEGATE": 5,
+      "SIGNED_IDENTITY": 6,
+      "SIGNED_NEGATE": 7
+     }
+    }
+   ]
+  },
+  {
+   "name": "RC_COLOR",
+   "path": "RC_COLOR",
+   "offset": 624,
+   "width": 32,
+   "type": "argb8",
+   "values": {},
+   "fields": [
+    {
+     "name": "B",
+     "low": 0,
+     "high": 7,
+     "type": "uint",
+     "values": {}
+    },
+    {
+     "name": "G",
+     "low": 8,
+     "high": 15,
+     "type": "uint",
+     "values": {}
+    },
+    {
+     "name": "R",
+     "low": 16,
+     "high": 23,
+     "type": "uint",
+     "values": {}
+    },
+    {
+     "name": "A",
+     "low": 24,
+     "high": 31,
+     "type": "uint",
+     "values": {}
+    }
+   ]
+  },
+  {
+   "name": "RC_COLOR",
+   "path": "RC_COLOR",
+   "offset": 628,
+   "width": 32,
+   "type": "argb8",
+   "values": {},
+   "fields": [
+    {
+     "name": "B",
+     "low": 0,
+     "high": 7,
+     "type": "uint",
+     "values": {}
+    },
+    {
+     "name": "G",
+     "low": 8,
+     "high": 15,
+     "type": "uint",
+     "values": {}
+    },
+    {
+     "name": "R",
+     "low": 16,
+     "high": 23,
+     "type": "uint",
+     "values": {}
+    },
+    {
+     "name": "A",
+     "low": 24,
+     "high": 31,
+     "type": "uint",
+     "values": {}
+    }
+   ]
+  },
+  {
+   "name": "RC_OUT_ALPHA",
+   "path": "RC_OUT_ALPHA",
+   "offset": 632,
+   "width": 32,
+   "type": "nv10_rc_out",
+   "values": {},
+   "fields": [
+    {
+     "name": "CD_OUTPUT",
+     "low": 0,
+     "high": 3,
+     "type": "nv10_rc_variable",
+     "values": {
+      "ZERO": 0,
+      "CONSTANT_COLOR0": 1,
+      "CONSTANT_COLOR1": 2,
+      "FOG": 3,
+      "PRIMARY_COLOR": 4,
+      "SECONDARY_COLOR": 5,
+      "TEXTURE0": 8,
+      "TEXTURE1": 9,
+      "TEXTURE2": 10,
+      "TEXTURE3": 11,
+      "SPARE0": 12,
+      "SPARE1": 13,
+      "SPARE0_PLUS_SECONDARY_COLOR": 14,
+      "E_TIMES_F": 15
+     }
+    },
+    {
+     "name": "AB_OUTPUT",
+     "low": 4,
+     "high": 7,
+     "type": "nv10_rc_variable",
+     "values": {
+      "ZERO": 0,
+      "CONSTANT_COLOR0": 1,
+      "CONSTANT_COLOR1": 2,
+      "FOG": 3,
+      "PRIMARY_COLOR": 4,
+      "SECONDARY_COLOR": 5,
+      "TEXTURE0": 8,
+      "TEXTURE1": 9,
+      "TEXTURE2": 10,
+      "TEXTURE3": 11,
+      "SPARE0": 12,
+      "SPARE1": 13,
+      "SPARE0_PLUS_SECONDARY_COLOR": 14,
+      "E_TIMES_F": 15
+     }
+    },
+    {
+     "name": "SUM_OUTPUT",
+     "low": 8,
+     "high": 11,
+     "type": "nv10_rc_variable",
+     "values": {
+      "ZERO": 0,
+      "CONSTANT_COLOR0": 1,
+      "CONSTANT_COLOR1": 2,
+      "FOG": 3,
+      "PRIMARY_COLOR": 4,
+      "SECONDARY_COLOR": 5,
+      "TEXTURE0": 8,
+      "TEXTURE1": 9,
+      "TEXTURE2": 10,
+      "TEXTURE3": 11,
+      "SPARE0": 12,
+      "SPARE1": 13,
+      "SPARE0_PLUS_SECONDARY_COLOR": 14,
+      "E_TIMES_F": 15
+     }
+    },
+    {
+     "name": "CD_DOT_PRODUCT",
+     "low": 12,
+     "high": 12,
+     "type": "boolean",
+     "values": {}
+    },
+    {
+     "name": "AB_DOT_PRODUCT",
+     "low": 13,
+     "high": 13,
+     "type": "boolean",
+     "values": {}
+    },
+    {
+     "name": "MUX_SUM",
+     "low": 14,
+     "high": 14,
+     "type": "boolean",
+     "values": {}
+    },
+    {
+     "name": "BIAS",
+     "low": 15,
+     "high": 15,
+     "type": "nv10_rc_bias",
+     "values": {
+      "NONE": 0,
+      "BIAS_BY_NEGATIVE_ONE_HALF": 1
+     }
+    },
+    {
+     "name": "SCALE",
+     "low": 16,
+     "high": 17,
+     "type": "nv10_rc_scale",
+     "values": {
+      "NONE": 0,
+      "SCALE_BY_TWO": 1,
+      "SCALE_BY_FOUR": 2,
+      "SCALE_BY_ONE_HALF": 3
+     }
+    }
+   ]
+  },
+  {
+   "name": "RC_OUT_ALPHA",
+   "path": "RC_OUT_ALPHA",
+   "offset": 636,
+   "width": 32,
+   "type": "nv10_rc_out",
+   "values": {},
+   "fields": [
+    {
+     "name": "CD_OUTPUT",
+     "low": 0,
+     "high": 3,
+     "type": "nv10_rc_variable",
+     "values": {
+      "ZERO": 0,
+      "CONSTANT_COLOR0": 1,
+      "CONSTANT_COLOR1": 2,
+      "FOG": 3,
+      "PRIMARY_COLOR": 4,
+      "SECONDARY_COLOR": 5,
+      "TEXTURE0": 8,
+      "TEXTURE1": 9,
+      "TEXTURE2": 10,
+      "TEXTURE3": 11,
+      "SPARE0": 12,
+      "SPARE1": 13,
+      "SPARE0_PLUS_SECONDARY_COLOR": 14,
+      "E_TIMES_F": 15
+     }
+    },
+    {
+     "name": "AB_OUTPUT",
+     "low": 4,
+     "high": 7,
+     "type": "nv10_rc_variable",
+     "values": {
+      "ZERO": 0,
+      "CONSTANT_COLOR0": 1,
+      "CONSTANT_COLOR1": 2,
+      "FOG": 3,
+      "PRIMARY_COLOR": 4,
+      "SECONDARY_COLOR": 5,
+      "TEXTURE0": 8,
+      "TEXTURE1": 9,
+      "TEXTURE2": 10,
+      "TEXTURE3": 11,
+      "SPARE0": 12,
+      "SPARE1": 13,
+      "SPARE0_PLUS_SECONDARY_COLOR": 14,
+      "E_TIMES_F": 15
+     }
+    },
+    {
+     "name": "SUM_OUTPUT",
+     "low": 8,
+     "high": 11,
+     "type": "nv10_rc_variable",
+     "values": {
+      "ZERO": 0,
+      "CONSTANT_COLOR0": 1,
+      "CONSTANT_COLOR1": 2,
+      "FOG": 3,
+      "PRIMARY_COLOR": 4,
+      "SECONDARY_COLOR": 5,
+      "TEXTURE0": 8,
+      "TEXTURE1": 9,
+      "TEXTURE2": 10,
+      "TEXTURE3": 11,
+      "SPARE0": 12,
+      "SPARE1": 13,
+      "SPARE0_PLUS_SECONDARY_COLOR": 14,
+      "E_TIMES_F": 15
+     }
+    },
+    {
+     "name": "CD_DOT_PRODUCT",
+     "low": 12,
+     "high": 12,
+     "type": "boolean",
+     "values": {}
+    },
+    {
+     "name": "AB_DOT_PRODUCT",
+     "low": 13,
+     "high": 13,
+     "type": "boolean",
+     "values": {}
+    },
+    {
+     "name": "MUX_SUM",
+     "low": 14,
+     "high": 14,
+     "type": "boolean",
+     "values": {}
+    },
+    {
+     "name": "BIAS",
+     "low": 15,
+     "high": 15,
+     "type": "nv10_rc_bias",
+     "values": {
+      "NONE": 0,
+      "BIAS_BY_NEGATIVE_ONE_HALF": 1
+     }
+    },
+    {
+     "name": "SCALE",
+     "low": 16,
+     "high": 17,
+     "type": "nv10_rc_scale",
+     "values": {
+      "NONE": 0,
+      "SCALE_BY_TWO": 1,
+      "SCALE_BY_FOUR": 2,
+      "SCALE_BY_ONE_HALF": 3
+     }
+    }
+   ]
+  },
+  {
+   "name": "RC_OUT_RGB",
+   "path": "RC_OUT_RGB",
+   "offset": 640,
+   "width": 32,
+   "type": "nv10_rc_out_op",
+   "values": {},
+   "fields": [
+    {
+     "name": "CD_OUTPUT",
+     "low": 0,
+     "high": 3,
+     "type": "nv10_rc_variable",
+     "values": {
+      "ZERO": 0,
+      "CONSTANT_COLOR0": 1,
+      "CONSTANT_COLOR1": 2,
+      "FOG": 3,
+      "PRIMARY_COLOR": 4,
+      "SECONDARY_COLOR": 5,
+      "TEXTURE0": 8,
+      "TEXTURE1": 9,
+      "TEXTURE2": 10,
+      "TEXTURE3": 11,
+      "SPARE0": 12,
+      "SPARE1": 13,
+      "SPARE0_PLUS_SECONDARY_COLOR": 14,
+      "E_TIMES_F": 15
+     }
+    },
+    {
+     "name": "AB_OUTPUT",
+     "low": 4,
+     "high": 7,
+     "type": "nv10_rc_variable",
+     "values": {
+      "ZERO": 0,
+      "CONSTANT_COLOR0": 1,
+      "CONSTANT_COLOR1": 2,
+      "FOG": 3,
+      "PRIMARY_COLOR": 4,
+      "SECONDARY_COLOR": 5,
+      "TEXTURE0": 8,
+      "TEXTURE1": 9,
+      "TEXTURE2": 10,
+      "TEXTURE3": 11,
+      "SPARE0": 12,
+      "SPARE1": 13,
+      "SPARE0_PLUS_SECONDARY_COLOR": 14,
+      "E_TIMES_F": 15
+     }
+    },
+    {
+     "name": "SUM_OUTPUT",
+     "low": 8,
+     "high": 11,
+     "type": "nv10_rc_variable",
+     "values": {
+      "ZERO": 0,
+      "CONSTANT_COLOR0": 1,
+      "CONSTANT_COLOR1": 2,
+      "FOG": 3,
+      "PRIMARY_COLOR": 4,
+      "SECONDARY_COLOR": 5,
+      "TEXTURE0": 8,
+      "TEXTURE1": 9,
+      "TEXTURE2": 10,
+      "TEXTURE3": 11,
+      "SPARE0": 12,
+      "SPARE1": 13,
+      "SPARE0_PLUS_SECONDARY_COLOR": 14,
+      "E_TIMES_F": 15
+     }
+    },
+    {
+     "name": "CD_DOT_PRODUCT",
+     "low": 12,
+     "high": 12,
+     "type": "boolean",
+     "values": {}
+    },
+    {
+     "name": "AB_DOT_PRODUCT",
+     "low": 13,
+     "high": 13,
+     "type": "boolean",
+     "values": {}
+    },
+    {
+     "name": "MUX_SUM",
+     "low": 14,
+     "high": 14,
+     "type": "boolean",
+     "values": {}
+    },
+    {
+     "name": "BIAS",
+     "low": 15,
+     "high": 15,
+     "type": "nv10_rc_bias",
+     "values": {
+      "NONE": 0,
+      "BIAS_BY_NEGATIVE_ONE_HALF": 1
+     }
+    },
+    {
+     "name": "SCALE",
+     "low": 16,
+     "high": 17,
+     "type": "nv10_rc_scale",
+     "values": {
+      "NONE": 0,
+      "SCALE_BY_TWO": 1,
+      "SCALE_BY_FOUR": 2,
+      "SCALE_BY_ONE_HALF": 3
+     }
+    },
+    {
+     "name": "OPERATION",
+     "low": 27,
+     "high": 29,
+     "type": "int",
+     "values": {}
+    }
+   ]
+  },
+  {
+   "name": "RC_OUT_RGB",
+   "path": "RC_OUT_RGB",
+   "offset": 644,
+   "width": 32,
+   "type": "nv10_rc_out_op",
+   "values": {},
+   "fields": [
+    {
+     "name": "CD_OUTPUT",
+     "low": 0,
+     "high": 3,
+     "type": "nv10_rc_variable",
+     "values": {
+      "ZERO": 0,
+      "CONSTANT_COLOR0": 1,
+      "CONSTANT_COLOR1": 2,
+      "FOG": 3,
+      "PRIMARY_COLOR": 4,
+      "SECONDARY_COLOR": 5,
+      "TEXTURE0": 8,
+      "TEXTURE1": 9,
+      "TEXTURE2": 10,
+      "TEXTURE3": 11,
+      "SPARE0": 12,
+      "SPARE1": 13,
+      "SPARE0_PLUS_SECONDARY_COLOR": 14,
+      "E_TIMES_F": 15
+     }
+    },
+    {
+     "name": "AB_OUTPUT",
+     "low": 4,
+     "high": 7,
+     "type": "nv10_rc_variable",
+     "values": {
+      "ZERO": 0,
+      "CONSTANT_COLOR0": 1,
+      "CONSTANT_COLOR1": 2,
+      "FOG": 3,
+      "PRIMARY_COLOR": 4,
+      "SECONDARY_COLOR": 5,
+      "TEXTURE0": 8,
+      "TEXTURE1": 9,
+      "TEXTURE2": 10,
+      "TEXTURE3": 11,
+      "SPARE0": 12,
+      "SPARE1": 13,
+      "SPARE0_PLUS_SECONDARY_COLOR": 14,
+      "E_TIMES_F": 15
+     }
+    },
+    {
+     "name": "SUM_OUTPUT",
+     "low": 8,
+     "high": 11,
+     "type": "nv10_rc_variable",
+     "values": {
+      "ZERO": 0,
+      "CONSTANT_COLOR0": 1,
+      "CONSTANT_COLOR1": 2,
+      "FOG": 3,
+      "PRIMARY_COLOR": 4,
+      "SECONDARY_COLOR": 5,
+      "TEXTURE0": 8,
+      "TEXTURE1": 9,
+      "TEXTURE2": 10,
+      "TEXTURE3": 11,
+      "SPARE0": 12,
+      "SPARE1": 13,
+      "SPARE0_PLUS_SECONDARY_COLOR": 14,
+      "E_TIMES_F": 15
+     }
+    },
+    {
+     "name": "CD_DOT_PRODUCT",
+     "low": 12,
+     "high": 12,
+     "type": "boolean",
+     "values": {}
+    },
+    {
+     "name": "AB_DOT_PRODUCT",
+     "low": 13,
+     "high": 13,
+     "type": "boolean",
+     "values": {}
+    },
+    {
+     "name": "MUX_SUM",
+     "low": 14,
+     "high": 14,
+     "type": "boolean",
+     "values": {}
+    },
+    {
+     "name": "BIAS",
+     "low": 15,
+     "high": 15,
+     "type": "nv10_rc_bias",
+     "values": {
+      "NONE": 0,
+      "BIAS_BY_NEGATIVE_ONE_HALF": 1
+     }
+    },
+    {
+     "name": "SCALE",
+     "low": 16,
+     "high": 17,
+     "type": "nv10_rc_scale",
+     "values": {
+      "NONE": 0,
+      "SCALE_BY_TWO": 1,
+      "SCALE_BY_FOUR": 2,
+      "SCALE_BY_ONE_HALF": 3
+     }
+    },
+    {
+     "name": "OPERATION",
+     "low": 27,
+     "high": 29,
+     "type": "int",
+     "values": {}
+    }
+   ]
+  },
+  {
+   "name": "RC_FINAL0",
+   "path": "RC_FINAL0",
+   "offset": 648,
+   "width": 32,
+   "type": "nv10_rc_final0",
+   "values": {},
+   "fields": [
+    {
+     "name": "D_INPUT",
+     "low": 0,
+     "high": 3,
+     "type": "nv10_rc_variable",
+     "values": {
+      "ZERO": 0,
+      "CONSTANT_COLOR0": 1,
+      "CONSTANT_COLOR1": 2,
+      "FOG": 3,
+      "PRIMARY_COLOR": 4,
+      "SECONDARY_COLOR": 5,
+      "TEXTURE0": 8,
+      "TEXTURE1": 9,
+      "TEXTURE2": 10,
+      "TEXTURE3": 11,
+      "SPARE0": 12,
+      "SPARE1": 13,
+      "SPARE0_PLUS_SECONDARY_COLOR": 14,
+      "E_TIMES_F": 15
+     }
+    },
+    {
+     "name": "D_COMPONENT_USAGE",
+     "low": 4,
+     "high": 4,
+     "type": "nv10_rc_usage_rgb",
+     "values": {
+      "RGB": 0,
+      "ALPHA": 1
+     }
+    },
+    {
+     "name": "D_MAPPING",
+     "low": 5,
+     "high": 7,
+     "type": "nv10_rc_mapping",
+     "values": {
+      "UNSIGNED_IDENTITY": 0,
+      "UNSIGNED_INVERT": 1,
+      "EXPAND_NORMAL": 2,
+      "EXPAND_NEGATE": 3,
+      "HALF_BIAS_NORMAL": 4,
+      "HALF_BIAS_NEGATE": 5,
+      "SIGNED_IDENTITY": 6,
+      "SIGNED_NEGATE": 7
+     }
+    },
+    {
+     "name": "C_INPUT",
+     "low": 8,
+     "high": 11,
+     "type": "nv10_rc_variable",
+     "values": {
+      "ZERO": 0,
+      "CONSTANT_COLOR0": 1,
+      "CONSTANT_COLOR1": 2,
+      "FOG": 3,
+      "PRIMARY_COLOR": 4,
+      "SECONDARY_COLOR": 5,
+      "TEXTURE0": 8,
+      "TEXTURE1": 9,
+      "TEXTURE2": 10,
+      "TEXTURE3": 11,
+      "SPARE0": 12,
+      "SPARE1": 13,
+      "SPARE0_PLUS_SECONDARY_COLOR": 14,
+      "E_TIMES_F": 15
+     }
+    },
+    {
+     "name": "C_COMPONENT_USAGE",
+     "low": 12,
+     "high": 12,
+     "type": "nv10_rc_usage_rgb",
+     "values": {
+      "RGB": 0,
+      "ALPHA": 1
+     }
+    },
+    {
+     "name": "C_MAPPING",
+     "low": 13,
+     "high": 15,
+     "type": "nv10_rc_mapping",
+     "values": {
+      "UNSIGNED_IDENTITY": 0,
+      "UNSIGNED_INVERT": 1,
+      "EXPAND_NORMAL": 2,
+      "EXPAND_NEGATE": 3,
+      "HALF_BIAS_NORMAL": 4,
+      "HALF_BIAS_NEGATE": 5,
+      "SIGNED_IDENTITY": 6,
+      "SIGNED_NEGATE": 7
+     }
+    },
+    {
+     "name": "B_INPUT",
+     "low": 16,
+     "high": 19,
+     "type": "nv10_rc_variable",
+     "values": {
+      "ZERO": 0,
+      "CONSTANT_COLOR0": 1,
+      "CONSTANT_COLOR1": 2,
+      "FOG": 3,
+      "PRIMARY_COLOR": 4,
+      "SECONDARY_COLOR": 5,
+      "TEXTURE0": 8,
+      "TEXTURE1": 9,
+      "TEXTURE2": 10,
+      "TEXTURE3": 11,
+      "SPARE0": 12,
+      "SPARE1": 13,
+      "SPARE0_PLUS_SECONDARY_COLOR": 14,
+      "E_TIMES_F": 15
+     }
+    },
+    {
+     "name": "B_COMPONENT_USAGE",
+     "low": 20,
+     "high": 20,
+     "type": "nv10_rc_usage_rgb",
+     "values": {
+      "RGB": 0,
+      "ALPHA": 1
+     }
+    },
+    {
+     "name": "B_MAPPING",
+     "low": 21,
+     "high": 23,
+     "type": "nv10_rc_mapping",
+     "values": {
+      "UNSIGNED_IDENTITY": 0,
+      "UNSIGNED_INVERT": 1,
+      "EXPAND_NORMAL": 2,
+      "EXPAND_NEGATE": 3,
+      "HALF_BIAS_NORMAL": 4,
+      "HALF_BIAS_NEGATE": 5,
+      "SIGNED_IDENTITY": 6,
+      "SIGNED_NEGATE": 7
+     }
+    },
+    {
+     "name": "A_INPUT",
+     "low": 24,
+     "high": 27,
+     "type": "nv10_rc_variable",
+     "values": {
+      "ZERO": 0,
+      "CONSTANT_COLOR0": 1,
+      "CONSTANT_COLOR1": 2,
+      "FOG": 3,
+      "PRIMARY_COLOR": 4,
+      "SECONDARY_COLOR": 5,
+      "TEXTURE0": 8,
+      "TEXTURE1": 9,
+      "TEXTURE2": 10,
+      "TEXTURE3": 11,
+      "SPARE0": 12,
+      "SPARE1": 13,
+      "SPARE0_PLUS_SECONDARY_COLOR": 14,
+      "E_TIMES_F": 15
+     }
+    },
+    {
+     "name": "A_COMPONENT_USAGE",
+     "low": 28,
+     "high": 28,
+     "type": "nv10_rc_usage_rgb",
+     "values": {
+      "RGB": 0,
+      "ALPHA": 1
+     }
+    },
+    {
+     "name": "A_MAPPING",
+     "low": 29,
+     "high": 31,
+     "type": "nv10_rc_mapping",
+     "values": {
+      "UNSIGNED_IDENTITY": 0,
+      "UNSIGNED_INVERT": 1,
+      "EXPAND_NORMAL": 2,
+      "EXPAND_NEGATE": 3,
+      "HALF_BIAS_NORMAL": 4,
+      "HALF_BIAS_NEGATE": 5,
+      "SIGNED_IDENTITY": 6,
+      "SIGNED_NEGATE": 7
+     }
+    }
+   ]
+  },
+  {
+   "name": "RC_FINAL1",
+   "path": "RC_FINAL1",
+   "offset": 652,
+   "width": 32,
+   "type": "nv10_rc_final1",
+   "values": {},
+   "fields": [
+    {
+     "name": "COLOR_SUM_CLAMP",
+     "low": 7,
+     "high": 7,
+     "type": "boolean",
+     "values": {}
+    },
+    {
+     "name": "G_INPUT",
+     "low": 8,
+     "high": 11,
+     "type": "nv10_rc_variable",
+     "values": {
+      "ZERO": 0,
+      "CONSTANT_COLOR0": 1,
+      "CONSTANT_COLOR1": 2,
+      "FOG": 3,
+      "PRIMARY_COLOR": 4,
+      "SECONDARY_COLOR": 5,
+      "TEXTURE0": 8,
+      "TEXTURE1": 9,
+      "TEXTURE2": 10,
+      "TEXTURE3": 11,
+      "SPARE0": 12,
+      "SPARE1": 13,
+      "SPARE0_PLUS_SECONDARY_COLOR": 14,
+      "E_TIMES_F": 15
+     }
+    },
+    {
+     "name": "G_COMPONENT_USAGE",
+     "low": 12,
+     "high": 12,
+     "type": "nv10_rc_usage_rgb",
+     "values": {
+      "RGB": 0,
+      "ALPHA": 1
+     }
+    },
+    {
+     "name": "G_MAPPING",
+     "low": 13,
+     "high": 15,
+     "type": "nv10_rc_mapping",
+     "values": {
+      "UNSIGNED_IDENTITY": 0,
+      "UNSIGNED_INVERT": 1,
+      "EXPAND_NORMAL": 2,
+      "EXPAND_NEGATE": 3,
+      "HALF_BIAS_NORMAL": 4,
+      "HALF_BIAS_NEGATE": 5,
+      "SIGNED_IDENTITY": 6,
+      "SIGNED_NEGATE": 7
+     }
+    },
+    {
+     "name": "F_INPUT",
+     "low": 16,
+     "high": 19,
+     "type": "nv10_rc_variable",
+     "values": {
+      "ZERO": 0,
+      "CONSTANT_COLOR0": 1,
+      "CONSTANT_COLOR1": 2,
+      "FOG": 3,
+      "PRIMARY_COLOR": 4,
+      "SECONDARY_COLOR": 5,
+      "TEXTURE0": 8,
+      "TEXTURE1": 9,
+      "TEXTURE2": 10,
+      "TEXTURE3": 11,
+      "SPARE0": 12,
+      "SPARE1": 13,
+      "SPARE0_PLUS_SECONDARY_COLOR": 14,
+      "E_TIMES_F": 15
+     }
+    },
+    {
+     "name": "F_COMPONENT_USAGE",
+     "low": 20,
+     "high": 20,
+     "type": "nv10_rc_usage_rgb",
+     "values": {
+      "RGB": 0,
+      "ALPHA": 1
+     }
+    },
+    {
+     "name": "F_MAPPING",
+     "low": 21,
+     "high": 23,
+     "type": "nv10_rc_mapping",
+     "values": {
+      "UNSIGNED_IDENTITY": 0,
+      "UNSIGNED_INVERT": 1,
+      "EXPAND_NORMAL": 2,
+      "EXPAND_NEGATE": 3,
+      "HALF_BIAS_NORMAL": 4,
+      "HALF_BIAS_NEGATE": 5,
+      "SIGNED_IDENTITY": 6,
+      "SIGNED_NEGATE": 7
+     }
+    },
+    {
+     "name": "E_INPUT",
+     "low": 24,
+     "high": 27,
+     "type": "nv10_rc_variable",
+     "values": {
+      "ZERO": 0,
+      "CONSTANT_COLOR0": 1,
+      "CONSTANT_COLOR1": 2,
+      "FOG": 3,
+      "PRIMARY_COLOR": 4,
+      "SECONDARY_COLOR": 5,
+      "TEXTURE0": 8,
+      "TEXTURE1": 9,
+      "TEXTURE2": 10,
+      "TEXTURE3": 11,
+      "SPARE0": 12,
+      "SPARE1": 13,
+      "SPARE0_PLUS_SECONDARY_COLOR": 14,
+      "E_TIMES_F": 15
+     }
+    },
+    {
+     "name": "E_COMPONENT_USAGE",
+     "low": 28,
+     "high": 28,
+     "type": "nv10_rc_usage_rgb",
+     "values": {
+      "RGB": 0,
+      "ALPHA": 1
+     }
+    },
+    {
+     "name": "E_MAPPING",
+     "low": 29,
+     "high": 31,
+     "type": "nv10_rc_mapping",
+     "values": {
+      "UNSIGNED_IDENTITY": 0,
+      "UNSIGNED_INVERT": 1,
+      "EXPAND_NORMAL": 2,
+      "EXPAND_NEGATE": 3,
+      "HALF_BIAS_NORMAL": 4,
+      "HALF_BIAS_NEGATE": 5,
+      "SIGNED_IDENTITY": 6,
+      "SIGNED_NEGATE": 7
+     }
+    }
+   ]
+  },
+  {
+   "name": "UNK0290",
+   "path": "UNK0290",
+   "offset": 656,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "LIGHT_MODEL",
+   "path": "LIGHT_MODEL",
+   "offset": 660,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": [
+    {
+     "name": "VERTEX_SPECULAR",
+     "low": 0,
+     "high": 0,
+     "type": "boolean",
+     "values": {}
+    },
+    {
+     "name": "SEPARATE_SPECULAR",
+     "low": 1,
+     "high": 1,
+     "type": "boolean",
+     "values": {}
+    },
+    {
+     "name": "LOCAL_VIEWER",
+     "low": 16,
+     "high": 16,
+     "type": "boolean",
+     "values": {}
+    }
+   ]
+  },
+  {
+   "name": "COLOR_MATERIAL",
+   "path": "COLOR_MATERIAL",
+   "offset": 664,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": [
+    {
+     "name": "EMISSION",
+     "low": 0,
+     "high": 0,
+     "type": "boolean",
+     "values": {}
+    },
+    {
+     "name": "AMBIENT",
+     "low": 1,
+     "high": 1,
+     "type": "boolean",
+     "values": {}
+    },
+    {
+     "name": "DIFFUSE",
+     "low": 2,
+     "high": 2,
+     "type": "boolean",
+     "values": {}
+    },
+    {
+     "name": "SPECULAR",
+     "low": 3,
+     "high": 3,
+     "type": "boolean",
+     "values": {}
+    }
+   ]
+  },
+  {
+   "name": "FOG_MODE",
+   "path": "FOG_MODE",
+   "offset": 668,
+   "width": 32,
+   "type": "nv10_fog_mode",
+   "values": {
+    "LINEAR": 9729,
+    "EXP": 2048,
+    "EXP_ABS": 2050,
+    "EXP2": 2051
+   },
+   "fields": []
+  },
+  {
+   "name": "FOG_COORD",
+   "path": "FOG_COORD",
+   "offset": 672,
+   "width": 32,
+   "type": "nv10_fog_coord",
+   "values": {
+    "FOG": 0,
+    "DIST_RADIAL": 1,
+    "DIST_ORTHOGONAL": 2,
+    "DIST_ORTHOGONAL_ABS": 3
+   },
+   "fields": []
+  },
+  {
+   "name": "FOG_ENABLE",
+   "path": "FOG_ENABLE",
+   "offset": 676,
+   "width": 32,
+   "type": "boolean",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "FOG_COLOR",
+   "path": "FOG_COLOR",
+   "offset": 680,
+   "width": 32,
+   "type": "abgr8",
+   "values": {},
+   "fields": [
+    {
+     "name": "R",
+     "low": 0,
+     "high": 7,
+     "type": "uint",
+     "values": {}
+    },
+    {
+     "name": "G",
+     "low": 8,
+     "high": 15,
+     "type": "uint",
+     "values": {}
+    },
+    {
+     "name": "B",
+     "low": 16,
+     "high": 23,
+     "type": "uint",
+     "values": {}
+    },
+    {
+     "name": "A",
+     "low": 24,
+     "high": 31,
+     "type": "uint",
+     "values": {}
+    }
+   ]
+  },
+  {
+   "name": "VIEWPORT_CLIP_MODE",
+   "path": "VIEWPORT_CLIP_MODE",
+   "offset": 692,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "VIEWPORT_CLIP_HORIZ",
+   "path": "VIEWPORT_CLIP_HORIZ",
+   "offset": 704,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": [
+    {
+     "name": "CLIP_L",
+     "low": 0,
+     "high": 10,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "CLIP_LEFT_ENABLE",
+     "low": 11,
+     "high": 11,
+     "type": "boolean",
+     "values": {}
+    },
+    {
+     "name": "CLIP_R",
+     "low": 16,
+     "high": 26,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "CLIP_RIGHT_ENABLE",
+     "low": 27,
+     "high": 27,
+     "type": "boolean",
+     "values": {}
+    }
+   ]
+  },
+  {
+   "name": "VIEWPORT_CLIP_HORIZ",
+   "path": "VIEWPORT_CLIP_HORIZ",
+   "offset": 708,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": [
+    {
+     "name": "CLIP_L",
+     "low": 0,
+     "high": 10,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "CLIP_LEFT_ENABLE",
+     "low": 11,
+     "high": 11,
+     "type": "boolean",
+     "values": {}
+    },
+    {
+     "name": "CLIP_R",
+     "low": 16,
+     "high": 26,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "CLIP_RIGHT_ENABLE",
+     "low": 27,
+     "high": 27,
+     "type": "boolean",
+     "values": {}
+    }
+   ]
+  },
+  {
+   "name": "VIEWPORT_CLIP_HORIZ",
+   "path": "VIEWPORT_CLIP_HORIZ",
+   "offset": 712,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": [
+    {
+     "name": "CLIP_L",
+     "low": 0,
+     "high": 10,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "CLIP_LEFT_ENABLE",
+     "low": 11,
+     "high": 11,
+     "type": "boolean",
+     "values": {}
+    },
+    {
+     "name": "CLIP_R",
+     "low": 16,
+     "high": 26,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "CLIP_RIGHT_ENABLE",
+     "low": 27,
+     "high": 27,
+     "type": "boolean",
+     "values": {}
+    }
+   ]
+  },
+  {
+   "name": "VIEWPORT_CLIP_HORIZ",
+   "path": "VIEWPORT_CLIP_HORIZ",
+   "offset": 716,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": [
+    {
+     "name": "CLIP_L",
+     "low": 0,
+     "high": 10,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "CLIP_LEFT_ENABLE",
+     "low": 11,
+     "high": 11,
+     "type": "boolean",
+     "values": {}
+    },
+    {
+     "name": "CLIP_R",
+     "low": 16,
+     "high": 26,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "CLIP_RIGHT_ENABLE",
+     "low": 27,
+     "high": 27,
+     "type": "boolean",
+     "values": {}
+    }
+   ]
+  },
+  {
+   "name": "VIEWPORT_CLIP_HORIZ",
+   "path": "VIEWPORT_CLIP_HORIZ",
+   "offset": 720,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": [
+    {
+     "name": "CLIP_L",
+     "low": 0,
+     "high": 10,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "CLIP_LEFT_ENABLE",
+     "low": 11,
+     "high": 11,
+     "type": "boolean",
+     "values": {}
+    },
+    {
+     "name": "CLIP_R",
+     "low": 16,
+     "high": 26,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "CLIP_RIGHT_ENABLE",
+     "low": 27,
+     "high": 27,
+     "type": "boolean",
+     "values": {}
+    }
+   ]
+  },
+  {
+   "name": "VIEWPORT_CLIP_HORIZ",
+   "path": "VIEWPORT_CLIP_HORIZ",
+   "offset": 724,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": [
+    {
+     "name": "CLIP_L",
+     "low": 0,
+     "high": 10,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "CLIP_LEFT_ENABLE",
+     "low": 11,
+     "high": 11,
+     "type": "boolean",
+     "values": {}
+    },
+    {
+     "name": "CLIP_R",
+     "low": 16,
+     "high": 26,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "CLIP_RIGHT_ENABLE",
+     "low": 27,
+     "high": 27,
+     "type": "boolean",
+     "values": {}
+    }
+   ]
+  },
+  {
+   "name": "VIEWPORT_CLIP_HORIZ",
+   "path": "VIEWPORT_CLIP_HORIZ",
+   "offset": 728,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": [
+    {
+     "name": "CLIP_L",
+     "low": 0,
+     "high": 10,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "CLIP_LEFT_ENABLE",
+     "low": 11,
+     "high": 11,
+     "type": "boolean",
+     "values": {}
+    },
+    {
+     "name": "CLIP_R",
+     "low": 16,
+     "high": 26,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "CLIP_RIGHT_ENABLE",
+     "low": 27,
+     "high": 27,
+     "type": "boolean",
+     "values": {}
+    }
+   ]
+  },
+  {
+   "name": "VIEWPORT_CLIP_HORIZ",
+   "path": "VIEWPORT_CLIP_HORIZ",
+   "offset": 732,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": [
+    {
+     "name": "CLIP_L",
+     "low": 0,
+     "high": 10,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "CLIP_LEFT_ENABLE",
+     "low": 11,
+     "high": 11,
+     "type": "boolean",
+     "values": {}
+    },
+    {
+     "name": "CLIP_R",
+     "low": 16,
+     "high": 26,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "CLIP_RIGHT_ENABLE",
+     "low": 27,
+     "high": 27,
+     "type": "boolean",
+     "values": {}
+    }
+   ]
+  },
+  {
+   "name": "VIEWPORT_CLIP_VERT",
+   "path": "VIEWPORT_CLIP_VERT",
+   "offset": 736,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": [
+    {
+     "name": "CLIP_T",
+     "low": 0,
+     "high": 10,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "CLIP_TOP_ENABLE",
+     "low": 11,
+     "high": 11,
+     "type": "boolean",
+     "values": {}
+    },
+    {
+     "name": "CLIP_B",
+     "low": 16,
+     "high": 26,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "CLIP_BOTTOM_ENABLE",
+     "low": 27,
+     "high": 27,
+     "type": "boolean",
+     "values": {}
+    }
+   ]
+  },
+  {
+   "name": "VIEWPORT_CLIP_VERT",
+   "path": "VIEWPORT_CLIP_VERT",
+   "offset": 740,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": [
+    {
+     "name": "CLIP_T",
+     "low": 0,
+     "high": 10,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "CLIP_TOP_ENABLE",
+     "low": 11,
+     "high": 11,
+     "type": "boolean",
+     "values": {}
+    },
+    {
+     "name": "CLIP_B",
+     "low": 16,
+     "high": 26,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "CLIP_BOTTOM_ENABLE",
+     "low": 27,
+     "high": 27,
+     "type": "boolean",
+     "values": {}
+    }
+   ]
+  },
+  {
+   "name": "VIEWPORT_CLIP_VERT",
+   "path": "VIEWPORT_CLIP_VERT",
+   "offset": 744,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": [
+    {
+     "name": "CLIP_T",
+     "low": 0,
+     "high": 10,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "CLIP_TOP_ENABLE",
+     "low": 11,
+     "high": 11,
+     "type": "boolean",
+     "values": {}
+    },
+    {
+     "name": "CLIP_B",
+     "low": 16,
+     "high": 26,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "CLIP_BOTTOM_ENABLE",
+     "low": 27,
+     "high": 27,
+     "type": "boolean",
+     "values": {}
+    }
+   ]
+  },
+  {
+   "name": "VIEWPORT_CLIP_VERT",
+   "path": "VIEWPORT_CLIP_VERT",
+   "offset": 748,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": [
+    {
+     "name": "CLIP_T",
+     "low": 0,
+     "high": 10,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "CLIP_TOP_ENABLE",
+     "low": 11,
+     "high": 11,
+     "type": "boolean",
+     "values": {}
+    },
+    {
+     "name": "CLIP_B",
+     "low": 16,
+     "high": 26,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "CLIP_BOTTOM_ENABLE",
+     "low": 27,
+     "high": 27,
+     "type": "boolean",
+     "values": {}
+    }
+   ]
+  },
+  {
+   "name": "VIEWPORT_CLIP_VERT",
+   "path": "VIEWPORT_CLIP_VERT",
+   "offset": 752,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": [
+    {
+     "name": "CLIP_T",
+     "low": 0,
+     "high": 10,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "CLIP_TOP_ENABLE",
+     "low": 11,
+     "high": 11,
+     "type": "boolean",
+     "values": {}
+    },
+    {
+     "name": "CLIP_B",
+     "low": 16,
+     "high": 26,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "CLIP_BOTTOM_ENABLE",
+     "low": 27,
+     "high": 27,
+     "type": "boolean",
+     "values": {}
+    }
+   ]
+  },
+  {
+   "name": "VIEWPORT_CLIP_VERT",
+   "path": "VIEWPORT_CLIP_VERT",
+   "offset": 756,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": [
+    {
+     "name": "CLIP_T",
+     "low": 0,
+     "high": 10,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "CLIP_TOP_ENABLE",
+     "low": 11,
+     "high": 11,
+     "type": "boolean",
+     "values": {}
+    },
+    {
+     "name": "CLIP_B",
+     "low": 16,
+     "high": 26,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "CLIP_BOTTOM_ENABLE",
+     "low": 27,
+     "high": 27,
+     "type": "boolean",
+     "values": {}
+    }
+   ]
+  },
+  {
+   "name": "VIEWPORT_CLIP_VERT",
+   "path": "VIEWPORT_CLIP_VERT",
+   "offset": 760,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": [
+    {
+     "name": "CLIP_T",
+     "low": 0,
+     "high": 10,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "CLIP_TOP_ENABLE",
+     "low": 11,
+     "high": 11,
+     "type": "boolean",
+     "values": {}
+    },
+    {
+     "name": "CLIP_B",
+     "low": 16,
+     "high": 26,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "CLIP_BOTTOM_ENABLE",
+     "low": 27,
+     "high": 27,
+     "type": "boolean",
+     "values": {}
+    }
+   ]
+  },
+  {
+   "name": "VIEWPORT_CLIP_VERT",
+   "path": "VIEWPORT_CLIP_VERT",
+   "offset": 764,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": [
+    {
+     "name": "CLIP_T",
+     "low": 0,
+     "high": 10,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "CLIP_TOP_ENABLE",
+     "low": 11,
+     "high": 11,
+     "type": "boolean",
+     "values": {}
+    },
+    {
+     "name": "CLIP_B",
+     "low": 16,
+     "high": 26,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "CLIP_BOTTOM_ENABLE",
+     "low": 27,
+     "high": 27,
+     "type": "boolean",
+     "values": {}
+    }
+   ]
+  },
+  {
+   "name": "ALPHA_FUNC_ENABLE",
+   "path": "ALPHA_FUNC_ENABLE",
+   "offset": 768,
+   "width": 32,
+   "type": "boolean",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "BLEND_FUNC_ENABLE",
+   "path": "BLEND_FUNC_ENABLE",
+   "offset": 772,
+   "width": 32,
+   "type": "boolean",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "CULL_FACE_ENABLE",
+   "path": "CULL_FACE_ENABLE",
+   "offset": 776,
+   "width": 32,
+   "type": "boolean",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "DEPTH_TEST_ENABLE",
+   "path": "DEPTH_TEST_ENABLE",
+   "offset": 780,
+   "width": 32,
+   "type": "boolean",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "DITHER_ENABLE",
+   "path": "DITHER_ENABLE",
+   "offset": 784,
+   "width": 32,
+   "type": "boolean",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "LIGHTING_ENABLE",
+   "path": "LIGHTING_ENABLE",
+   "offset": 788,
+   "width": 32,
+   "type": "boolean",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "POINT_PARAMETERS_ENABLE",
+   "path": "POINT_PARAMETERS_ENABLE",
+   "offset": 792,
+   "width": 32,
+   "type": "boolean",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "POINT_SMOOTH_ENABLE",
+   "path": "POINT_SMOOTH_ENABLE",
+   "offset": 796,
+   "width": 32,
+   "type": "boolean",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "LINE_SMOOTH_ENABLE",
+   "path": "LINE_SMOOTH_ENABLE",
+   "offset": 800,
+   "width": 32,
+   "type": "boolean",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "POLYGON_SMOOTH_ENABLE",
+   "path": "POLYGON_SMOOTH_ENABLE",
+   "offset": 804,
+   "width": 32,
+   "type": "boolean",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "VERTEX_WEIGHT_ENABLE",
+   "path": "VERTEX_WEIGHT_ENABLE",
+   "offset": 808,
+   "width": 32,
+   "type": "boolean",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "STENCIL_ENABLE",
+   "path": "STENCIL_ENABLE",
+   "offset": 812,
+   "width": 32,
+   "type": "boolean",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "POLYGON_OFFSET_POINT_ENABLE",
+   "path": "POLYGON_OFFSET_POINT_ENABLE",
+   "offset": 816,
+   "width": 32,
+   "type": "boolean",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "POLYGON_OFFSET_LINE_ENABLE",
+   "path": "POLYGON_OFFSET_LINE_ENABLE",
+   "offset": 820,
+   "width": 32,
+   "type": "boolean",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "POLYGON_OFFSET_FILL_ENABLE",
+   "path": "POLYGON_OFFSET_FILL_ENABLE",
+   "offset": 824,
+   "width": 32,
+   "type": "boolean",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "ALPHA_FUNC_FUNC",
+   "path": "ALPHA_FUNC_FUNC",
+   "offset": 828,
+   "width": 32,
+   "type": "gl_comparison_op",
+   "values": {
+    "NEVER": 512,
+    "LESS": 513,
+    "EQUAL": 514,
+    "LEQUAL": 515,
+    "GREATER": 516,
+    "NOTEQUAL": 517,
+    "GEQUAL": 518,
+    "ALWAYS": 519
+   },
+   "fields": []
+  },
+  {
+   "name": "ALPHA_FUNC_REF",
+   "path": "ALPHA_FUNC_REF",
+   "offset": 832,
+   "width": 32,
+   "type": "int",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "BLEND_FACTOR_SRC",
+   "path": "BLEND_FACTOR_SRC",
+   "offset": 836,
+   "width": 32,
+   "type": "gl_blend_factor",
+   "values": {
+    "ZERO": 0,
+    "ONE": 1,
+    "SRC_COLOR": 768,
+    "ONE_MINUS_SRC_COLOR": 769,
+    "SRC_ALPHA": 770,
+    "ONE_MINUS_SRC_ALPHA": 771,
+    "DST_ALPHA": 772,
+    "ONE_MINUS_DST_ALPHA": 773,
+    "DST_COLOR": 774,
+    "ONE_MINUS_DST_COLOR": 775,
+    "SRC_ALPHA_SATURATE": 776,
+    "CONSTANT_COLOR": 32769,
+    "ONE_MINUS_CONSTANT_COLOR": 32770,
+    "CONSTANT_ALPHA": 32771,
+    "ONE_MINUS_CONSTANT_ALPHA": 32772
+   },
+   "fields": []
+  },
+  {
+   "name": "BLEND_FACTOR_DST",
+   "path": "BLEND_FACTOR_DST",
+   "offset": 840,
+   "width": 32,
+   "type": "gl_blend_factor",
+   "values": {
+    "ZERO": 0,
+    "ONE": 1,
+    "SRC_COLOR": 768,
+    "ONE_MINUS_SRC_COLOR": 769,
+    "SRC_ALPHA": 770,
+    "ONE_MINUS_SRC_ALPHA": 771,
+    "DST_ALPHA": 772,
+    "ONE_MINUS_DST_ALPHA": 773,
+    "DST_COLOR": 774,
+    "ONE_MINUS_DST_COLOR": 775,
+    "SRC_ALPHA_SATURATE": 776,
+    "CONSTANT_COLOR": 32769,
+    "ONE_MINUS_CONSTANT_COLOR": 32770,
+    "CONSTANT_ALPHA": 32771,
+    "ONE_MINUS_CONSTANT_ALPHA": 32772
+   },
+   "fields": []
+  },
+  {
+   "name": "BLEND_COLOR",
+   "path": "BLEND_COLOR",
+   "offset": 844,
+   "width": 32,
+   "type": "argb8",
+   "values": {},
+   "fields": [
+    {
+     "name": "B",
+     "low": 0,
+     "high": 7,
+     "type": "uint",
+     "values": {}
+    },
+    {
+     "name": "G",
+     "low": 8,
+     "high": 15,
+     "type": "uint",
+     "values": {}
+    },
+    {
+     "name": "R",
+     "low": 16,
+     "high": 23,
+     "type": "uint",
+     "values": {}
+    },
+    {
+     "name": "A",
+     "low": 24,
+     "high": 31,
+     "type": "uint",
+     "values": {}
+    }
+   ]
+  },
+  {
+   "name": "BLEND_EQUATION",
+   "path": "BLEND_EQUATION",
+   "offset": 848,
+   "width": 32,
+   "type": "gl_blend_equation",
+   "values": {
+    "FUNC_ADD": 32774,
+    "MIN": 32775,
+    "MAX": 32776,
+    "FUNC_SUBTRACT": 32778,
+    "FUNC_REVERSE_SUBTRACT": 32779
+   },
+   "fields": []
+  },
+  {
+   "name": "DEPTH_FUNC",
+   "path": "DEPTH_FUNC",
+   "offset": 852,
+   "width": 32,
+   "type": "gl_comparison_op",
+   "values": {
+    "NEVER": 512,
+    "LESS": 513,
+    "EQUAL": 514,
+    "LEQUAL": 515,
+    "GREATER": 516,
+    "NOTEQUAL": 517,
+    "GEQUAL": 518,
+    "ALWAYS": 519
+   },
+   "fields": []
+  },
+  {
+   "name": "COLOR_MASK",
+   "path": "COLOR_MASK",
+   "offset": 856,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": [
+    {
+     "name": "B",
+     "low": 0,
+     "high": 0,
+     "type": "boolean",
+     "values": {}
+    },
+    {
+     "name": "G",
+     "low": 8,
+     "high": 8,
+     "type": "boolean",
+     "values": {}
+    },
+    {
+     "name": "R",
+     "low": 16,
+     "high": 16,
+     "type": "boolean",
+     "values": {}
+    },
+    {
+     "name": "A",
+     "low": 24,
+     "high": 24,
+     "type": "boolean",
+     "values": {}
+    }
+   ]
+  },
+  {
+   "name": "DEPTH_WRITE_ENABLE",
+   "path": "DEPTH_WRITE_ENABLE",
+   "offset": 860,
+   "width": 32,
+   "type": "boolean",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "STENCIL_MASK",
+   "path": "STENCIL_MASK",
+   "offset": 864,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "STENCIL_FUNC_FUNC",
+   "path": "STENCIL_FUNC_FUNC",
+   "offset": 868,
+   "width": 32,
+   "type": "gl_comparison_op",
+   "values": {
+    "NEVER": 512,
+    "LESS": 513,
+    "EQUAL": 514,
+    "LEQUAL": 515,
+    "GREATER": 516,
+    "NOTEQUAL": 517,
+    "GEQUAL": 518,
+    "ALWAYS": 519
+   },
+   "fields": []
+  },
+  {
+   "name": "STENCIL_FUNC_REF",
+   "path": "STENCIL_FUNC_REF",
+   "offset": 872,
+   "width": 32,
+   "type": "int",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "STENCIL_FUNC_MASK",
+   "path": "STENCIL_FUNC_MASK",
+   "offset": 876,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "STENCIL_OP_FAIL",
+   "path": "STENCIL_OP_FAIL",
+   "offset": 880,
+   "width": 32,
+   "type": "gl_stencil_op",
+   "values": {
+    "ZERO": 0,
+    "INVERT": 5386,
+    "KEEP": 7680,
+    "REPLACE": 7681,
+    "INCR": 7682,
+    "DECR": 7683,
+    "INCR_WRAP": 34055,
+    "DECR_WRAP": 34056
+   },
+   "fields": []
+  },
+  {
+   "name": "STENCIL_OP_ZFAIL",
+   "path": "STENCIL_OP_ZFAIL",
+   "offset": 884,
+   "width": 32,
+   "type": "gl_stencil_op",
+   "values": {
+    "ZERO": 0,
+    "INVERT": 5386,
+    "KEEP": 7680,
+    "REPLACE": 7681,
+    "INCR": 7682,
+    "DECR": 7683,
+    "INCR_WRAP": 34055,
+    "DECR_WRAP": 34056
+   },
+   "fields": []
+  },
+  {
+   "name": "STENCIL_OP_ZPASS",
+   "path": "STENCIL_OP_ZPASS",
+   "offset": 888,
+   "width": 32,
+   "type": "gl_stencil_op",
+   "values": {
+    "ZERO": 0,
+    "INVERT": 5386,
+    "KEEP": 7680,
+    "REPLACE": 7681,
+    "INCR": 7682,
+    "DECR": 7683,
+    "INCR_WRAP": 34055,
+    "DECR_WRAP": 34056
+   },
+   "fields": []
+  },
+  {
+   "name": "SHADE_MODEL",
+   "path": "SHADE_MODEL",
+   "offset": 892,
+   "width": 32,
+   "type": "gl_shade_model",
+   "values": {
+    "FLAT": 7424,
+    "SMOOTH": 7425
+   },
+   "fields": []
+  },
+  {
+   "name": "LINE_WIDTH",
+   "path": "LINE_WIDTH",
+   "offset": 896,
+   "width": 32,
+   "type": "int",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "POLYGON_OFFSET_FACTOR",
+   "path": "POLYGON_OFFSET_FACTOR",
+   "offset": 900,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "POLYGON_OFFSET_UNITS",
+   "path": "POLYGON_OFFSET_UNITS",
+   "offset": 904,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "POLYGON_MODE_FRONT",
+   "path": "POLYGON_MODE_FRONT",
+   "offset": 908,
+   "width": 32,
+   "type": "gl_polygon_mode",
+   "values": {
+    "POINT": 6912,
+    "LINE": 6913,
+    "FILL": 6914
+   },
+   "fields": []
+  },
+  {
+   "name": "POLYGON_MODE_BACK",
+   "path": "POLYGON_MODE_BACK",
+   "offset": 912,
+   "width": 32,
+   "type": "gl_polygon_mode",
+   "values": {
+    "POINT": 6912,
+    "LINE": 6913,
+    "FILL": 6914
+   },
+   "fields": []
+  },
+  {
+   "name": "DEPTH_RANGE_NEAR",
+   "path": "DEPTH_RANGE_NEAR",
+   "offset": 916,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "DEPTH_RANGE_FAR",
+   "path": "DEPTH_RANGE_FAR",
+   "offset": 920,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "CULL_FACE",
+   "path": "CULL_FACE",
+   "offset": 924,
+   "width": 32,
+   "type": "gl_cull_face",
+   "values": {
+    "FRONT": 1028,
+    "BACK": 1029,
+    "FRONT_AND_BACK": 1032
+   },
+   "fields": []
+  },
+  {
+   "name": "FRONT_FACE",
+   "path": "FRONT_FACE",
+   "offset": 928,
+   "width": 32,
+   "type": "gl_front_face",
+   "values": {
+    "CW": 2304,
+    "CCW": 2305
+   },
+   "fields": []
+  },
+  {
+   "name": "NORMALIZE_ENABLE",
+   "path": "NORMALIZE_ENABLE",
+   "offset": 932,
+   "width": 32,
+   "type": "boolean",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "R",
+   "path": "MATERIAL_FACTOR_R",
+   "offset": 936,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "G",
+   "path": "MATERIAL_FACTOR_G",
+   "offset": 940,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "B",
+   "path": "MATERIAL_FACTOR_B",
+   "offset": 944,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "A",
+   "path": "MATERIAL_FACTOR_A",
+   "offset": 948,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "SEPARATE_SPECULAR_ENABLE",
+   "path": "SEPARATE_SPECULAR_ENABLE",
+   "offset": 952,
+   "width": 32,
+   "type": "boolean",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "ENABLED_LIGHTS",
+   "path": "ENABLED_LIGHTS",
+   "offset": 956,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": [
+    {
+     "name": "0",
+     "low": 0,
+     "high": 1,
+     "type": "nv10_light_source_mode",
+     "values": {
+      "DISABLED": 0,
+      "NONPOSITIONAL": 1,
+      "POSITIONAL": 2,
+      "DIRECTIONAL": 3
+     }
+    },
+    {
+     "name": "1",
+     "low": 2,
+     "high": 3,
+     "type": "nv10_light_source_mode",
+     "values": {
+      "DISABLED": 0,
+      "NONPOSITIONAL": 1,
+      "POSITIONAL": 2,
+      "DIRECTIONAL": 3
+     }
+    },
+    {
+     "name": "2",
+     "low": 4,
+     "high": 5,
+     "type": "nv10_light_source_mode",
+     "values": {
+      "DISABLED": 0,
+      "NONPOSITIONAL": 1,
+      "POSITIONAL": 2,
+      "DIRECTIONAL": 3
+     }
+    },
+    {
+     "name": "3",
+     "low": 6,
+     "high": 7,
+     "type": "nv10_light_source_mode",
+     "values": {
+      "DISABLED": 0,
+      "NONPOSITIONAL": 1,
+      "POSITIONAL": 2,
+      "DIRECTIONAL": 3
+     }
+    },
+    {
+     "name": "4",
+     "low": 8,
+     "high": 9,
+     "type": "nv10_light_source_mode",
+     "values": {
+      "DISABLED": 0,
+      "NONPOSITIONAL": 1,
+      "POSITIONAL": 2,
+      "DIRECTIONAL": 3
+     }
+    },
+    {
+     "name": "5",
+     "low": 10,
+     "high": 11,
+     "type": "nv10_light_source_mode",
+     "values": {
+      "DISABLED": 0,
+      "NONPOSITIONAL": 1,
+      "POSITIONAL": 2,
+      "DIRECTIONAL": 3
+     }
+    },
+    {
+     "name": "6",
+     "low": 12,
+     "high": 13,
+     "type": "nv10_light_source_mode",
+     "values": {
+      "DISABLED": 0,
+      "NONPOSITIONAL": 1,
+      "POSITIONAL": 2,
+      "DIRECTIONAL": 3
+     }
+    },
+    {
+     "name": "7",
+     "low": 14,
+     "high": 15,
+     "type": "nv10_light_source_mode",
+     "values": {
+      "DISABLED": 0,
+      "NONPOSITIONAL": 1,
+      "POSITIONAL": 2,
+      "DIRECTIONAL": 3
+     }
+    }
+   ]
+  },
+  {
+   "name": "TEX_GEN_MODE",
+   "path": "TEX_GEN_MODE",
+   "offset": 960,
+   "width": 32,
+   "type": "gl_texgen_mode",
+   "values": {
+    "FALSE": 0,
+    "EYE_LINEAR": 9216,
+    "OBJECT_LINEAR": 9217,
+    "SPHERE_MAP": 9218,
+    "NORMAL_MAP": 34065,
+    "REFLECTION_MAP": 34066
+   },
+   "fields": []
+  },
+  {
+   "name": "TEX_GEN_MODE",
+   "path": "TEX_GEN_MODE",
+   "offset": 964,
+   "width": 32,
+   "type": "gl_texgen_mode",
+   "values": {
+    "FALSE": 0,
+    "EYE_LINEAR": 9216,
+    "OBJECT_LINEAR": 9217,
+    "SPHERE_MAP": 9218,
+    "NORMAL_MAP": 34065,
+    "REFLECTION_MAP": 34066
+   },
+   "fields": []
+  },
+  {
+   "name": "TEX_GEN_MODE",
+   "path": "TEX_GEN_MODE",
+   "offset": 968,
+   "width": 32,
+   "type": "gl_texgen_mode",
+   "values": {
+    "FALSE": 0,
+    "EYE_LINEAR": 9216,
+    "OBJECT_LINEAR": 9217,
+    "SPHERE_MAP": 9218,
+    "NORMAL_MAP": 34065,
+    "REFLECTION_MAP": 34066
+   },
+   "fields": []
+  },
+  {
+   "name": "TEX_GEN_MODE",
+   "path": "TEX_GEN_MODE",
+   "offset": 972,
+   "width": 32,
+   "type": "gl_texgen_mode",
+   "values": {
+    "FALSE": 0,
+    "EYE_LINEAR": 9216,
+    "OBJECT_LINEAR": 9217,
+    "SPHERE_MAP": 9218,
+    "NORMAL_MAP": 34065,
+    "REFLECTION_MAP": 34066
+   },
+   "fields": []
+  },
+  {
+   "name": "TEX_GEN_MODE",
+   "path": "TEX_GEN_MODE",
+   "offset": 976,
+   "width": 32,
+   "type": "gl_texgen_mode",
+   "values": {
+    "FALSE": 0,
+    "EYE_LINEAR": 9216,
+    "OBJECT_LINEAR": 9217,
+    "SPHERE_MAP": 9218,
+    "NORMAL_MAP": 34065,
+    "REFLECTION_MAP": 34066
+   },
+   "fields": []
+  },
+  {
+   "name": "TEX_GEN_MODE",
+   "path": "TEX_GEN_MODE",
+   "offset": 980,
+   "width": 32,
+   "type": "gl_texgen_mode",
+   "values": {
+    "FALSE": 0,
+    "EYE_LINEAR": 9216,
+    "OBJECT_LINEAR": 9217,
+    "SPHERE_MAP": 9218,
+    "NORMAL_MAP": 34065,
+    "REFLECTION_MAP": 34066
+   },
+   "fields": []
+  },
+  {
+   "name": "TEX_GEN_MODE",
+   "path": "TEX_GEN_MODE",
+   "offset": 984,
+   "width": 32,
+   "type": "gl_texgen_mode",
+   "values": {
+    "FALSE": 0,
+    "EYE_LINEAR": 9216,
+    "OBJECT_LINEAR": 9217,
+    "SPHERE_MAP": 9218,
+    "NORMAL_MAP": 34065,
+    "REFLECTION_MAP": 34066
+   },
+   "fields": []
+  },
+  {
+   "name": "TEX_GEN_MODE",
+   "path": "TEX_GEN_MODE",
+   "offset": 988,
+   "width": 32,
+   "type": "gl_texgen_mode",
+   "values": {
+    "FALSE": 0,
+    "EYE_LINEAR": 9216,
+    "OBJECT_LINEAR": 9217,
+    "SPHERE_MAP": 9218,
+    "NORMAL_MAP": 34065,
+    "REFLECTION_MAP": 34066
+   },
+   "fields": []
+  },
+  {
+   "name": "TEX_MATRIX_ENABLE",
+   "path": "TEX_MATRIX_ENABLE",
+   "offset": 992,
+   "width": 32,
+   "type": "boolean",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "TEX_MATRIX_ENABLE",
+   "path": "TEX_MATRIX_ENABLE",
+   "offset": 996,
+   "width": 32,
+   "type": "boolean",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "VIEW_MATRIX_ENABLE",
+   "path": "VIEW_MATRIX_ENABLE",
+   "offset": 1000,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": [
+    {
+     "name": "MODELVIEW1",
+     "low": 0,
+     "high": 0,
+     "type": "boolean",
+     "values": {}
+    },
+    {
+     "name": "MODELVIEW0",
+     "low": 1,
+     "high": 1,
+     "type": "boolean",
+     "values": {}
+    },
+    {
+     "name": "PROJECTION",
+     "low": 2,
+     "high": 2,
+     "type": "boolean",
+     "values": {}
+    }
+   ]
+  },
+  {
+   "name": "POINT_SIZE",
+   "path": "POINT_SIZE",
+   "offset": 1004,
+   "width": 32,
+   "type": "int",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "UNK03F0",
+   "path": "UNK03F0",
+   "offset": 1008,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "PROVOKING_VERTEX",
+   "path": "PROVOKING_VERTEX",
+   "offset": 1012,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "MODELVIEW_MATRIX",
+   "path": "MODELVIEW_MATRIX",
+   "offset": 1024,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "MODELVIEW_MATRIX",
+   "path": "MODELVIEW_MATRIX",
+   "offset": 1028,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "MODELVIEW_MATRIX",
+   "path": "MODELVIEW_MATRIX",
+   "offset": 1032,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "MODELVIEW_MATRIX",
+   "path": "MODELVIEW_MATRIX",
+   "offset": 1036,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "MODELVIEW_MATRIX",
+   "path": "MODELVIEW_MATRIX",
+   "offset": 1040,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "MODELVIEW_MATRIX",
+   "path": "MODELVIEW_MATRIX",
+   "offset": 1044,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "MODELVIEW_MATRIX",
+   "path": "MODELVIEW_MATRIX",
+   "offset": 1048,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "MODELVIEW_MATRIX",
+   "path": "MODELVIEW_MATRIX",
+   "offset": 1052,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "MODELVIEW_MATRIX",
+   "path": "MODELVIEW_MATRIX",
+   "offset": 1056,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "MODELVIEW_MATRIX",
+   "path": "MODELVIEW_MATRIX",
+   "offset": 1060,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "MODELVIEW_MATRIX",
+   "path": "MODELVIEW_MATRIX",
+   "offset": 1064,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "MODELVIEW_MATRIX",
+   "path": "MODELVIEW_MATRIX",
+   "offset": 1068,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "MODELVIEW_MATRIX",
+   "path": "MODELVIEW_MATRIX",
+   "offset": 1072,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "MODELVIEW_MATRIX",
+   "path": "MODELVIEW_MATRIX",
+   "offset": 1076,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "MODELVIEW_MATRIX",
+   "path": "MODELVIEW_MATRIX",
+   "offset": 1080,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "MODELVIEW_MATRIX",
+   "path": "MODELVIEW_MATRIX",
+   "offset": 1084,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "MODELVIEW_MATRIX",
+   "path": "MODELVIEW_MATRIX",
+   "offset": 1088,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "MODELVIEW_MATRIX",
+   "path": "MODELVIEW_MATRIX",
+   "offset": 1092,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "MODELVIEW_MATRIX",
+   "path": "MODELVIEW_MATRIX",
+   "offset": 1096,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "MODELVIEW_MATRIX",
+   "path": "MODELVIEW_MATRIX",
+   "offset": 1100,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "MODELVIEW_MATRIX",
+   "path": "MODELVIEW_MATRIX",
+   "offset": 1104,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "MODELVIEW_MATRIX",
+   "path": "MODELVIEW_MATRIX",
+   "offset": 1108,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "MODELVIEW_MATRIX",
+   "path": "MODELVIEW_MATRIX",
+   "offset": 1112,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "MODELVIEW_MATRIX",
+   "path": "MODELVIEW_MATRIX",
+   "offset": 1116,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "MODELVIEW_MATRIX",
+   "path": "MODELVIEW_MATRIX",
+   "offset": 1120,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "MODELVIEW_MATRIX",
+   "path": "MODELVIEW_MATRIX",
+   "offset": 1124,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "MODELVIEW_MATRIX",
+   "path": "MODELVIEW_MATRIX",
+   "offset": 1128,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "MODELVIEW_MATRIX",
+   "path": "MODELVIEW_MATRIX",
+   "offset": 1132,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "MODELVIEW_MATRIX",
+   "path": "MODELVIEW_MATRIX",
+   "offset": 1136,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "MODELVIEW_MATRIX",
+   "path": "MODELVIEW_MATRIX",
+   "offset": 1140,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "MODELVIEW_MATRIX",
+   "path": "MODELVIEW_MATRIX",
+   "offset": 1144,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "MODELVIEW_MATRIX",
+   "path": "MODELVIEW_MATRIX",
+   "offset": 1148,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "INVERSE_MODELVIEW_MATRIX",
+   "path": "INVERSE_MODELVIEW_MATRIX",
+   "offset": 1152,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "INVERSE_MODELVIEW_MATRIX",
+   "path": "INVERSE_MODELVIEW_MATRIX",
+   "offset": 1156,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "INVERSE_MODELVIEW_MATRIX",
+   "path": "INVERSE_MODELVIEW_MATRIX",
+   "offset": 1160,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "INVERSE_MODELVIEW_MATRIX",
+   "path": "INVERSE_MODELVIEW_MATRIX",
+   "offset": 1164,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "INVERSE_MODELVIEW_MATRIX",
+   "path": "INVERSE_MODELVIEW_MATRIX",
+   "offset": 1168,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "INVERSE_MODELVIEW_MATRIX",
+   "path": "INVERSE_MODELVIEW_MATRIX",
+   "offset": 1172,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "INVERSE_MODELVIEW_MATRIX",
+   "path": "INVERSE_MODELVIEW_MATRIX",
+   "offset": 1176,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "INVERSE_MODELVIEW_MATRIX",
+   "path": "INVERSE_MODELVIEW_MATRIX",
+   "offset": 1180,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "INVERSE_MODELVIEW_MATRIX",
+   "path": "INVERSE_MODELVIEW_MATRIX",
+   "offset": 1184,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "INVERSE_MODELVIEW_MATRIX",
+   "path": "INVERSE_MODELVIEW_MATRIX",
+   "offset": 1188,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "INVERSE_MODELVIEW_MATRIX",
+   "path": "INVERSE_MODELVIEW_MATRIX",
+   "offset": 1192,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "INVERSE_MODELVIEW_MATRIX",
+   "path": "INVERSE_MODELVIEW_MATRIX",
+   "offset": 1196,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "INVERSE_MODELVIEW_MATRIX",
+   "path": "INVERSE_MODELVIEW_MATRIX",
+   "offset": 1216,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "INVERSE_MODELVIEW_MATRIX",
+   "path": "INVERSE_MODELVIEW_MATRIX",
+   "offset": 1220,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "INVERSE_MODELVIEW_MATRIX",
+   "path": "INVERSE_MODELVIEW_MATRIX",
+   "offset": 1224,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "INVERSE_MODELVIEW_MATRIX",
+   "path": "INVERSE_MODELVIEW_MATRIX",
+   "offset": 1228,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "INVERSE_MODELVIEW_MATRIX",
+   "path": "INVERSE_MODELVIEW_MATRIX",
+   "offset": 1232,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "INVERSE_MODELVIEW_MATRIX",
+   "path": "INVERSE_MODELVIEW_MATRIX",
+   "offset": 1236,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "INVERSE_MODELVIEW_MATRIX",
+   "path": "INVERSE_MODELVIEW_MATRIX",
+   "offset": 1240,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "INVERSE_MODELVIEW_MATRIX",
+   "path": "INVERSE_MODELVIEW_MATRIX",
+   "offset": 1244,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "INVERSE_MODELVIEW_MATRIX",
+   "path": "INVERSE_MODELVIEW_MATRIX",
+   "offset": 1248,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "INVERSE_MODELVIEW_MATRIX",
+   "path": "INVERSE_MODELVIEW_MATRIX",
+   "offset": 1252,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "INVERSE_MODELVIEW_MATRIX",
+   "path": "INVERSE_MODELVIEW_MATRIX",
+   "offset": 1256,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "INVERSE_MODELVIEW_MATRIX",
+   "path": "INVERSE_MODELVIEW_MATRIX",
+   "offset": 1260,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "PROJECTION_MATRIX",
+   "path": "PROJECTION_MATRIX",
+   "offset": 1280,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "PROJECTION_MATRIX",
+   "path": "PROJECTION_MATRIX",
+   "offset": 1284,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "PROJECTION_MATRIX",
+   "path": "PROJECTION_MATRIX",
+   "offset": 1288,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "PROJECTION_MATRIX",
+   "path": "PROJECTION_MATRIX",
+   "offset": 1292,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "PROJECTION_MATRIX",
+   "path": "PROJECTION_MATRIX",
+   "offset": 1296,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "PROJECTION_MATRIX",
+   "path": "PROJECTION_MATRIX",
+   "offset": 1300,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "PROJECTION_MATRIX",
+   "path": "PROJECTION_MATRIX",
+   "offset": 1304,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "PROJECTION_MATRIX",
+   "path": "PROJECTION_MATRIX",
+   "offset": 1308,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "PROJECTION_MATRIX",
+   "path": "PROJECTION_MATRIX",
+   "offset": 1312,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "PROJECTION_MATRIX",
+   "path": "PROJECTION_MATRIX",
+   "offset": 1316,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "PROJECTION_MATRIX",
+   "path": "PROJECTION_MATRIX",
+   "offset": 1320,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "PROJECTION_MATRIX",
+   "path": "PROJECTION_MATRIX",
+   "offset": 1324,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "PROJECTION_MATRIX",
+   "path": "PROJECTION_MATRIX",
+   "offset": 1328,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "PROJECTION_MATRIX",
+   "path": "PROJECTION_MATRIX",
+   "offset": 1332,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "PROJECTION_MATRIX",
+   "path": "PROJECTION_MATRIX",
+   "offset": 1336,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "PROJECTION_MATRIX",
+   "path": "PROJECTION_MATRIX",
+   "offset": 1340,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "TEX_MATRIX",
+   "path": "TEX_MATRIX",
+   "offset": 1344,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "TEX_MATRIX",
+   "path": "TEX_MATRIX",
+   "offset": 1348,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "TEX_MATRIX",
+   "path": "TEX_MATRIX",
+   "offset": 1352,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "TEX_MATRIX",
+   "path": "TEX_MATRIX",
+   "offset": 1356,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "TEX_MATRIX",
+   "path": "TEX_MATRIX",
+   "offset": 1360,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "TEX_MATRIX",
+   "path": "TEX_MATRIX",
+   "offset": 1364,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "TEX_MATRIX",
+   "path": "TEX_MATRIX",
+   "offset": 1368,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "TEX_MATRIX",
+   "path": "TEX_MATRIX",
+   "offset": 1372,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "TEX_MATRIX",
+   "path": "TEX_MATRIX",
+   "offset": 1376,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "TEX_MATRIX",
+   "path": "TEX_MATRIX",
+   "offset": 1380,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "TEX_MATRIX",
+   "path": "TEX_MATRIX",
+   "offset": 1384,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "TEX_MATRIX",
+   "path": "TEX_MATRIX",
+   "offset": 1388,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "TEX_MATRIX",
+   "path": "TEX_MATRIX",
+   "offset": 1392,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "TEX_MATRIX",
+   "path": "TEX_MATRIX",
+   "offset": 1396,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "TEX_MATRIX",
+   "path": "TEX_MATRIX",
+   "offset": 1400,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "TEX_MATRIX",
+   "path": "TEX_MATRIX",
+   "offset": 1404,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "TEX_MATRIX",
+   "path": "TEX_MATRIX",
+   "offset": 1408,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "TEX_MATRIX",
+   "path": "TEX_MATRIX",
+   "offset": 1412,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "TEX_MATRIX",
+   "path": "TEX_MATRIX",
+   "offset": 1416,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "TEX_MATRIX",
+   "path": "TEX_MATRIX",
+   "offset": 1420,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "TEX_MATRIX",
+   "path": "TEX_MATRIX",
+   "offset": 1424,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "TEX_MATRIX",
+   "path": "TEX_MATRIX",
+   "offset": 1428,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "TEX_MATRIX",
+   "path": "TEX_MATRIX",
+   "offset": 1432,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "TEX_MATRIX",
+   "path": "TEX_MATRIX",
+   "offset": 1436,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "TEX_MATRIX",
+   "path": "TEX_MATRIX",
+   "offset": 1440,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "TEX_MATRIX",
+   "path": "TEX_MATRIX",
+   "offset": 1444,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "TEX_MATRIX",
+   "path": "TEX_MATRIX",
+   "offset": 1448,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "TEX_MATRIX",
+   "path": "TEX_MATRIX",
+   "offset": 1452,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "TEX_MATRIX",
+   "path": "TEX_MATRIX",
+   "offset": 1456,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "TEX_MATRIX",
+   "path": "TEX_MATRIX",
+   "offset": 1460,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "TEX_MATRIX",
+   "path": "TEX_MATRIX",
+   "offset": 1464,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "TEX_MATRIX",
+   "path": "TEX_MATRIX",
+   "offset": 1468,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "A",
+   "path": "TEX_GEN_COEFF_A",
+   "offset": 1536,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "B",
+   "path": "TEX_GEN_COEFF_B",
+   "offset": 1540,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "C",
+   "path": "TEX_GEN_COEFF_C",
+   "offset": 1544,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "D",
+   "path": "TEX_GEN_COEFF_D",
+   "offset": 1548,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "A",
+   "path": "TEX_GEN_COEFF_A",
+   "offset": 1552,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "B",
+   "path": "TEX_GEN_COEFF_B",
+   "offset": 1556,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "C",
+   "path": "TEX_GEN_COEFF_C",
+   "offset": 1560,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "D",
+   "path": "TEX_GEN_COEFF_D",
+   "offset": 1564,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "A",
+   "path": "TEX_GEN_COEFF_A",
+   "offset": 1568,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "B",
+   "path": "TEX_GEN_COEFF_B",
+   "offset": 1572,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "C",
+   "path": "TEX_GEN_COEFF_C",
+   "offset": 1576,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "D",
+   "path": "TEX_GEN_COEFF_D",
+   "offset": 1580,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "A",
+   "path": "TEX_GEN_COEFF_A",
+   "offset": 1584,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "B",
+   "path": "TEX_GEN_COEFF_B",
+   "offset": 1588,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "C",
+   "path": "TEX_GEN_COEFF_C",
+   "offset": 1592,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "D",
+   "path": "TEX_GEN_COEFF_D",
+   "offset": 1596,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "A",
+   "path": "TEX_GEN_COEFF_A",
+   "offset": 1600,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "B",
+   "path": "TEX_GEN_COEFF_B",
+   "offset": 1604,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "C",
+   "path": "TEX_GEN_COEFF_C",
+   "offset": 1608,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "D",
+   "path": "TEX_GEN_COEFF_D",
+   "offset": 1612,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "A",
+   "path": "TEX_GEN_COEFF_A",
+   "offset": 1616,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "B",
+   "path": "TEX_GEN_COEFF_B",
+   "offset": 1620,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "C",
+   "path": "TEX_GEN_COEFF_C",
+   "offset": 1624,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "D",
+   "path": "TEX_GEN_COEFF_D",
+   "offset": 1628,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "A",
+   "path": "TEX_GEN_COEFF_A",
+   "offset": 1632,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "B",
+   "path": "TEX_GEN_COEFF_B",
+   "offset": 1636,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "C",
+   "path": "TEX_GEN_COEFF_C",
+   "offset": 1640,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "D",
+   "path": "TEX_GEN_COEFF_D",
+   "offset": 1644,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "A",
+   "path": "TEX_GEN_COEFF_A",
+   "offset": 1648,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "B",
+   "path": "TEX_GEN_COEFF_B",
+   "offset": 1652,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "C",
+   "path": "TEX_GEN_COEFF_C",
+   "offset": 1656,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "D",
+   "path": "TEX_GEN_COEFF_D",
+   "offset": 1660,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "FOG_COEFF",
+   "path": "FOG_COEFF",
+   "offset": 1664,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "FOG_COEFF",
+   "path": "FOG_COEFF",
+   "offset": 1668,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "FOG_COEFF",
+   "path": "FOG_COEFF",
+   "offset": 1672,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "MATERIAL_SHININESS",
+   "path": "MATERIAL_SHININESS",
+   "offset": 1696,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "MATERIAL_SHININESS",
+   "path": "MATERIAL_SHININESS",
+   "offset": 1700,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "MATERIAL_SHININESS",
+   "path": "MATERIAL_SHININESS",
+   "offset": 1704,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "MATERIAL_SHININESS",
+   "path": "MATERIAL_SHININESS",
+   "offset": 1708,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "MATERIAL_SHININESS",
+   "path": "MATERIAL_SHININESS",
+   "offset": 1712,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "MATERIAL_SHININESS",
+   "path": "MATERIAL_SHININESS",
+   "offset": 1716,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "R",
+   "path": "LIGHT_MODEL_AMBIENT_R",
+   "offset": 1732,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "G",
+   "path": "LIGHT_MODEL_AMBIENT_G",
+   "offset": 1736,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "B",
+   "path": "LIGHT_MODEL_AMBIENT_B",
+   "offset": 1740,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "X",
+   "path": "VIEWPORT_TRANSLATE_X",
+   "offset": 1768,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "Y",
+   "path": "VIEWPORT_TRANSLATE_Y",
+   "offset": 1772,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "Z",
+   "path": "VIEWPORT_TRANSLATE_Z",
+   "offset": 1776,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "W",
+   "path": "VIEWPORT_TRANSLATE_W",
+   "offset": 1780,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "POINT_PARAMETER",
+   "path": "POINT_PARAMETER",
+   "offset": 1784,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "POINT_PARAMETER",
+   "path": "POINT_PARAMETER",
+   "offset": 1788,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "POINT_PARAMETER",
+   "path": "POINT_PARAMETER",
+   "offset": 1792,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "POINT_PARAMETER",
+   "path": "POINT_PARAMETER",
+   "offset": 1796,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "POINT_PARAMETER",
+   "path": "POINT_PARAMETER",
+   "offset": 1800,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "POINT_PARAMETER",
+   "path": "POINT_PARAMETER",
+   "offset": 1804,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "POINT_PARAMETER",
+   "path": "POINT_PARAMETER",
+   "offset": 1808,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "POINT_PARAMETER",
+   "path": "POINT_PARAMETER",
+   "offset": 1812,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "R",
+   "path": "LIGHT_AMBIENT_R",
+   "offset": 2048,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "G",
+   "path": "LIGHT_AMBIENT_G",
+   "offset": 2052,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "B",
+   "path": "LIGHT_AMBIENT_B",
+   "offset": 2056,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "R",
+   "path": "LIGHT_DIFFUSE_R",
+   "offset": 2060,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "G",
+   "path": "LIGHT_DIFFUSE_G",
+   "offset": 2064,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "B",
+   "path": "LIGHT_DIFFUSE_B",
+   "offset": 2068,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "R",
+   "path": "LIGHT_SPECULAR_R",
+   "offset": 2072,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "G",
+   "path": "LIGHT_SPECULAR_G",
+   "offset": 2076,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "B",
+   "path": "LIGHT_SPECULAR_B",
+   "offset": 2080,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "X",
+   "path": "LIGHT_HALF_VECTOR_X",
+   "offset": 2088,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "Y",
+   "path": "LIGHT_HALF_VECTOR_Y",
+   "offset": 2092,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "Z",
+   "path": "LIGHT_HALF_VECTOR_Z",
+   "offset": 2096,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "X",
+   "path": "LIGHT_DIRECTION_X",
+   "offset": 2100,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "Y",
+   "path": "LIGHT_DIRECTION_Y",
+   "offset": 2104,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "Z",
+   "path": "LIGHT_DIRECTION_Z",
+   "offset": 2108,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "SPOT_CUTOFF",
+   "path": "LIGHT_SPOT_CUTOFF",
+   "offset": 2112,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "SPOT_CUTOFF",
+   "path": "LIGHT_SPOT_CUTOFF",
+   "offset": 2116,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "SPOT_CUTOFF",
+   "path": "LIGHT_SPOT_CUTOFF",
+   "offset": 2120,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "SPOT_CUTOFF",
+   "path": "LIGHT_SPOT_CUTOFF",
+   "offset": 2124,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "SPOT_CUTOFF",
+   "path": "LIGHT_SPOT_CUTOFF",
+   "offset": 2128,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "SPOT_CUTOFF",
+   "path": "LIGHT_SPOT_CUTOFF",
+   "offset": 2132,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "SPOT_CUTOFF",
+   "path": "LIGHT_SPOT_CUTOFF",
+   "offset": 2136,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "X",
+   "path": "LIGHT_POSITION_X",
+   "offset": 2140,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "Y",
+   "path": "LIGHT_POSITION_Y",
+   "offset": 2144,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "Z",
+   "path": "LIGHT_POSITION_Z",
+   "offset": 2148,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "CONSTANT",
+   "path": "LIGHT_ATTENUATION_CONSTANT",
+   "offset": 2152,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "LINEAR",
+   "path": "LIGHT_ATTENUATION_LINEAR",
+   "offset": 2156,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "QUADRATIC",
+   "path": "LIGHT_ATTENUATION_QUADRATIC",
+   "offset": 2160,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "R",
+   "path": "LIGHT_AMBIENT_R",
+   "offset": 2176,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "G",
+   "path": "LIGHT_AMBIENT_G",
+   "offset": 2180,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "B",
+   "path": "LIGHT_AMBIENT_B",
+   "offset": 2184,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "R",
+   "path": "LIGHT_DIFFUSE_R",
+   "offset": 2188,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "G",
+   "path": "LIGHT_DIFFUSE_G",
+   "offset": 2192,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "B",
+   "path": "LIGHT_DIFFUSE_B",
+   "offset": 2196,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "R",
+   "path": "LIGHT_SPECULAR_R",
+   "offset": 2200,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "G",
+   "path": "LIGHT_SPECULAR_G",
+   "offset": 2204,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "B",
+   "path": "LIGHT_SPECULAR_B",
+   "offset": 2208,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "X",
+   "path": "LIGHT_HALF_VECTOR_X",
+   "offset": 2216,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "Y",
+   "path": "LIGHT_HALF_VECTOR_Y",
+   "offset": 2220,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "Z",
+   "path": "LIGHT_HALF_VECTOR_Z",
+   "offset": 2224,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "X",
+   "path": "LIGHT_DIRECTION_X",
+   "offset": 2228,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "Y",
+   "path": "LIGHT_DIRECTION_Y",
+   "offset": 2232,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "Z",
+   "path": "LIGHT_DIRECTION_Z",
+   "offset": 2236,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "SPOT_CUTOFF",
+   "path": "LIGHT_SPOT_CUTOFF",
+   "offset": 2240,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "SPOT_CUTOFF",
+   "path": "LIGHT_SPOT_CUTOFF",
+   "offset": 2244,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "SPOT_CUTOFF",
+   "path": "LIGHT_SPOT_CUTOFF",
+   "offset": 2248,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "SPOT_CUTOFF",
+   "path": "LIGHT_SPOT_CUTOFF",
+   "offset": 2252,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "SPOT_CUTOFF",
+   "path": "LIGHT_SPOT_CUTOFF",
+   "offset": 2256,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "SPOT_CUTOFF",
+   "path": "LIGHT_SPOT_CUTOFF",
+   "offset": 2260,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "SPOT_CUTOFF",
+   "path": "LIGHT_SPOT_CUTOFF",
+   "offset": 2264,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "X",
+   "path": "LIGHT_POSITION_X",
+   "offset": 2268,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "Y",
+   "path": "LIGHT_POSITION_Y",
+   "offset": 2272,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "Z",
+   "path": "LIGHT_POSITION_Z",
+   "offset": 2276,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "CONSTANT",
+   "path": "LIGHT_ATTENUATION_CONSTANT",
+   "offset": 2280,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "LINEAR",
+   "path": "LIGHT_ATTENUATION_LINEAR",
+   "offset": 2284,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "QUADRATIC",
+   "path": "LIGHT_ATTENUATION_QUADRATIC",
+   "offset": 2288,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "R",
+   "path": "LIGHT_AMBIENT_R",
+   "offset": 2304,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "G",
+   "path": "LIGHT_AMBIENT_G",
+   "offset": 2308,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "B",
+   "path": "LIGHT_AMBIENT_B",
+   "offset": 2312,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "R",
+   "path": "LIGHT_DIFFUSE_R",
+   "offset": 2316,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "G",
+   "path": "LIGHT_DIFFUSE_G",
+   "offset": 2320,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "B",
+   "path": "LIGHT_DIFFUSE_B",
+   "offset": 2324,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "R",
+   "path": "LIGHT_SPECULAR_R",
+   "offset": 2328,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "G",
+   "path": "LIGHT_SPECULAR_G",
+   "offset": 2332,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "B",
+   "path": "LIGHT_SPECULAR_B",
+   "offset": 2336,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "X",
+   "path": "LIGHT_HALF_VECTOR_X",
+   "offset": 2344,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "Y",
+   "path": "LIGHT_HALF_VECTOR_Y",
+   "offset": 2348,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "Z",
+   "path": "LIGHT_HALF_VECTOR_Z",
+   "offset": 2352,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "X",
+   "path": "LIGHT_DIRECTION_X",
+   "offset": 2356,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "Y",
+   "path": "LIGHT_DIRECTION_Y",
+   "offset": 2360,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "Z",
+   "path": "LIGHT_DIRECTION_Z",
+   "offset": 2364,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "SPOT_CUTOFF",
+   "path": "LIGHT_SPOT_CUTOFF",
+   "offset": 2368,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "SPOT_CUTOFF",
+   "path": "LIGHT_SPOT_CUTOFF",
+   "offset": 2372,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "SPOT_CUTOFF",
+   "path": "LIGHT_SPOT_CUTOFF",
+   "offset": 2376,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "SPOT_CUTOFF",
+   "path": "LIGHT_SPOT_CUTOFF",
+   "offset": 2380,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "SPOT_CUTOFF",
+   "path": "LIGHT_SPOT_CUTOFF",
+   "offset": 2384,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "SPOT_CUTOFF",
+   "path": "LIGHT_SPOT_CUTOFF",
+   "offset": 2388,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "SPOT_CUTOFF",
+   "path": "LIGHT_SPOT_CUTOFF",
+   "offset": 2392,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "X",
+   "path": "LIGHT_POSITION_X",
+   "offset": 2396,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "Y",
+   "path": "LIGHT_POSITION_Y",
+   "offset": 2400,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "Z",
+   "path": "LIGHT_POSITION_Z",
+   "offset": 2404,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "CONSTANT",
+   "path": "LIGHT_ATTENUATION_CONSTANT",
+   "offset": 2408,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "LINEAR",
+   "path": "LIGHT_ATTENUATION_LINEAR",
+   "offset": 2412,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "QUADRATIC",
+   "path": "LIGHT_ATTENUATION_QUADRATIC",
+   "offset": 2416,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "R",
+   "path": "LIGHT_AMBIENT_R",
+   "offset": 2432,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "G",
+   "path": "LIGHT_AMBIENT_G",
+   "offset": 2436,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "B",
+   "path": "LIGHT_AMBIENT_B",
+   "offset": 2440,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "R",
+   "path": "LIGHT_DIFFUSE_R",
+   "offset": 2444,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "G",
+   "path": "LIGHT_DIFFUSE_G",
+   "offset": 2448,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "B",
+   "path": "LIGHT_DIFFUSE_B",
+   "offset": 2452,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "R",
+   "path": "LIGHT_SPECULAR_R",
+   "offset": 2456,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "G",
+   "path": "LIGHT_SPECULAR_G",
+   "offset": 2460,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "B",
+   "path": "LIGHT_SPECULAR_B",
+   "offset": 2464,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "X",
+   "path": "LIGHT_HALF_VECTOR_X",
+   "offset": 2472,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "Y",
+   "path": "LIGHT_HALF_VECTOR_Y",
+   "offset": 2476,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "Z",
+   "path": "LIGHT_HALF_VECTOR_Z",
+   "offset": 2480,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "X",
+   "path": "LIGHT_DIRECTION_X",
+   "offset": 2484,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "Y",
+   "path": "LIGHT_DIRECTION_Y",
+   "offset": 2488,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "Z",
+   "path": "LIGHT_DIRECTION_Z",
+   "offset": 2492,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "SPOT_CUTOFF",
+   "path": "LIGHT_SPOT_CUTOFF",
+   "offset": 2496,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "SPOT_CUTOFF",
+   "path": "LIGHT_SPOT_CUTOFF",
+   "offset": 2500,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "SPOT_CUTOFF",
+   "path": "LIGHT_SPOT_CUTOFF",
+   "offset": 2504,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "SPOT_CUTOFF",
+   "path": "LIGHT_SPOT_CUTOFF",
+   "offset": 2508,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "SPOT_CUTOFF",
+   "path": "LIGHT_SPOT_CUTOFF",
+   "offset": 2512,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "SPOT_CUTOFF",
+   "path": "LIGHT_SPOT_CUTOFF",
+   "offset": 2516,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "SPOT_CUTOFF",
+   "path": "LIGHT_SPOT_CUTOFF",
+   "offset": 2520,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "X",
+   "path": "LIGHT_POSITION_X",
+   "offset": 2524,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "Y",
+   "path": "LIGHT_POSITION_Y",
+   "offset": 2528,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "Z",
+   "path": "LIGHT_POSITION_Z",
+   "offset": 2532,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "CONSTANT",
+   "path": "LIGHT_ATTENUATION_CONSTANT",
+   "offset": 2536,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "LINEAR",
+   "path": "LIGHT_ATTENUATION_LINEAR",
+   "offset": 2540,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "QUADRATIC",
+   "path": "LIGHT_ATTENUATION_QUADRATIC",
+   "offset": 2544,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "R",
+   "path": "LIGHT_AMBIENT_R",
+   "offset": 2560,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "G",
+   "path": "LIGHT_AMBIENT_G",
+   "offset": 2564,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "B",
+   "path": "LIGHT_AMBIENT_B",
+   "offset": 2568,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "R",
+   "path": "LIGHT_DIFFUSE_R",
+   "offset": 2572,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "G",
+   "path": "LIGHT_DIFFUSE_G",
+   "offset": 2576,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "B",
+   "path": "LIGHT_DIFFUSE_B",
+   "offset": 2580,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "R",
+   "path": "LIGHT_SPECULAR_R",
+   "offset": 2584,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "G",
+   "path": "LIGHT_SPECULAR_G",
+   "offset": 2588,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "B",
+   "path": "LIGHT_SPECULAR_B",
+   "offset": 2592,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "X",
+   "path": "LIGHT_HALF_VECTOR_X",
+   "offset": 2600,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "Y",
+   "path": "LIGHT_HALF_VECTOR_Y",
+   "offset": 2604,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "Z",
+   "path": "LIGHT_HALF_VECTOR_Z",
+   "offset": 2608,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "X",
+   "path": "LIGHT_DIRECTION_X",
+   "offset": 2612,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "Y",
+   "path": "LIGHT_DIRECTION_Y",
+   "offset": 2616,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "Z",
+   "path": "LIGHT_DIRECTION_Z",
+   "offset": 2620,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "SPOT_CUTOFF",
+   "path": "LIGHT_SPOT_CUTOFF",
+   "offset": 2624,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "SPOT_CUTOFF",
+   "path": "LIGHT_SPOT_CUTOFF",
+   "offset": 2628,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "SPOT_CUTOFF",
+   "path": "LIGHT_SPOT_CUTOFF",
+   "offset": 2632,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "SPOT_CUTOFF",
+   "path": "LIGHT_SPOT_CUTOFF",
+   "offset": 2636,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "SPOT_CUTOFF",
+   "path": "LIGHT_SPOT_CUTOFF",
+   "offset": 2640,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "SPOT_CUTOFF",
+   "path": "LIGHT_SPOT_CUTOFF",
+   "offset": 2644,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "SPOT_CUTOFF",
+   "path": "LIGHT_SPOT_CUTOFF",
+   "offset": 2648,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "X",
+   "path": "LIGHT_POSITION_X",
+   "offset": 2652,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "Y",
+   "path": "LIGHT_POSITION_Y",
+   "offset": 2656,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "Z",
+   "path": "LIGHT_POSITION_Z",
+   "offset": 2660,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "CONSTANT",
+   "path": "LIGHT_ATTENUATION_CONSTANT",
+   "offset": 2664,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "LINEAR",
+   "path": "LIGHT_ATTENUATION_LINEAR",
+   "offset": 2668,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "QUADRATIC",
+   "path": "LIGHT_ATTENUATION_QUADRATIC",
+   "offset": 2672,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "R",
+   "path": "LIGHT_AMBIENT_R",
+   "offset": 2688,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "G",
+   "path": "LIGHT_AMBIENT_G",
+   "offset": 2692,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "B",
+   "path": "LIGHT_AMBIENT_B",
+   "offset": 2696,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "R",
+   "path": "LIGHT_DIFFUSE_R",
+   "offset": 2700,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "G",
+   "path": "LIGHT_DIFFUSE_G",
+   "offset": 2704,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "B",
+   "path": "LIGHT_DIFFUSE_B",
+   "offset": 2708,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "R",
+   "path": "LIGHT_SPECULAR_R",
+   "offset": 2712,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "G",
+   "path": "LIGHT_SPECULAR_G",
+   "offset": 2716,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "B",
+   "path": "LIGHT_SPECULAR_B",
+   "offset": 2720,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "X",
+   "path": "LIGHT_HALF_VECTOR_X",
+   "offset": 2728,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "Y",
+   "path": "LIGHT_HALF_VECTOR_Y",
+   "offset": 2732,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "Z",
+   "path": "LIGHT_HALF_VECTOR_Z",
+   "offset": 2736,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "X",
+   "path": "LIGHT_DIRECTION_X",
+   "offset": 2740,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "Y",
+   "path": "LIGHT_DIRECTION_Y",
+   "offset": 2744,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "Z",
+   "path": "LIGHT_DIRECTION_Z",
+   "offset": 2748,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "SPOT_CUTOFF",
+   "path": "LIGHT_SPOT_CUTOFF",
+   "offset": 2752,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "SPOT_CUTOFF",
+   "path": "LIGHT_SPOT_CUTOFF",
+   "offset": 2756,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "SPOT_CUTOFF",
+   "path": "LIGHT_SPOT_CUTOFF",
+   "offset": 2760,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "SPOT_CUTOFF",
+   "path": "LIGHT_SPOT_CUTOFF",
+   "offset": 2764,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "SPOT_CUTOFF",
+   "path": "LIGHT_SPOT_CUTOFF",
+   "offset": 2768,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "SPOT_CUTOFF",
+   "path": "LIGHT_SPOT_CUTOFF",
+   "offset": 2772,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "SPOT_CUTOFF",
+   "path": "LIGHT_SPOT_CUTOFF",
+   "offset": 2776,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "X",
+   "path": "LIGHT_POSITION_X",
+   "offset": 2780,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "Y",
+   "path": "LIGHT_POSITION_Y",
+   "offset": 2784,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "Z",
+   "path": "LIGHT_POSITION_Z",
+   "offset": 2788,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "CONSTANT",
+   "path": "LIGHT_ATTENUATION_CONSTANT",
+   "offset": 2792,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "LINEAR",
+   "path": "LIGHT_ATTENUATION_LINEAR",
+   "offset": 2796,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "QUADRATIC",
+   "path": "LIGHT_ATTENUATION_QUADRATIC",
+   "offset": 2800,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "R",
+   "path": "LIGHT_AMBIENT_R",
+   "offset": 2816,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "G",
+   "path": "LIGHT_AMBIENT_G",
+   "offset": 2820,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "B",
+   "path": "LIGHT_AMBIENT_B",
+   "offset": 2824,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "R",
+   "path": "LIGHT_DIFFUSE_R",
+   "offset": 2828,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "G",
+   "path": "LIGHT_DIFFUSE_G",
+   "offset": 2832,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "B",
+   "path": "LIGHT_DIFFUSE_B",
+   "offset": 2836,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "R",
+   "path": "LIGHT_SPECULAR_R",
+   "offset": 2840,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "G",
+   "path": "LIGHT_SPECULAR_G",
+   "offset": 2844,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "B",
+   "path": "LIGHT_SPECULAR_B",
+   "offset": 2848,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "X",
+   "path": "LIGHT_HALF_VECTOR_X",
+   "offset": 2856,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "Y",
+   "path": "LIGHT_HALF_VECTOR_Y",
+   "offset": 2860,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "Z",
+   "path": "LIGHT_HALF_VECTOR_Z",
+   "offset": 2864,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "X",
+   "path": "LIGHT_DIRECTION_X",
+   "offset": 2868,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "Y",
+   "path": "LIGHT_DIRECTION_Y",
+   "offset": 2872,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "Z",
+   "path": "LIGHT_DIRECTION_Z",
+   "offset": 2876,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "SPOT_CUTOFF",
+   "path": "LIGHT_SPOT_CUTOFF",
+   "offset": 2880,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "SPOT_CUTOFF",
+   "path": "LIGHT_SPOT_CUTOFF",
+   "offset": 2884,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "SPOT_CUTOFF",
+   "path": "LIGHT_SPOT_CUTOFF",
+   "offset": 2888,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "SPOT_CUTOFF",
+   "path": "LIGHT_SPOT_CUTOFF",
+   "offset": 2892,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "SPOT_CUTOFF",
+   "path": "LIGHT_SPOT_CUTOFF",
+   "offset": 2896,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "SPOT_CUTOFF",
+   "path": "LIGHT_SPOT_CUTOFF",
+   "offset": 2900,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "SPOT_CUTOFF",
+   "path": "LIGHT_SPOT_CUTOFF",
+   "offset": 2904,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "X",
+   "path": "LIGHT_POSITION_X",
+   "offset": 2908,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "Y",
+   "path": "LIGHT_POSITION_Y",
+   "offset": 2912,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "Z",
+   "path": "LIGHT_POSITION_Z",
+   "offset": 2916,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "CONSTANT",
+   "path": "LIGHT_ATTENUATION_CONSTANT",
+   "offset": 2920,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "LINEAR",
+   "path": "LIGHT_ATTENUATION_LINEAR",
+   "offset": 2924,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "QUADRATIC",
+   "path": "LIGHT_ATTENUATION_QUADRATIC",
+   "offset": 2928,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "R",
+   "path": "LIGHT_AMBIENT_R",
+   "offset": 2944,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "G",
+   "path": "LIGHT_AMBIENT_G",
+   "offset": 2948,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "B",
+   "path": "LIGHT_AMBIENT_B",
+   "offset": 2952,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "R",
+   "path": "LIGHT_DIFFUSE_R",
+   "offset": 2956,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "G",
+   "path": "LIGHT_DIFFUSE_G",
+   "offset": 2960,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "B",
+   "path": "LIGHT_DIFFUSE_B",
+   "offset": 2964,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "R",
+   "path": "LIGHT_SPECULAR_R",
+   "offset": 2968,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "G",
+   "path": "LIGHT_SPECULAR_G",
+   "offset": 2972,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "B",
+   "path": "LIGHT_SPECULAR_B",
+   "offset": 2976,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "X",
+   "path": "LIGHT_HALF_VECTOR_X",
+   "offset": 2984,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "Y",
+   "path": "LIGHT_HALF_VECTOR_Y",
+   "offset": 2988,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "Z",
+   "path": "LIGHT_HALF_VECTOR_Z",
+   "offset": 2992,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "X",
+   "path": "LIGHT_DIRECTION_X",
+   "offset": 2996,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "Y",
+   "path": "LIGHT_DIRECTION_Y",
+   "offset": 3000,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "Z",
+   "path": "LIGHT_DIRECTION_Z",
+   "offset": 3004,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "SPOT_CUTOFF",
+   "path": "LIGHT_SPOT_CUTOFF",
+   "offset": 3008,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "SPOT_CUTOFF",
+   "path": "LIGHT_SPOT_CUTOFF",
+   "offset": 3012,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "SPOT_CUTOFF",
+   "path": "LIGHT_SPOT_CUTOFF",
+   "offset": 3016,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "SPOT_CUTOFF",
+   "path": "LIGHT_SPOT_CUTOFF",
+   "offset": 3020,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "SPOT_CUTOFF",
+   "path": "LIGHT_SPOT_CUTOFF",
+   "offset": 3024,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "SPOT_CUTOFF",
+   "path": "LIGHT_SPOT_CUTOFF",
+   "offset": 3028,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "SPOT_CUTOFF",
+   "path": "LIGHT_SPOT_CUTOFF",
+   "offset": 3032,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "X",
+   "path": "LIGHT_POSITION_X",
+   "offset": 3036,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "Y",
+   "path": "LIGHT_POSITION_Y",
+   "offset": 3040,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "Z",
+   "path": "LIGHT_POSITION_Z",
+   "offset": 3044,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "CONSTANT",
+   "path": "LIGHT_ATTENUATION_CONSTANT",
+   "offset": 3048,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "LINEAR",
+   "path": "LIGHT_ATTENUATION_LINEAR",
+   "offset": 3052,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "QUADRATIC",
+   "path": "LIGHT_ATTENUATION_QUADRATIC",
+   "offset": 3056,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "X",
+   "path": "VERTEX_POS_3F_X",
+   "offset": 3072,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "Y",
+   "path": "VERTEX_POS_3F_Y",
+   "offset": 3076,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "Z",
+   "path": "VERTEX_POS_3F_Z",
+   "offset": 3080,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "X",
+   "path": "VERTEX_POS_4F_X",
+   "offset": 3096,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "Y",
+   "path": "VERTEX_POS_4F_Y",
+   "offset": 3100,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "Z",
+   "path": "VERTEX_POS_4F_Z",
+   "offset": 3104,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "W",
+   "path": "VERTEX_POS_4F_W",
+   "offset": 3108,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "X",
+   "path": "VERTEX_NOR_3F_X",
+   "offset": 3120,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "Y",
+   "path": "VERTEX_NOR_3F_Y",
+   "offset": 3124,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "Z",
+   "path": "VERTEX_NOR_3F_Z",
+   "offset": 3128,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "XY",
+   "path": "VERTEX_NOR_3I_XY",
+   "offset": 3136,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": [
+    {
+     "name": "X",
+     "low": 0,
+     "high": 15,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "Y",
+     "low": 16,
+     "high": 31,
+     "type": "int",
+     "values": {}
+    }
+   ]
+  },
+  {
+   "name": "Z",
+   "path": "VERTEX_NOR_3I_Z",
+   "offset": 3140,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": [
+    {
+     "name": "Z",
+     "low": 0,
+     "high": 15,
+     "type": "int",
+     "values": {}
+    }
+   ]
+  },
+  {
+   "name": "R",
+   "path": "VERTEX_COL_4F_R",
+   "offset": 3152,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "G",
+   "path": "VERTEX_COL_4F_G",
+   "offset": 3156,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "B",
+   "path": "VERTEX_COL_4F_B",
+   "offset": 3160,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "A",
+   "path": "VERTEX_COL_4F_A",
+   "offset": 3164,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "R",
+   "path": "VERTEX_COL_3F_R",
+   "offset": 3168,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "G",
+   "path": "VERTEX_COL_3F_G",
+   "offset": 3172,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "B",
+   "path": "VERTEX_COL_3F_B",
+   "offset": 3176,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "VERTEX_COL_4I",
+   "path": "VERTEX_COL_4I",
+   "offset": 3180,
+   "width": 32,
+   "type": "abgr8",
+   "values": {},
+   "fields": [
+    {
+     "name": "R",
+     "low": 0,
+     "high": 7,
+     "type": "uint",
+     "values": {}
+    },
+    {
+     "name": "G",
+     "low": 8,
+     "high": 15,
+     "type": "uint",
+     "values": {}
+    },
+    {
+     "name": "B",
+     "low": 16,
+     "high": 23,
+     "type": "uint",
+     "values": {}
+    },
+    {
+     "name": "A",
+     "low": 24,
+     "high": 31,
+     "type": "uint",
+     "values": {}
+    }
+   ]
+  },
+  {
+   "name": "R",
+   "path": "VERTEX_COL2_3F_R",
+   "offset": 3200,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "G",
+   "path": "VERTEX_COL2_3F_G",
+   "offset": 3204,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "B",
+   "path": "VERTEX_COL2_3F_B",
+   "offset": 3208,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "VERTEX_COL2_3I",
+   "path": "VERTEX_COL2_3I",
+   "offset": 3212,
+   "width": 32,
+   "type": "xbgr8",
+   "values": {},
+   "fields": [
+    {
+     "name": "R",
+     "low": 0,
+     "high": 7,
+     "type": "uint",
+     "values": {}
+    },
+    {
+     "name": "G",
+     "low": 8,
+     "high": 15,
+     "type": "uint",
+     "values": {}
+    },
+    {
+     "name": "B",
+     "low": 16,
+     "high": 23,
+     "type": "uint",
+     "values": {}
+    }
+   ]
+  },
+  {
+   "name": "S",
+   "path": "VERTEX_TX0_2F_S",
+   "offset": 3216,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "T",
+   "path": "VERTEX_TX0_2F_T",
+   "offset": 3220,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "VERTEX_TX0_2I",
+   "path": "VERTEX_TX0_2I",
+   "offset": 3224,
+   "width": 32,
+   "type": "st16",
+   "values": {},
+   "fields": [
+    {
+     "name": "S",
+     "low": 0,
+     "high": 15,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "T",
+     "low": 16,
+     "high": 31,
+     "type": "int",
+     "values": {}
+    }
+   ]
+  },
+  {
+   "name": "S",
+   "path": "VERTEX_TX0_4F_S",
+   "offset": 3232,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "T",
+   "path": "VERTEX_TX0_4F_T",
+   "offset": 3236,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "R",
+   "path": "VERTEX_TX0_4F_R",
+   "offset": 3240,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "Q",
+   "path": "VERTEX_TX0_4F_Q",
+   "offset": 3244,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "ST",
+   "path": "VERTEX_TX0_4I_ST",
+   "offset": 3248,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": [
+    {
+     "name": "S",
+     "low": 0,
+     "high": 15,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "T",
+     "low": 16,
+     "high": 31,
+     "type": "int",
+     "values": {}
+    }
+   ]
+  },
+  {
+   "name": "RQ",
+   "path": "VERTEX_TX0_4I_RQ",
+   "offset": 3252,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": [
+    {
+     "name": "R",
+     "low": 0,
+     "high": 15,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "Q",
+     "low": 16,
+     "high": 31,
+     "type": "int",
+     "values": {}
+    }
+   ]
+  },
+  {
+   "name": "S",
+   "path": "VERTEX_TX1_2F_S",
+   "offset": 3256,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "T",
+   "path": "VERTEX_TX1_2F_T",
+   "offset": 3260,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "VERTEX_TX1_2I",
+   "path": "VERTEX_TX1_2I",
+   "offset": 3264,
+   "width": 32,
+   "type": "st16",
+   "values": {},
+   "fields": [
+    {
+     "name": "S",
+     "low": 0,
+     "high": 15,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "T",
+     "low": 16,
+     "high": 31,
+     "type": "int",
+     "values": {}
+    }
+   ]
+  },
+  {
+   "name": "S",
+   "path": "VERTEX_TX1_4F_S",
+   "offset": 3272,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "T",
+   "path": "VERTEX_TX1_4F_T",
+   "offset": 3276,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "R",
+   "path": "VERTEX_TX1_4F_R",
+   "offset": 3280,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "Q",
+   "path": "VERTEX_TX1_4F_Q",
+   "offset": 3284,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "ST",
+   "path": "VERTEX_TX1_4I_ST",
+   "offset": 3288,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": [
+    {
+     "name": "S",
+     "low": 0,
+     "high": 15,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "T",
+     "low": 16,
+     "high": 31,
+     "type": "int",
+     "values": {}
+    }
+   ]
+  },
+  {
+   "name": "RQ",
+   "path": "VERTEX_TX1_4I_RQ",
+   "offset": 3292,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": [
+    {
+     "name": "R",
+     "low": 0,
+     "high": 15,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "Q",
+     "low": 16,
+     "high": 31,
+     "type": "int",
+     "values": {}
+    }
+   ]
+  },
+  {
+   "name": "VERTEX_FOG_1F",
+   "path": "VERTEX_FOG_1F",
+   "offset": 3296,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "VERTEX_WGH_1F",
+   "path": "VERTEX_WGH_1F",
+   "offset": 3300,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "EDGEFLAG",
+   "path": "EDGEFLAG",
+   "offset": 3308,
+   "width": 32,
+   "type": "boolean",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "VTXBUF_VALIDATE",
+   "path": "VTXBUF_VALIDATE",
+   "offset": 3312,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "VTXBUF_OFFSET",
+   "path": "VTXBUF_OFFSET",
+   "offset": 3328,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "VTXBUF_FMT",
+   "path": "VTXBUF_FMT",
+   "offset": 3332,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": [
+    {
+     "name": "TYPE",
+     "low": 0,
+     "high": 3,
+     "type": "nv10_vtxbuf_type",
+     "values": {
+      "B8G8R8A8_UNORM": 0,
+      "V16_SNORM": 1,
+      "V32_FLOAT": 2,
+      "U8_UNORM": 4
+     }
+    },
+    {
+     "name": "FIELDS",
+     "low": 4,
+     "high": 7,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "STRIDE",
+     "low": 8,
+     "high": 15,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "HOMOGENEOUS",
+     "low": 24,
+     "high": 24,
+     "type": "boolean",
+     "values": {}
+    }
+   ]
+  },
+  {
+   "name": "VTXBUF_OFFSET",
+   "path": "VTXBUF_OFFSET",
+   "offset": 3336,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "VTXBUF_FMT",
+   "path": "VTXBUF_FMT",
+   "offset": 3340,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": [
+    {
+     "name": "TYPE",
+     "low": 0,
+     "high": 3,
+     "type": "nv10_vtxbuf_type",
+     "values": {
+      "B8G8R8A8_UNORM": 0,
+      "V16_SNORM": 1,
+      "V32_FLOAT": 2,
+      "U8_UNORM": 4
+     }
+    },
+    {
+     "name": "FIELDS",
+     "low": 4,
+     "high": 7,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "STRIDE",
+     "low": 8,
+     "high": 15,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "HOMOGENEOUS",
+     "low": 24,
+     "high": 24,
+     "type": "boolean",
+     "values": {}
+    }
+   ]
+  },
+  {
+   "name": "VTXBUF_OFFSET",
+   "path": "VTXBUF_OFFSET",
+   "offset": 3344,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "VTXBUF_FMT",
+   "path": "VTXBUF_FMT",
+   "offset": 3348,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": [
+    {
+     "name": "TYPE",
+     "low": 0,
+     "high": 3,
+     "type": "nv10_vtxbuf_type",
+     "values": {
+      "B8G8R8A8_UNORM": 0,
+      "V16_SNORM": 1,
+      "V32_FLOAT": 2,
+      "U8_UNORM": 4
+     }
+    },
+    {
+     "name": "FIELDS",
+     "low": 4,
+     "high": 7,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "STRIDE",
+     "low": 8,
+     "high": 15,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "HOMOGENEOUS",
+     "low": 24,
+     "high": 24,
+     "type": "boolean",
+     "values": {}
+    }
+   ]
+  },
+  {
+   "name": "VTXBUF_OFFSET",
+   "path": "VTXBUF_OFFSET",
+   "offset": 3352,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "VTXBUF_FMT",
+   "path": "VTXBUF_FMT",
+   "offset": 3356,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": [
+    {
+     "name": "TYPE",
+     "low": 0,
+     "high": 3,
+     "type": "nv10_vtxbuf_type",
+     "values": {
+      "B8G8R8A8_UNORM": 0,
+      "V16_SNORM": 1,
+      "V32_FLOAT": 2,
+      "U8_UNORM": 4
+     }
+    },
+    {
+     "name": "FIELDS",
+     "low": 4,
+     "high": 7,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "STRIDE",
+     "low": 8,
+     "high": 15,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "HOMOGENEOUS",
+     "low": 24,
+     "high": 24,
+     "type": "boolean",
+     "values": {}
+    }
+   ]
+  },
+  {
+   "name": "VTXBUF_OFFSET",
+   "path": "VTXBUF_OFFSET",
+   "offset": 3360,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "VTXBUF_FMT",
+   "path": "VTXBUF_FMT",
+   "offset": 3364,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": [
+    {
+     "name": "TYPE",
+     "low": 0,
+     "high": 3,
+     "type": "nv10_vtxbuf_type",
+     "values": {
+      "B8G8R8A8_UNORM": 0,
+      "V16_SNORM": 1,
+      "V32_FLOAT": 2,
+      "U8_UNORM": 4
+     }
+    },
+    {
+     "name": "FIELDS",
+     "low": 4,
+     "high": 7,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "STRIDE",
+     "low": 8,
+     "high": 15,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "HOMOGENEOUS",
+     "low": 24,
+     "high": 24,
+     "type": "boolean",
+     "values": {}
+    }
+   ]
+  },
+  {
+   "name": "VTXBUF_OFFSET",
+   "path": "VTXBUF_OFFSET",
+   "offset": 3368,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "VTXBUF_FMT",
+   "path": "VTXBUF_FMT",
+   "offset": 3372,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": [
+    {
+     "name": "TYPE",
+     "low": 0,
+     "high": 3,
+     "type": "nv10_vtxbuf_type",
+     "values": {
+      "B8G8R8A8_UNORM": 0,
+      "V16_SNORM": 1,
+      "V32_FLOAT": 2,
+      "U8_UNORM": 4
+     }
+    },
+    {
+     "name": "FIELDS",
+     "low": 4,
+     "high": 7,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "STRIDE",
+     "low": 8,
+     "high": 15,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "HOMOGENEOUS",
+     "low": 24,
+     "high": 24,
+     "type": "boolean",
+     "values": {}
+    }
+   ]
+  },
+  {
+   "name": "VTXBUF_OFFSET",
+   "path": "VTXBUF_OFFSET",
+   "offset": 3376,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "VTXBUF_FMT",
+   "path": "VTXBUF_FMT",
+   "offset": 3380,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": [
+    {
+     "name": "TYPE",
+     "low": 0,
+     "high": 3,
+     "type": "nv10_vtxbuf_type",
+     "values": {
+      "B8G8R8A8_UNORM": 0,
+      "V16_SNORM": 1,
+      "V32_FLOAT": 2,
+      "U8_UNORM": 4
+     }
+    },
+    {
+     "name": "FIELDS",
+     "low": 4,
+     "high": 7,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "STRIDE",
+     "low": 8,
+     "high": 15,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "HOMOGENEOUS",
+     "low": 24,
+     "high": 24,
+     "type": "boolean",
+     "values": {}
+    }
+   ]
+  },
+  {
+   "name": "VTXBUF_OFFSET",
+   "path": "VTXBUF_OFFSET",
+   "offset": 3384,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "VTXBUF_FMT",
+   "path": "VTXBUF_FMT",
+   "offset": 3388,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": [
+    {
+     "name": "TYPE",
+     "low": 0,
+     "high": 3,
+     "type": "nv10_vtxbuf_type",
+     "values": {
+      "B8G8R8A8_UNORM": 0,
+      "V16_SNORM": 1,
+      "V32_FLOAT": 2,
+      "U8_UNORM": 4
+     }
+    },
+    {
+     "name": "FIELDS",
+     "low": 4,
+     "high": 7,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "STRIDE",
+     "low": 8,
+     "high": 15,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "HOMOGENEOUS",
+     "low": 24,
+     "high": 24,
+     "type": "boolean",
+     "values": {}
+    }
+   ]
+  },
+  {
+   "name": "ENABLE",
+   "path": "COLOR_LOGIC_OP_ENABLE",
+   "offset": 3392,
+   "width": 32,
+   "type": "boolean",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "OP",
+   "path": "COLOR_LOGIC_OP_OP",
+   "offset": 3396,
+   "width": 32,
+   "type": "gl_logic_op",
+   "values": {
+    "CLEAR": 5376,
+    "AND": 5377,
+    "AND_REVERSE": 5378,
+    "COPY": 5379,
+    "AND_INVERTED": 5380,
+    "NOOP": 5381,
+    "XOR": 5382,
+    "OR": 5383,
+    "NOR": 5384,
+    "EQUIV": 5385,
+    "INVERT": 5386,
+    "OR_REVERSE": 5387,
+    "COPY_INVERTED": 5388,
+    "OR_INVERTED": 5389,
+    "NAND": 5390,
+    "SET": 5391
+   },
+   "fields": []
+  },
+  {
+   "name": "VERTEX_BEGIN_END",
+   "path": "VERTEX_BEGIN_END",
+   "offset": 3580,
+   "width": 32,
+   "type": "nv10_begin_end",
+   "values": {
+    "STOP": 0,
+    "POINTS": 1,
+    "LINES": 2,
+    "LINE_LOOP": 3,
+    "LINE_STRIP": 4,
+    "TRIANGLES": 5,
+    "TRIANGLE_STRIP": 6,
+    "TRIANGLE_FAN": 7,
+    "QUADS": 8,
+    "QUAD_STRIP": 9,
+    "POLYGON": 10
+   },
+   "fields": []
+  },
+  {
+   "name": "VTXBUF_ELEMENT_U16",
+   "path": "VTXBUF_ELEMENT_U16",
+   "offset": 3584,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": [
+    {
+     "name": "I0",
+     "low": 0,
+     "high": 15,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "I1",
+     "low": 16,
+     "high": 31,
+     "type": "int",
+     "values": {}
+    }
+   ]
+  },
+  {
+   "name": "VTXBUF_ELEMENT_U32",
+   "path": "VTXBUF_ELEMENT_U32",
+   "offset": 4352,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": []
+  },
+  {
+   "name": "VTXBUF_BEGIN_END",
+   "path": "VTXBUF_BEGIN_END",
+   "offset": 5116,
+   "width": 32,
+   "type": "nv10_begin_end",
+   "values": {
+    "STOP": 0,
+    "POINTS": 1,
+    "LINES": 2,
+    "LINE_LOOP": 3,
+    "LINE_STRIP": 4,
+    "TRIANGLES": 5,
+    "TRIANGLE_STRIP": 6,
+    "TRIANGLE_FAN": 7,
+    "QUADS": 8,
+    "QUAD_STRIP": 9,
+    "POLYGON": 10
+   },
+   "fields": []
+  },
+  {
+   "name": "VTXBUF_BATCH",
+   "path": "VTXBUF_BATCH",
+   "offset": 5120,
+   "width": 32,
+   "type": "",
+   "values": {},
+   "fields": [
+    {
+     "name": "FIRST",
+     "low": 0,
+     "high": 15,
+     "type": "int",
+     "values": {}
+    },
+    {
+     "name": "LAST",
+     "low": 24,
+     "high": 31,
+     "type": "int",
+     "values": {}
+    }
+   ]
+  },
+  {
+   "name": "VTXBUF_DATA",
+   "path": "VTXBUF_DATA",
+   "offset": 6144,
+   "width": 32,
+   "type": "float",
+   "values": {},
+   "fields": []
+  }
+ ]
+}

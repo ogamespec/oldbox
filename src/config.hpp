@@ -15,6 +15,11 @@ struct VideoConfig {
     u32 voodoo_memory_mb = 4;
     bool voodoo_enabled = true;
     unsigned voodoo_threads = 4;
+    // Optional NV15 (GeForce2 GTS) on the 82443BX AGP bus.  It is opt-in so
+    // the reference S3+Voodoo machine and its snapshots keep their defaults.
+    bool nv15_enabled = false;
+    u32 nv15_memory_mb = 32;
+    std::string nv15_rom_path = "assets/vga/NV15_GTS.rom";
 };
 
 struct AudioConfig {

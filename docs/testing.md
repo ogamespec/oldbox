@@ -8,7 +8,7 @@ ctest --test-dir build --output-on-failure
 ./build/oldbox_tests audit_
 ```
 
-775 тестов, сгруппированных по файлам:
+1056 тестов, сгруппированных по файлам:
 
 | Файл | Что проверяет |
 |---|---|
@@ -30,11 +30,20 @@ ctest --test-dir build --output-on-failure
 | `test_machine.cpp` | сквозная загрузка FreeDOS с настоящим `EP-ZXA.bin` до промпта `A:\>`; hard reset с сохранением DRAM/CMOS; заполнение Award-геометрии primary master из подключённого HDD; созданный лаунчером образ виден FreeDOS как пустой FAT32 `C:` (`c:` + `dir` → «File not found»); без дискеты Award INT 19h выполняет MBR-стаб образа до сообщения «no operating system» |
 | `test_hdd_format.cpp` | образы нового HDD из лаунчера: планировка FAT32/FAT16 по размеру (спец-минимум 65525 кластеров), MBR (активный раздел от LBA 63, типы 0x04/0x0B/0x0C, CHS 16×63 с насыщением 1023), BPB (размеры кластера как у FORMAT), FSInfo с честными свободными кластерами, FAT и копии boot/FSInfo в секторах 6/7, sparse-размер до 8 ГБ; обратная проверка через `inspect_disk_image` |
 | `test_console.cpp` | токенизатор CLI, insert/eject дискет A:/B:, извлечение CD (TEST UNIT READY → `NOT READY/3Ah`), команды `floppy`/`cdrom`/`insert`/`eject`/`key`, пауза и шаг, дополнение путей, включение и перенастройка `trace` на ходу |
+| `test_nv15.py` | отдельный Python-харнесс NV15 (не входит в `oldbox_tests`): 583 метода/313 полей из Mesa NV10, FIFO-заголовки и subchannel, поверхность, вершины, T&L, текстуры, register combiners, blend/depth/stencil/cull, S3TC/wrap; OpenGL и Direct3D-семантика. См. `specs/nv15.md` и `specs/nv15-coverage.md` |
+| `test_nv15_device.cpp` | аппаратный модуль NV15: PCI `10de:0150`, BAR0/BAR1, AGP bus 1 и окна 82443BX Device 1, FIFO method dispatch, градиентный треугольник, depth/alpha-blend, текстура/combiner и `nv15_self_demo` |
+
+NV15-харнесс запускается CTest-тестом `nv15_harness`, если CMake нашёл
+Python 3, либо напрямую: `python -B tests/test_nv15.py`. В отличие от
+`oldbox_tests`, это host-side исполняемая спецификация регистрового
+интерфейса и уравнений, а не тест уже подключённого к `Machine` устройства;
+три механизма явно отложены и перечислены в матрице покрытия.
 
 ## Принципы
 
-- Все тесты используют настоящий `Bus`, `Cpu`, `PciBus` и устройства, а не
-  заглушки; тестовый harness только задаёт начальное состояние регистров.
+- Тесты `oldbox_tests` используют настоящий `Bus`, `Cpu`, `PciBus` и
+  устройства, а не заглушки; тестовый harness только задаёт начальное
+  состояние регистров. Исключение — отдельный NV15-харнесс выше.
 - Тесты инструкций сверяют не только результат, но и CF/PF/AF/ZF/SF/OF,
   причём для ALU есть независимая эталонная модель (`ref_add`/`ref_sub`/
   `ref_logic`), а не повторение формулы из эмулятора.

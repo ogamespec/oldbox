@@ -140,6 +140,27 @@ int main(int argc, char** argv) {
         // primary-master entry: repair it from the attached drive so C:
         // does not disappear just because the image predates the fix.
         machine.ensure_primary_master_cmos();
+        if (cli.config.demo == "nv15") {
+            auto* n = machine.nv15();
+            if (!n) { std::fprintf(stderr, "oldbox: NV15 is disabled (use --nv15)\n"); return 1; }
+            nv15_self_demo(*n, 640, 480);
+            const VideoFrame f = n->frame();
+            if (!f.valid()) { std::fprintf(stderr, "oldbox: NV15 produced no frame\n"); return 1; }
+            const std::string path = cli.config.screenshot_path.empty() ? "nv15-demo.ppm" : cli.config.screenshot_path;
+            std::ofstream out(path, std::ios::binary);
+            out << "P6\n" << f.width << " " << f.height << "\n255\n";
+            for (int y = 0; y < f.height; ++y) {
+                for (int x = 0; x < f.width; ++x) {
+                    const u32 p = f.pixels[y * f.stride + x];
+                    const char rgb[3] = {char((p >> 16) & 0xff), char((p >> 8) & 0xff), char(p & 0xff)};
+                    out.write(rgb, 3);
+                }
+            }
+            std::printf("NV15 demo written to %s (%dx%d, %llu triangles, %llu fragments)\n", path.c_str(),
+                        f.width, f.height, static_cast<unsigned long long>(n->triangles()),
+                        static_cast<unsigned long long>(n->fragments()));
+            return 0;
+        }
         if (cli.config.demo == "voodoo") {
             auto* v = machine.voodoo();
             if (!v) { std::fprintf(stderr, "oldbox: Voodoo is disabled\n"); return 1; }

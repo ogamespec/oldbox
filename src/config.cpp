@@ -124,6 +124,10 @@ CommandLine parse_command_line(int argc, char** argv, SystemConfig defaults) {
             c.video.voodoo_threads = n;
         }
         else if (a == "--no-voodoo") c.video.voodoo_enabled = false;
+        else if (a == "--nv15") c.video.nv15_enabled = true;
+        else if (a == "--no-nv15") c.video.nv15_enabled = false;
+        else if (a == "--nv15-memory") c.video.nv15_memory_mb = parse_u32(need(a), "NV15 memory");
+        else if (a == "--nv15-rom") c.video.nv15_rom_path = need(a);
         else if (a == "--no-audio") c.audio.enabled = false;
         else if (a == "--sb-irq") {
             const u32 irq = parse_u32(need(a), "Sound Blaster IRQ");
@@ -302,6 +306,10 @@ CommandLine parse_command_line(int argc, char** argv, SystemConfig defaults) {
         throw Error("Voodoo memory must be 2, 4 or 8 MiB");
     if (c.video.s3_memory_mb != 2 && c.video.s3_memory_mb != 4)
         throw Error("S3 memory must be 2 or 4 MiB");
+    if (c.video.nv15_memory_mb != 8 && c.video.nv15_memory_mb != 16 &&
+        c.video.nv15_memory_mb != 32 && c.video.nv15_memory_mb != 64 &&
+        c.video.nv15_memory_mb != 128)
+        throw Error("NV15 memory must be 8, 16, 32, 64 or 128 MiB");
     return out;
 }
 
@@ -311,6 +319,9 @@ void print_usage(const char* argv0) {
         "usage: %s [options]\n"
         "       %s                      (no options, or --launcher: open the game library)\n\n"
         "  --voodoo-threads N     Raster threads, 1..%u (default %u, 1 uses serial rasterization)\n"
+        "  --nv15                 add NVIDIA NV15 GeForce2 GTS on the AGP bus\n"
+        "  --nv15-memory MiB      8/16/32/64/128 (default 32)\n"
+        "  --nv15-rom FILE        NV15 option ROM (default assets/vga/NV15_GTS.rom)\n"
         "  --no-jit               Use the interpreter for all CPU instructions\n"
         "  --cpu 233|333          Pentium II model (Klamath 233 / Deschutes 333)\n"
         "  --memory MiB           SDRAM size, power of two (default 64)\n"

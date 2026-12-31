@@ -68,6 +68,7 @@ add_library(oldbox_core STATIC
     src/w124.cpp
     src/s3_trio64.cpp
     src/voodoo.cpp
+    src/nv15.cpp
     src/awe64.cpp
     src/opl3.cpp
     src/emu8000.cpp
@@ -172,7 +173,8 @@ endif()
 
 if(OLDBOX_BUILD_TESTS)
     enable_testing()
-    add_executable(oldbox_tests tests/test_main.cpp tests/test_cpu.cpp tests/test_cpu_audit.cpp tests/test_cpu_instructions.cpp tests/test_cpu_modes.cpp tests/test_cpu_system.cpp tests/test_cpu_pins.cpp tests/test_cpu_fpu.cpp tests/test_cpu_jit.cpp tests/test_io.cpp tests/test_trace.cpp tests/test_voodoo.cpp
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    add_executable(oldbox_tests tests/test_main.cpp tests/test_cpu.cpp tests/test_cpu_audit.cpp tests/test_cpu_instructions.cpp tests/test_cpu_modes.cpp tests/test_cpu_system.cpp tests/test_cpu_pins.cpp tests/test_cpu_fpu.cpp tests/test_cpu_jit.cpp tests/test_io.cpp tests/test_trace.cpp tests/test_voodoo.cpp tests/test_nv15_device.cpp
         tests/test_s3.cpp tests/test_audio.cpp tests/test_audio_config.cpp tests/test_opl_timing.cpp tests/test_opl_envelope.cpp tests/test_storage.cpp tests/test_devices.cpp
         tests/test_chipset.cpp
         tests/test_keyboard.cpp tests/test_machine.cpp tests/test_console.cpp tests/test_perf.cpp tests/test_sdl_frame_loop.cpp
@@ -187,6 +189,14 @@ if(OLDBOX_BUILD_TESTS)
     add_test(NAME oldbox_tests COMMAND oldbox_tests)
     # Tests use the asset paths published in the repository (assets/...).
     set_tests_properties(oldbox_tests PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    if(Python3_Interpreter_FOUND)
+        # The NV15 harness is a host-side register/pipeline specification
+        # oracle, not a stand-in emulated device; see specs/nv15.md.
+        add_test(NAME nv15_harness
+            COMMAND Python3::Interpreter -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_nv15.py)
+        set_tests_properties(nv15_harness PROPERTIES
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    endif()
     if(TARGET oldbox_bench)
         add_executable(oldbox_bench_fixture tests/bench_fixture.cpp)
         target_link_libraries(oldbox_bench_fixture PRIVATE oldbox_core)
