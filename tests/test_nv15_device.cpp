@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <fstream>
 #include <initializer_list>
 #include <vector>
 
@@ -225,7 +226,7 @@ TEST(nv15_vga_register_io) {
     Nv15 nv15(bus, 32);
     // MISC output write/readback.
     nv15.io_write8(0x3c2, 0x67);
-    CHECK_EQ(nv15.io_read8(0x3cc), 0x07u);
+    CHECK_EQ(nv15.io_read8(0x3cc), 0x06u); // bit0 = IOAS colour strap reads 0
     // Sequencer and graphics-controller index/data pairs.
     nv15.io_write8(0x3c4, 0x01);
     nv15.io_write8(0x3c5, 0x09);
@@ -253,6 +254,33 @@ TEST(nv15_vga_register_io) {
     nv15.io_write8(0x3c5, 0x03); // map mask: planes 0 and 1
     nv15.legacy_write8(0x18000, 'A'); // B8000 char plane (offset even)
     CHECK_EQ(nv15.legacy_read8(0x18000), 'A');
+}
+
+TEST(nv15_vga_rom_font_renders_text) {
+    Bus bus(64u * megabyte);
+    Nv15 nv15(bus, 32);
+    std::ifstream rom_file("assets/vga/NV15_GTS.rom", std::ios::binary);
+    const std::vector<u8> rom((std::istreambuf_iterator<char>(rom_file)),
+                              std::istreambuf_iterator<char>());
+    CHECK(!rom.empty());
+    nv15.load_option_rom(rom);
+    // 80x25 colour text at B8000 with blink, white on black DAC entry 1.
+    nv15.io_write8(0x3c0, 0x10); nv15.io_write8(0x3c0, 0x0c); // ATTR mode control
+    nv15.io_write8(0x3ce, 0x06); nv15.io_write8(0x3cf, 0x0e); // GCR misc: B8000
+    nv15.io_write8(0x3c8, 1); nv15.io_write8(0x3c9, 0x3f);
+    nv15.io_write8(0x3c9, 0x3f); nv15.io_write8(0x3c9, 0x3f); // DAC[1] = white
+    nv15.io_write8(0x3c0, 0x07); nv15.io_write8(0x3c0, 0x01); // ATTR[7] -> DAC 1
+    nv15.legacy_write8(0x18000, 'A');  // B8000: character 'A'
+    nv15.legacy_write8(0x18001, 0x07); // B8001: attribute light gray
+    const VideoFrame f = nv15.frame();
+    CHECK(f.valid());
+    CHECK_EQ(f.width, 720);
+    CHECK_EQ(f.height, 400);
+    std::size_t lit = 0;
+    for (int y = 0; y < f.height; ++y)
+        for (int x = 0; x < f.width; ++x)
+            if (f.pixels[std::size_t(y) * f.width + x] != 0xff000000u) ++lit;
+    CHECK(lit > 20); // the 'A' glyph plus cursor
 }
 
 TEST(nv15_renders_gradient_triangle_through_methods) {

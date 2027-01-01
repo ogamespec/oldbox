@@ -581,7 +581,8 @@ void Machine::map_bios() {
     // VGA aperture (S3 on the reference board).
     smram_window_ = std::make_unique<SmramWindow>(
         northbridge_, bus_, legacy_vga_.get(), [this]() { return cpu_.in_smm(); });
-    bus_.map_mmio(0x0a0000, 0x20000, smram_window_.get(), "S3 legacy VGA / compatible SMRAM");
+    bus_.map_mmio(0x0a0000, 0x20000, smram_window_.get(),
+                  nv15_ ? "NV15 legacy VGA / compatible SMRAM" : "S3 legacy VGA / compatible SMRAM");
     apic_ = std::make_unique<LocalApic>([this](int v) { cpu_.apic_bus_message(v); });
     bus_.map_mmio(0xfee00000, 0x1000, apic_.get(), "Local APIC");
     const u32 rom_size = flash_ ? flash_->size() : u32(bios_.size());

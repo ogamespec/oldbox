@@ -218,6 +218,7 @@ private:
     bool font_loaded_ = false;
     bool vga_text_ = false;
     bool vga_dirty_ = false;
+    u32 rom_font_base_ = 0xffffffffu;
     u32 vga_frame_base_ = 0;
     u32 vga_width_ = 0;
     u32 vga_height_ = 0;
@@ -227,6 +228,7 @@ private:
     u8 legacy_plane_byte(u32 offset) const;
     void legacy_plane_write(u32 offset, u8 value);
     [[nodiscard]] u32 dac_color(u8 index) const;
+    static u32 locate_rom_font(const std::vector<u8>& rom);
     void update_vga_mode();
     void render_vga_text();
 };

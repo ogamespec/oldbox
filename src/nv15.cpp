@@ -236,13 +236,17 @@ void Nv15::reset() {
     dac_write_index_ = dac_read_index_ = dac_channel_ = 0;
     pixel_mask_ = 0;
     font_loaded_ = false;
+    if (rom_font_base_ == 0xffffffffu && !rom_.empty()) rom_font_base_ = locate_rom_font(rom_);
     vga_text_ = false;
     vga_dirty_ = false;
     vga_frame_base_ = 0;
     vga_width_ = vga_height_ = 0;
     vga_output_.clear();
     // Power-on VGA defaults: 80x25 colour text, 9-dot font, B8000h, blink.
-    misc_output_ = 0x67;
+    // MISC bit0 = IOAS: 0 selects the colour address set (3B4/3BA); the real
+    // ROM reads 3CC before programming and treats bit0=1 as a monochrome
+    // adapter, so the reset default must say "colour".
+    misc_output_ = 0x63;
     seq_[0x01] = 0x09;
     gfx_[0x06] = 0x0e;
     attr_[0x10] = 0x0c;
@@ -258,6 +262,7 @@ void Nv15::load_option_rom(std::span<const u8> rom) {
         rom_mapped_ = false;
     }
     rom_.assign(rom.begin(), rom.end());
+    rom_font_base_ = locate_rom_font(rom_);
     u32 size = 0x10000;
     if (!rom_.empty()) {
         size = 1;
@@ -266,6 +271,21 @@ void Nv15::load_option_rom(std::span<const u8> rom) {
     }
     set_expansion_rom(size);
     map_option_rom();
+}
+
+u32 Nv15::locate_rom_font(const std::vector<u8>& rom) {
+    // The ROM embeds the classic IBM 8x16 glyph set; find it by the 'A'
+    // (0x41) bitmap, then the base is 0x41*16 bytes earlier.
+    static constexpr u8 kGlyphA[16] = {
+        0x00, 0x10, 0x38, 0x6c, 0xc6, 0xc6, 0xfe, 0xc6,
+        0xc6, 0xc6, 0xc6, 0x00, 0x00, 0x00, 0x00, 0x00};
+    for (std::size_t i = 0; i + 16 <= rom.size(); ++i) {
+        if (std::memcmp(rom.data() + i, kGlyphA, 16) == 0) {
+            const std::size_t base = i - 0x41u * 16u;
+            if (i >= 0x41u * 16u && base + 256u * 16u <= rom.size()) return u32(base);
+        }
+    }
+    return 0xffffffffu;
 }
 
 void Nv15::map_option_rom() {
@@ -891,12 +911,24 @@ VideoFrame Nv15::frame() const {
 }
 
 std::string Nv15::status() const {
+    std::string txt;
+    const u32 to = vga_frame_base_ >> 1;
+    for (u32 i = 0; i < 40 && (to + i) < vram_.size(); ++i) {
+        const u8 c = vram_[to + i];
+        txt += (c >= 32u && c < 127u) ? char(c) : '.';
+    }
+    std::string txt8;
+    for (u32 i = 0; i < 40 && (0xc000u + i) < vram_.size(); ++i) {
+        const u8 c = vram_[0xc000u + i];
+        txt8 += (c >= 32u && c < 127u) ? char(c) : '.';
+    }
     return std::format(
         "NV15 GeForce2 GTS (AGP) {}x{}, {} triangles, {} fragments, {} vga_text={} "
-        "base={:x} seq1={:02x} gfx6={:02x} attr10={:02x} font={} p2={:02x}{:02x}{:02x}{:02x}",
+        "base={:x} seq1={:02x} gfx6={:02x} attr10={:02x} font={} p2={:02x}{:02x}{:02x}{:02x} txt=\"{}\" b8=\"{}\"",
         width_, height_, triangles_, fragments_, output_active_ ? "active" : "idle",
         vga_text_ ? 1 : 0, vga_frame_base_, seq_[0x01], gfx_[0x06], attr_[0x10],
-        font_loaded_ ? 1 : 0, vram_[0x20000u], vram_[0x20001u], vram_[0x20002u], vram_[0x20003u]);
+        font_loaded_ ? 1 : 0, vram_[0x20000u], vram_[0x20001u], vram_[0x20002u], vram_[0x20003u],
+        txt, txt8);
 }
 
 void Nv15::flush_vertices() {
@@ -1398,7 +1430,7 @@ void Nv15::legacy_plane_write(u32 offset, u8 value) {
         if (!(planes & (1u << p))) continue;
         const u32 addr = u32(p) * 0x10000u + (offset >> 1);
         if (addr < vram_.size()) vram_[addr] = value;
-        if (p == 2 && (offset >> 1) < 0x8000u) font_loaded_ = true;
+        if (p == 2 && (offset >> 1) < 0x10000u) font_loaded_ = true;
     }
 }
 
@@ -1410,8 +1442,8 @@ void Nv15::legacy_write8(u32 offset, u8 value) {
 
 u8 Nv15::io_read8(u16 port) {
     switch (port) {
-    case 0x3c2: return misc_output_ & 0x0fu; // readback of misc output
-    case 0x3cc: return misc_output_ & 0x0fu;
+    case 0x3c2: return (misc_output_ & 0x0eu); // IOAS bit0 is a colour strap: reads 0
+    case 0x3cc: return (misc_output_ & 0x0eu); // bit0 strap = 0 -> colour card
     case 0x3c5: return seq_[seq_index_ & 0x1fu];
     case 0x3d5: return crtc_[crtc_index_ & 0x1fu];
     case 0x3cf: return gfx_[gfx_index_ & 0x1fu];
@@ -1530,8 +1562,11 @@ void Nv15::render_vga_text() {
                 u8 glyph = 0;
                 if (font_loaded_) {
                     const u32 sel = 0u;
-                    const u32 addr = 0x20000u + sel * 8192u + u32(ch) * 32u + sy;
+                    const u32 addr = 0x20000u + (vga_frame_base_ >> 1) + sel * 8192u + u32(ch) * 32u + sy;
                     glyph = addr < vram_.size() ? vram_[addr] : 0u;
+                } else if (rom_font_base_ != 0xffffffffu) {
+                    const u32 addr = rom_font_base_ + u32(ch) * 16u + sy;
+                    glyph = addr < rom_.size() ? rom_[addr] : 0u;
                 }
                 for (u32 sx = 0; sx < cell_w; ++sx) {
                     const bool on = (sx < 8u) && ((glyph & (0x80u >> sx)) != 0);
