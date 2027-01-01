@@ -231,6 +231,7 @@ private:
     u8 legacy_plane_byte(u32 offset) const;
     void legacy_plane_write(u32 offset, u8 value);
     [[nodiscard]] u32 dac_color(u8 index) const;
+    [[nodiscard]] bool monitor_sense() const;
     static u32 locate_rom_font(const std::vector<u8>& rom);
     void update_vga_mode();
     void render_vga_text();

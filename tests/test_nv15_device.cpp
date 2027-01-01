@@ -269,6 +269,18 @@ TEST(nv15_vga_register_io) {
     nv15.io_write8(0x3c9, 0x3f); // b
     nv15.io_write8(0x3c7, 0x00);
     CHECK_EQ(nv15.io_read8(0x3c9), 0x3fu); // low byte of (r<<8 | g<<4 | b)
+    // Monitor sense (3C2 bit 4) follows the DAC red level of entry 0:
+    // above half scale -> sensed (colour CRT attached).
+    nv15.io_write8(0x3c8, 0x00);
+    nv15.io_write8(0x3c9, 0x3f); // r
+    nv15.io_write8(0x3c9, 0x00); // g
+    nv15.io_write8(0x3c9, 0x00); // b
+    CHECK_EQ(nv15.io_read8(0x3c2) & 0x10u, 0x10u);
+    nv15.io_write8(0x3c8, 0x00);
+    nv15.io_write8(0x3c9, 0x10); // r below half scale
+    nv15.io_write8(0x3c9, 0x00);
+    nv15.io_write8(0x3c9, 0x00);
+    CHECK_EQ(nv15.io_read8(0x3c2) & 0x10u, 0x00u);
     // Legacy VGA aperture: text-mode odd/even plane addressing.
     nv15.io_write8(0x3c4, 0x02);
     nv15.io_write8(0x3c5, 0x03); // map mask: planes 0 and 1

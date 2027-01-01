@@ -1417,6 +1417,14 @@ u32 Nv15::dac_color(u8 index) const {
            (expand(u8((v >> 4) & 0x3fu)) << 8) | expand(u8(v & 0x3fu));
 }
 
+bool Nv15::monitor_sense() const {
+    // The ROM's DACDetect drives the DAC around half scale (1Ah..23h) and
+    // reads 3C2 bit 4 (INPS0): on a connected colour CRT the sense line
+    // reads 1 while the DAC output is at/above half scale.  The machine's
+    // monitor is always attached, so reflect the DAC red channel of entry 0.
+    return (dac_[0] >> 8) >= 0x20u;
+}
+
 u8 Nv15::legacy_plane_byte(u32 offset) const {
     if (offset >= 0x20000u) return 0xffu;
     if (seq_[0x04] & 0x08u) { // chain4: linear bytes at A0000
@@ -1465,7 +1473,7 @@ u8 Nv15::io_read8(u16 port) {
     // routes it to 3D4/3DA and GCR6=0Eh (mode 3); bit0=0 makes it use the
     // 3B4 pair and GCR6=0Ah (mono state).  The real card's IOAS strap
     // therefore reads 1.
-    case 0x3c2: return (misc_output_ & 0x0eu) | 0x01u;
+    case 0x3c2: return (misc_output_ & 0x0eu) | 0x01u | (monitor_sense() ? 0x10u : 0x00u);
     case 0x3cc: return (misc_output_ & 0x0eu) | 0x01u;
     case 0x3c5: return seq_[seq_index_ & 0x1fu];
     case 0x3d5: case 0x3b5: return crtc_[crtc_index_];
