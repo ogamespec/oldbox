@@ -1443,8 +1443,12 @@ void Nv15::legacy_write8(u32 offset, u8 value) {
 
 u8 Nv15::io_read8(u16 port) {
     switch (port) {
-    case 0x3c2: return (misc_output_ & 0x0eu); // IOAS bit0 is a colour strap: reads 0
-    case 0x3cc: return (misc_output_ & 0x0eu); // bit0 strap = 0 -> colour card
+    // The NV15 option ROM treats 3CC bit0 as its colour select: bit0=1
+    // routes it to 3D4/3DA and GCR6=0Eh (mode 3); bit0=0 makes it use the
+    // 3B4 pair and GCR6=0Ah (mono state).  The real card's IOAS strap
+    // therefore reads 1.
+    case 0x3c2: return (misc_output_ & 0x0eu) | 0x01u;
+    case 0x3cc: return (misc_output_ & 0x0eu) | 0x01u;
     case 0x3c5: return seq_[seq_index_ & 0x1fu];
     case 0x3d5: case 0x3b5: return crtc_[crtc_index_];
     case 0x3cf: return gfx_[gfx_index_ & 0x1fu];
@@ -1461,7 +1465,7 @@ u8 Nv15::io_read8(u16 port) {
         attr_flipflop_ = false;
         return v;
     }
-    case 0x3d2: return misc_output_ & 0x0eu; // MISC output readback (colour strap)
+    case 0x3d2: return (misc_output_ & 0x0eu) | 0x01u; // same IOAS strap
     case 0x3d3: return feature_control_;
     case 0x3c7: return dac_read_index_;
     case 0x3c8: return dac_write_index_;

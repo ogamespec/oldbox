@@ -226,7 +226,11 @@ TEST(nv15_vga_register_io) {
     Nv15 nv15(bus, 32);
     // MISC output write/readback.
     nv15.io_write8(0x3c2, 0x67);
-    CHECK_EQ(nv15.io_read8(0x3cc), 0x06u); // bit0 = IOAS colour strap reads 0
+    CHECK_EQ(nv15.io_read8(0x3cc), 0x07u); // bit0 = IOAS strap reads 1 (NV15 ROM convention)
+    CHECK_EQ(nv15.io_read8(0x3d2), 0x07u); // 3D2 aliases the MISC readback
+    CHECK_EQ(nv15.io_read8(0x3d3), 0x00u); // VGA feature control reads 0
+    nv15.io_write8(0x3d2, 0x63);
+    CHECK_EQ(nv15.io_read8(0x3cc), 0x03u); // (0x63 & 0x0E) | strap bit0
     // Sequencer and graphics-controller index/data pairs.
     nv15.io_write8(0x3c4, 0x01);
     nv15.io_write8(0x3c5, 0x09);
