@@ -934,10 +934,12 @@ std::string Nv15::status() const {
     }
     return std::format(
         "NV15 GeForce2 GTS (AGP) {}x{}, {} triangles, {} fragments, {} vga_text={} "
-        "base={:x} seq1={:02x} gfx6={:02x} attr10={:02x} font={} p2={:02x}{:02x}{:02x}{:02x} txt=\"{}\" b8=\"{}\"",
+        "base={:x} seq1={:02x} gfx6={:02x} attr10={:02x} font={} p2={:02x}{:02x}{:02x}{:02x} "
+        "cr3b={:02x} cr28={:02x} cr33={:02x} txt=\"{}\" b8=\"{}\"",
         width_, height_, triangles_, fragments_, output_active_ ? "active" : "idle",
         vga_text_ ? 1 : 0, vga_frame_base_, seq_[0x01], gfx_[0x06], attr_[0x10],
         font_loaded_ ? 1 : 0, vram_[0x20000u], vram_[0x20001u], vram_[0x20002u], vram_[0x20003u],
+        crtc_[0x3b], crtc_[0x28], crtc_[0x33],
         txt, txt8);
 }
 
@@ -1529,6 +1531,8 @@ void Nv15::io_write8(u16 port, u8 value) {
     case 0x3d4: case 0x3b4: crtc_index_ = value; return;
     case 0x3d5: case 0x3b5:
         crtc_[crtc_index_] = value;
+        if (std::getenv("OLDBOX_CRTC_TRACE"))
+            std::fprintf(stderr, "CRTC wr %02x = %02x\n", crtc_index_, value);
         update_vga_mode();
         return;
     case 0x3ce: gfx_index_ = value; return;
