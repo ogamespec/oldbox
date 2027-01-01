@@ -206,7 +206,7 @@ private:
     u8 attr_index_ = 0;
     bool attr_flipflop_ = false;
     std::array<u8, 0x20> seq_{};
-    std::array<u8, 0x40> crtc_{};
+    std::array<u8, 0x100> crtc_{};
     std::array<u8, 0x20> gfx_{};
     std::array<u8, 0x20> attr_{};
     std::array<u16, 256> dac_{};
