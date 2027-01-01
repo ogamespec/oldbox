@@ -59,6 +59,12 @@ void Rtc::reset() {
     refresh_checksum();
 }
 
+void Rtc::set_floppy_drive_types(u8 types) {
+    set_cmos(0x10, types);
+    set_cmos(0x14, u8((cmos_[0x14] & ~0x01) | (types ? 0x01 : 0x00)));
+    refresh_checksum();
+}
+
 void Rtc::refresh_checksum() {
     // Award BIOS checksum: the 16-bit word at 0x2E/0x2F holds the sum of
     // bytes 0x10..0x2D stored big-endian (high byte at 0x2E, low at 0x2F).

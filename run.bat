@@ -239,7 +239,17 @@ if not exist "%WIN95HDD%" (
     pause
     exit /b 1
 )
-"%EXE%" --bios "%BIOS%" --vga-bios "%VGABIOS%" --hdd "%WIN95HDD%" %CDARG%
+rem The sound card is ISA PnP and Windows finds it on boot; its driver is
+rem installed in the image already.  The emulator has one CD-ROM, so the
+rem AWE64 driver CD is mounted only when no WORLD9 image was given (the
+rem old "%CDARG% %AWE64CDARG%" line mounted the second --cdrom over the
+rem first, which silently replaced WORLD9 on D:).
+set "AWE64CDARG="
+set "AWE64CD=C:\Isos\AWE64G.iso"
+if not defined CDARG if exist "%AWE64CD%" set "AWE64CDARG=--cdrom "%AWE64CD%""
+echo   Capture the game sounds: set OLDBOX_WAV=game.wav before this script.
+echo.
+"%EXE%" --bios "%BIOS%" --vga-bios "%VGABIOS%" --hdd "%WIN95HDD%" %CDARG% %AWE64CDARG%
 goto :eof
 
 :library

@@ -1,3 +1,4 @@
+#include "audio_wav.hpp"
 #include "cmos_image.hpp"
 #include "config.hpp"
 #include "console.hpp"
@@ -140,6 +141,7 @@ int main(int argc, char** argv) {
         // primary-master entry: repair it from the attached drive so C:
         // does not disappear just because the image predates the fix.
         machine.ensure_primary_master_cmos();
+        machine.ensure_floppy_cmos();
         if (cli.config.demo == "voodoo") {
             auto* v = machine.voodoo();
             if (!v) { std::fprintf(stderr, "oldbox: Voodoo is disabled\n"); return 1; }
@@ -192,21 +194,54 @@ int main(int argc, char** argv) {
         }
 #endif
         if (cli.config.run_seconds <= 0) cli.config.run_seconds = 5.0;
+        // --audio-wav: render the mixed output for every emulated slice, the
+        // same samples the SDL frontend would play, into a WAV file.
+        WavDump wav_dump;
+        if (!cli.config.audio_wav_path.empty() && machine.audio()) {
+            if (!wav_dump.open(cli.config.audio_wav_path))
+                std::fprintf(stderr, "oldbox: could not open %s for audio capture\n",
+                             cli.config.audio_wav_path.c_str());
+        }
+        constexpr u32 kCaptureRate = 44100;
+        const bool capturing = wav_dump.is_open();
+        auto capture_audio = [&](double seconds) {
+            if (wav_dump.frames() == 0 && seconds <= 0) return;
+            std::vector<i16> buf(size_t(seconds * kCaptureRate) * 2);
+            machine.render_audio(buf, kCaptureRate);
+            wav_dump.write(buf);
+        };
         // One profiler frame per headless emulation slice: --perf then reports
         // the guest/host ratio as well as the per-node times.
-        auto run_slice = [&](double seconds) {
+        auto run_one_slice = [&](double seconds) {
             if (!cli.config.perf) {
                 machine.run_slice(seconds);
+                capture_audio(seconds);
                 return;
             }
             const u64 cycles = machine.cpu().state().cycles;
             const u64 instr = machine.cpu().instruction_count();
             perf().begin_frame();
             machine.run_slice(seconds);
+            capture_audio(seconds);
             const u64 cycles_after = machine.cpu().state().cycles;
             const u64 instr_after = machine.cpu().instruction_count();
             perf().end_frame(cycles_after >= cycles ? cycles_after - cycles : 0,
                              instr_after >= instr ? instr_after - instr : 0);
+        };
+        // The card's internal mix ring holds a few hundred milliseconds, so
+        // the capture must drain it at least that often.  Without input
+        // events a headless run is one long slice (30 s with
+        // --screenshot-every 30): rendering it in one go kept only the last
+        // DMA block of every slice in the WAV.  Split captured runs into
+        // short steps; the profiled timing keeps its slice granularity.
+        constexpr double kCaptureStep = 0.05;
+        auto run_slice = [&](double seconds) {
+            if (!capturing || seconds <= kCaptureStep) {
+                run_one_slice(seconds);
+                return;
+            }
+            for (double left = seconds; left > 0.0; left -= kCaptureStep)
+                run_one_slice(std::min(left, kCaptureStep));
         };
         // Timeline-driven input injection so the options compose: the Award
         // checksum prompt needs F1 at ~23 s, a DOS prompt needs typing later.
@@ -322,6 +357,12 @@ int main(int argc, char** argv) {
             }
         }
         if (machine.running() && cli.config.run_seconds > now) run_slice(cli.config.run_seconds - now);
+        if (wav_dump.frames()) {
+            wav_dump.close();
+            std::fprintf(stderr, "oldbox: audio capture %s (%.1f s)\n",
+                         cli.config.audio_wav_path.c_str(),
+                         double(wav_dump.frames()) / double(kCaptureRate));
+        }
         if (!cli.config.save_state_path.empty()) {
             machine.floppy().flush();
             machine.ide().flush_all();

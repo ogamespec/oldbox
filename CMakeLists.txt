@@ -177,7 +177,7 @@ if(OLDBOX_BUILD_TESTS)
         tests/test_chipset.cpp
         tests/test_keyboard.cpp tests/test_machine.cpp tests/test_console.cpp tests/test_perf.cpp tests/test_sdl_frame_loop.cpp
         tests/test_usb.cpp tests/test_state.cpp tests/test_launcher_core.cpp tests/test_hdd_format.cpp
-        tests/test_hotkey.cpp)
+        tests/test_hotkey.cpp tests/test_isapnp.cpp tests/test_audio_wav.cpp)
     target_link_libraries(oldbox_tests PRIVATE oldbox_core)
     target_include_directories(oldbox_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     oldbox_warnings(oldbox_tests)
