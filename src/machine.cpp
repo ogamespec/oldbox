@@ -191,9 +191,9 @@ if (cfg_.watch_phys) {
             if (shown >= 512) return;
             ++shown;
             const CpuState& s = cpu_.state();
-            std::fprintf(stderr, "EXC %d err=%05x csip=%04x:%04x op=%04x cpl=%u mode=%d cr0=%08x efl=%08x "
+            std::fprintf(stderr, "EXC %d err=%05x csip=%04x:%04x op=%04x cpl=%u mode=%d cr0=%08x cr2=%08x efl=%08x "
                                  "sp=%08x ax=%08x bx=%08x cx=%08x dx=%08x si=%08x di=%08x\n",
-                         vector, error, cs, ip, op, cs & 3u, int(s.mode), s.cr0, s.eflags,
+                         vector, error, cs, ip, op, cs & 3u, int(s.mode), s.cr0, s.cr2, s.eflags,
                          s.gpr[4], s.gpr[0], s.gpr[3], s.gpr[1], s.gpr[2], s.gpr[6], s.gpr[7]);
             for (unsigned i = 0; i < 6; ++i) {
                 const Segment& sg = s.seg[i];
