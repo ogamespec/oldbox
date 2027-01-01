@@ -85,8 +85,11 @@ void Bus::map_io(u16 base, u16 size, IoDevice* device, const char* name) {
     for (u32 i = 0; i < size; ++i) {
         const u32 p = u32(base) + i;
         if (p >= io_.size()) throw Error("I/O mapping beyond 64K");
-        if (io_[p] && io_[p] != device)
+        if (io_[p] && io_[p] != device) {
             logf(LogLevel::warn, "io", "overriding port {:04x} ({} -> {})", p, io_names_[p] ? io_names_[p] : "?", name);
+            // Remember the displaced owner so the override can be undone.
+            io_overrides_.push_back({u16(p), io_[p], io_names_[p]});
+        }
         io_[p] = device;
         io_names_[p] = name;
     }
@@ -95,6 +98,28 @@ void Bus::unmap_io(u16 base, u16 size) {
     for (u32 i = 0; i < size; ++i) {
         const u32 p = u32(base) + i;
         if (p < io_.size()) { io_[p] = nullptr; io_names_[p] = nullptr; }
+    }
+    restore_io_overrides(base, size);
+}
+void Bus::unmap_io_owned(u16 base, u16 size, IoDevice* device) {
+    for (u32 i = 0; i < size; ++i) {
+        const u32 p = u32(base) + i;
+        if (p < io_.size() && io_[p] == device) { io_[p] = nullptr; io_names_[p] = nullptr; }
+    }
+    restore_io_overrides(base, size);
+}
+void Bus::restore_io_overrides(u16 base, u16 size) {
+    // Put back the owners displaced from this range.  The board's decode
+    // never nests two overrides over the same port, so each entry restores
+    // its own port exactly once.
+    for (auto it = io_overrides_.begin(); it != io_overrides_.end();) {
+        if (it->port >= base && u32(it->port) < u32(base) + size) {
+            io_[it->port] = it->device;
+            io_names_[it->port] = it->name;
+            it = io_overrides_.erase(it);
+        } else {
+            ++it;
+        }
     }
 }
 void Bus::sort_regions() {

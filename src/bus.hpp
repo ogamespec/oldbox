@@ -79,6 +79,12 @@ public:
     void unmap_rom(u32 base, u32 size, const u8* host);
     void map_io(u16 base, u16 size, IoDevice* device, const char* name);
     void unmap_io(u16 base, u16 size);
+    // Removes only the ports owned by `device` and restores the devices
+    // those ports used to shadow (kept per port by map_io).  Reconfigurable
+    // ISA cards (ISA PnP logical devices) use this when their decode moves:
+    // a transiently programmed base must not permanently disconnect the
+    // device underneath it.
+    void unmap_io_owned(u16 base, u16 size, IoDevice* device);
 
     // The overwhelmingly common case is a plain RAM byte: the address is
     // below the top of RAM and its 64 KiB page is not overlapped by an MMIO or
@@ -289,6 +295,11 @@ private:
     // Machine) stays small enough for the default Windows 1 MiB stack.
     std::vector<IoDevice*> io_;
     std::vector<const char*> io_names_;
+    // Devices that map_io displaced, per port, so unmap_io_owned can put
+    // them back.  Only populated when a mapping actually shadows an owner.
+    struct IoOverride { u16 port; IoDevice* device; const char* name; };
+    std::vector<IoOverride> io_overrides_;
+    void restore_io_overrides(u16 base, u16 size);
     bool a20_ = true;
     bool code_fetch_ = false;
 

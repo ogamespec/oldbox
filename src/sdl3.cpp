@@ -1,4 +1,5 @@
 #include "sdl_frontend.hpp"
+#include "audio_wav.hpp"
 #ifdef OLDBOX_WITH_SDL
 #include <SDL3/SDL.h>
 #include <algorithm>
@@ -1058,20 +1059,20 @@ void push_audio(SdlState& st, Machine& machine) {
     // render_audio() carries the AudioMix scope (card resampling + speaker).
     machine.render_audio(std::span<i16>(st.audio_buffer), 44100);
     {
-        // Optional raw stereo PCM capture for audio debugging/regression
-        // comparisons: OLDBOX_WAV=/path/to/capture.pcm (44100 Hz, S16_LE).
-        static FILE* capture = nullptr;
+        // Optional mixed-audio capture for audio debugging/regression
+        // comparisons: OLDBOX_WAV=/path/to/capture.wav (44100 Hz, S16_LE
+        // stereo WAV; the header is written on shutdown by the destructor).
+        static WavDump* capture = nullptr;
         static bool capture_checked = false;
         if (!capture_checked) {
             capture_checked = true;
             if (const char* path = std::getenv("OLDBOX_WAV")) {
-                capture = std::fopen(path, "wb");
+                capture = new WavDump();
+                capture->open(path);
             }
         }
         if (capture) {
-            std::fwrite(st.audio_buffer.data(), sizeof(i16),
-                        st.audio_buffer.size(), capture);
-            std::fflush(capture);
+            capture->write(st.audio_buffer);
         }
     }
     PerfScope scope(PerfNode::AudioOut);

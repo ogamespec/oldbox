@@ -526,7 +526,12 @@ void FloppyController::execute() {
                 raise_irq();
             }
         } else {
-            set_result({0x80, u8(cylinder)});
+            // No interrupt pending: the 82077AA returns a single-byte
+            // result, ST0 = 80h (invalid command).  Serving a second PCN
+            // byte here confuses the Windows 95 floppy driver, whose
+            // seek-wait loop then spins on SIS forever (observed as the
+            // driver-wizard A: search hanging with no disk inserted).
+            set_result({0x80});
         }
         break;
     }

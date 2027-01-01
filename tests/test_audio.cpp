@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <string_view>
 #include <vector>
 
 using namespace oldbox;
@@ -109,6 +110,21 @@ TEST(audio_dsp_reset_and_version) {
     rig.dsp_write(0xe2);
     CHECK_EQ(rig.dsp_read_checked(), 0xaa);
 
+    // E3h returns the DSP copyright string.  The Creative AWE64 Gold driver
+    // (SB16.VXD on the AWE64G CD) polls it right after the version check and
+    // exposes no wave device when it stays unanswered; the string below is
+    // the one embedded in that driver.
+    rig.dsp_write(0xe3);
+    for (const char expected : std::string_view("COPYRIGHT (C) CREATIVE TECHNOLOGY LTD, 1992.")) {
+        CHECK(rig.dsp_has_data());
+        CHECK_EQ(rig.dsp_read(), u8(expected));
+    }
+    // The string ends with a NUL byte; the driver polls one byte past the
+    // text and only then stops.
+    CHECK(rig.dsp_has_data());
+    CHECK_EQ(rig.dsp_read(), 0x00);
+    CHECK(!rig.dsp_has_data());
+
     // Speaker on/off and D8h status.
     rig.dsp_write(0xd1);
     rig.dsp_write(0xd8);
@@ -145,14 +161,15 @@ TEST(audio_mixer_defaults) {
         rig.card.io_write8(u16(kSb + 5), value);
     };
 
-    // The emulator boots the main paths at 0 dB (31/31): DOS games such as
+    // The emulator boots the main paths at 0 dB (level 31, bits 7-3 = F8h,
+    // figure 4-3 of the Hardware Programming Guide): DOS games such as
     // Megafortress never program the CT1745, and real installations leave
     // the mixer at full scale via the Creative utility.
-    CHECK_EQ(read_reg(0x30), 0x1f); // master L
-    CHECK_EQ(read_reg(0x31), 0x1f);
-    CHECK_EQ(read_reg(0x32), 0x1f); // voice L
-    CHECK_EQ(read_reg(0x33), 0x1f);
-    CHECK_EQ(read_reg(0x34), 0x1f); // MIDI/EMU
+    CHECK_EQ(read_reg(0x30), 0xf8); // master L
+    CHECK_EQ(read_reg(0x31), 0xf8);
+    CHECK_EQ(read_reg(0x32), 0xf8); // voice L
+    CHECK_EQ(read_reg(0x33), 0xf8);
+    CHECK_EQ(read_reg(0x34), 0xf8); // MIDI/EMU
     CHECK_EQ(read_reg(0x22), 0xff); // CT1345-compatible master
     CHECK_EQ(read_reg(0x3c), 0x1f); // Line.L/R, CD.L/R and Mic switches
     CHECK_EQ(read_reg(0x3d), 0x15); // input L: Line.L, CD.L, Mic
@@ -161,21 +178,95 @@ TEST(audio_mixer_defaults) {
     CHECK_EQ(read_reg(0x81), 0x22); // DMA1 + DMA5
     CHECK_EQ(read_reg(0x82), 0x00); // no pending interrupt
 
-    // The old CT1345 registers are aliases of the 5-bit controls.
+    // The old CT1345 registers are views of the 5-bit controls: the 4-bit
+    // level is bits 7-4 of the fine register.
     write_reg(0x22, 0x7a);
-    CHECK_EQ(read_reg(0x30), 0x0e);
-    CHECK_EQ(read_reg(0x31), 0x14);
-    write_reg(0x30, 0x1f);
+    CHECK_EQ(read_reg(0x30), 0x70);
+    CHECK_EQ(read_reg(0x31), 0xa0);
+    write_reg(0x30, 0xf8);
     CHECK_EQ(read_reg(0x22), 0xfa);
     write_reg(0x0a, 0x07);
-    CHECK_EQ(read_reg(0x3a), 0x1f);
+    CHECK_EQ(read_reg(0x3a), 0xf8);
+    write_reg(0x0a, 0x00);
+    CHECK_EQ(read_reg(0x3a), 0x00);
+    // Fields outside the documented bits (grayed in figure 4-3) do not stick.
+    write_reg(0x30, 0xff);
+    CHECK_EQ(read_reg(0x30), 0xf8);
+    write_reg(0x3b, 0xff);
+    CHECK_EQ(read_reg(0x3b), 0xc0);
+    write_reg(0x3c, 0xff);
+    CHECK_EQ(read_reg(0x3c), 0x1f);
+    write_reg(0x41, 0xff);
+    CHECK_EQ(read_reg(0x41), 0xc0);
 
-    write_reg(0x30, 0x1f);
-    CHECK_EQ(read_reg(0x30), 0x1f);
     // Mixer reset restores the emulator's full-scale defaults.
     write_reg(0x00, 0xaa);
-    CHECK_EQ(read_reg(0x30), 0x1f);
+    CHECK_EQ(read_reg(0x30), 0xf8);
     CHECK_EQ(read_reg(0x3c), 0x1f);
+}
+
+TEST(audio_mixer_windows_driver_volumes_keep_dac_audible) {
+    Rig rig;
+    auto read_reg = [&](u8 reg) {
+        rig.card.io_write8(u16(kSb + 4), reg);
+        return rig.card.io_read8(u16(kSb + 5));
+    };
+    auto write_reg = [&](u8 reg, u8 value) {
+        rig.card.io_write8(u16(kSb + 4), reg);
+        rig.card.io_write8(u16(kSb + 5), value);
+    };
+    // The 8-bit DMA playback of audio_dsp_dma_playback_and_irq, as a lambda so
+    // the same buffer can be replayed under different mixer settings.
+    for (u32 i = 0; i < 256; ++i) rig.bus.write8(0x10000 + i, u8(0x80 + (i & 0x3f)));
+    rig.dma.io_write8(0x0a, 0x05);
+    rig.dma.io_write8(0x02, 0x00);
+    rig.dma.io_write8(0x02, 0x00);
+    rig.dma.io_write8(0x83, 0x10);
+    rig.dma.io_write8(0x03, 0xff);
+    rig.dma.io_write8(0x03, 0x00);
+    rig.dma.io_write8(0x0b, 0x49);
+    const auto play = [&] {
+        // A DSP reset (not a card reset: the mixer keeps its programming).
+        rig.card.io_write8(u16(kSb + 6), 1);
+        rig.card.io_write8(u16(kSb + 6), 0);
+        (void)rig.dsp_read_checked();
+        rig.dma.io_write8(0x0a, 0x01);
+        rig.dsp_write(0x41); // 44100 Hz output rate
+        rig.dsp_write(0xac);
+        rig.dsp_write(0x44);
+        rig.dsp_write(0x14); // single-cycle 8-bit DMA output, 256 samples
+        rig.dsp_write(0xff);
+        rig.dsp_write(0x00);
+        std::vector<i16> buffer(size_t(4096) * 2);
+        rig.card.render(buffer, 44100);
+        return peak(buffer);
+    };
+
+    const int full = play();
+
+    // SB16.VXD (AWE64 Gold driver CD) programs the master, voice and MIDI
+    // levels with E0h and the gains with 40h (traced with OLDBOX_SB_JOURNAL).
+    // Figure 4-3 of the Hardware Programming Guide puts the 32 levels in
+    // bits 7-3: E0h is level 28, two 2 dB steps below full scale, not 0.
+    for (u8 reg : {u8(0x30), u8(0x31), u8(0x32), u8(0x33), u8(0x34), u8(0x35), u8(0x3a)})
+        write_reg(reg, 0xe0);
+    write_reg(0x3b, 0x80);
+    write_reg(0x41, 0x40);
+    write_reg(0x42, 0x40);
+    write_reg(0x44, 0x80);
+    write_reg(0x46, 0x80);
+    CHECK_EQ(read_reg(0x30), 0xe0);
+    CHECK_EQ(read_reg(0x22), 0xee); // both channels at 14 of the 16 CT1345 levels
+    CHECK_EQ(read_reg(0x41), 0x40);
+    const int windows = play();
+    // Two -6 dB stages (master and voice at level 28) and +6 dB output gain.
+    CHECK(windows > full / 3);
+    CHECK(windows < 2 * full / 3);
+
+    // Bits 3-0 alone carry no level: 07h is level 0, -62 dB.
+    write_reg(0x30, 0x07);
+    write_reg(0x31, 0x07);
+    CHECK_EQ(play(), 0);
 }
 
 TEST(audio_emu8000_rom_note_is_audible) {
@@ -1559,8 +1650,8 @@ TEST(audio_cd_input_is_mixed_through_ct1745_cd_volume) {
     };
 
     // The CD input defaults to 0 dB, like the other analog/digital paths.
-    CHECK_EQ(read_reg(0x36), 0x1f);
-    CHECK_EQ(read_reg(0x37), 0x1f);
+    CHECK_EQ(read_reg(0x36), 0xf8);
+    CHECK_EQ(read_reg(0x37), 0xf8);
     CHECK_EQ(read_reg(0x28), 0xff);
 
     std::vector<i16> cd(256 * 2);
@@ -1583,12 +1674,157 @@ TEST(audio_cd_input_is_mixed_through_ct1745_cd_volume) {
     CHECK(peak(half) > 0);
     CHECK(peak(half) < peak(cd));
 
-    // Output mixer switches 0x3C bits 2/3 gate the CD.L/CD.R paths.
-    write_reg(0x3c, 0x13); // 0x1f with CD.L and CD.R open
+    // Output mixer switches 0x3C (figure 4-3: CD.L = D2, CD.R = D1) gate the
+    // two CD channels independently.
+    const auto channel_peak = [](const std::vector<i16>& stereo, bool left) {
+        int p = 0;
+        for (std::size_t i = left ? 0 : 1; i < stereo.size(); i += 2)
+            p = std::max(p, std::abs(int(stereo[i])));
+        return p;
+    };
     std::vector<i16> switched(cd.size(), 1);
+    write_reg(0x3c, 0x1b); // CD.L open
+    rig.card.render(switched, 44100, std::span<const i16>(cd));
+    CHECK_EQ(channel_peak(switched, true), 0);
+    CHECK(channel_peak(switched, false) > 0);
+    write_reg(0x3c, 0x1d); // CD.R open
+    rig.card.render(switched, 44100, std::span<const i16>(cd));
+    CHECK(channel_peak(switched, true) > 0);
+    CHECK_EQ(channel_peak(switched, false), 0);
+    write_reg(0x3c, 0x19); // both open
     rig.card.render(switched, 44100, std::span<const i16>(cd));
     CHECK_EQ(peak(switched), 0);
     write_reg(0x3c, 0x1f);
     rig.card.render(switched, 44100, std::span<const i16>(cd));
     CHECK(peak(switched) > 0);
+}
+
+TEST(audio_dsp_sb16_vxd_init_sequence) {
+    Rig rig;
+    // The init sequence of Creative's SB16.VXD (AWE64 Gold driver CD) exactly
+    // as traced with OLDBOX_SB_JOURNAL: mixer init, DSP reset, version, MPU-401
+    // reset, then the E3h copyright poll.
+    const auto wr = [&](u16 off, u8 v) { rig.card.io_write8(u16(kSb + off), v); };
+    const auto rd = [&](u16 off) { return rig.card.io_read8(u16(kSb + off)); };
+    wr(4, 0x82);
+    rd(5);
+    wr(4, 0xff);
+    wr(5, 0x20);
+    wr(4, 0xff);
+    rd(5);
+    wr(4, 0xfe);
+    rd(5);
+    wr(6, 1);
+    wr(6, 0);
+    CHECK_EQ(rd(0xe), 0xff);
+    CHECK_EQ(rd(0xa), 0xaa);
+    CHECK_EQ(rd(0xc), 0x7f);
+    wr(0xc, 0xe1);
+    CHECK_EQ(rd(0xe), 0xff);
+    CHECK_EQ(rd(0xa), 4);
+    CHECK_EQ(rd(0xe), 0xff);
+    CHECK_EQ(rd(0xa), 16);
+    // MPU-401 reset answers with 0FEh through the data port.
+    rig.card.io_write8(kMpu + 1, 0xff);
+    CHECK_EQ(rig.card.io_read8(kMpu + 1), 0x00);
+    rig.card.io_write8(kMpu + 1, 0xff);
+    CHECK_EQ(rig.card.io_read8(kMpu + 1), 0x00);
+    CHECK_EQ(rig.card.io_read8(kMpu), 0xfe);
+    wr(4, 0xff);
+    wr(5, 0x20);
+    wr(4, 0xff);
+    rd(5);
+    wr(0xc, 0xe3);
+    CHECK_EQ(rd(0xe), 0xff);
+    CHECK_EQ(rig.dsp_read(), 'C');
+}
+
+TEST(audio_dsp_register_protocol_chip_check) {
+    Rig rig;
+    // The device init of Creative's SB16.VXD (AWE64 Gold driver CD) ends with
+    // a chip check over the undocumented 0Fh/0Eh/F9h commands; disassembled
+    // from the loaded driver.  Two DSP resets (each reads register 05 through
+    // 0Fh and writes it back with bits 0-1 set through 0Eh), the E3h
+    // copyright, then 0Fh 09h must answer F8h and F9h must answer FFh, 07h,
+    // six times 00h and 38h for 0Eh, 0Fh, 0Bh, 23h, 24h, 2Bh, 2Ch, 2Dh, 37h.
+    // Any wrong byte or timeout makes the driver's PnP config handler fail
+    // and Windows loads no wave driver (traced with OLDBOX_SB_JOURNAL).
+    const auto wr = [&](u16 off, u8 v) { rig.card.io_write8(u16(kSb + off), v); };
+    const auto rd = [&](u16 off) { return rig.card.io_read8(u16(kSb + off)); };
+    const auto dsp_write = [&](u8 v) {
+        CHECK_EQ(rd(0xc) & 0x80, 0);  // the driver polls 2xCh before every byte
+        wr(0xc, v);
+    };
+    const auto dsp_read = [&] {
+        CHECK_EQ(rd(0xe) & 0x80, 0x80);
+        return rd(0xa);
+    };
+
+    u8 stored05 = 0x00;  // power-up value of register 05
+    for (int pass = 0; pass < 2; ++pass) {
+        wr(6, 1);
+        wr(6, 0);
+        CHECK_EQ(rd(0xe), 0xff);
+        CHECK_EQ(rd(0xa), 0xaa);
+        dsp_write(0x0f);
+        dsp_write(0x05);
+        CHECK_EQ(dsp_read(), stored05);
+        CHECK(!rig.dsp_has_data());
+        dsp_write(0x0e);
+        dsp_write(0x05);
+        dsp_write(u8(stored05 | 3));
+        CHECK(!rig.dsp_has_data());
+        stored05 = u8(stored05 | 3);
+    }
+
+    wr(0xc, 0xe3);
+    CHECK_EQ(rd(0xe), 0xff);
+    while (rig.dsp_has_data()) rd(0xa);  // the driver drains the copyright
+
+    dsp_write(0x0f);
+    dsp_write(0x09);
+    CHECK_EQ(dsp_read(), 0xf8);
+    CHECK(!rig.dsp_has_data());
+    dsp_write(0xf9);
+    dsp_write(0x0e);
+    CHECK_EQ(dsp_read(), 0xff);
+    CHECK(!rig.dsp_has_data());
+    dsp_write(0xf9);
+    dsp_write(0x0f);
+    CHECK_EQ(dsp_read(), 0x07);
+    for (const u8 reg : {u8(0x0b), u8(0x23), u8(0x24), u8(0x2b), u8(0x2c), u8(0x2d)}) {
+        dsp_write(0xf9);
+        dsp_write(reg);
+        CHECK_EQ(dsp_read(), 0x00);
+        CHECK(!rig.dsp_has_data());
+    }
+    dsp_write(0xf9);
+    dsp_write(0x37);
+    CHECK_EQ(dsp_read(), 0x38);
+    CHECK(!rig.dsp_has_data());
+
+    // The driver read-modify-writes registers 06h, 08h, 10h and 83h the same
+    // way: the register keeps what was written through 0Eh.
+    dsp_write(0x0f);
+    dsp_write(0x08);
+    CHECK_EQ(dsp_read(), 0x00);
+    dsp_write(0x0e);
+    dsp_write(0x08);
+    dsp_write(0xa4);
+    dsp_write(0x0f);
+    dsp_write(0x08);
+    CHECK_EQ(dsp_read(), 0xa4);
+    dsp_write(0x0e);
+    dsp_write(0x08);
+    dsp_write(0x00);
+
+    // A card reset restores the power-up table.
+    rig.card.reset();
+    CHECK_EQ(rig.dsp_read_checked(), 0xaa);  // the reset acknowledgement
+    dsp_write(0x0f);
+    dsp_write(0x05);
+    CHECK_EQ(dsp_read(), 0x00);
+    dsp_write(0xf9);
+    dsp_write(0x37);
+    CHECK_EQ(dsp_read(), 0x38);
 }

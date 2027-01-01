@@ -53,6 +53,7 @@ public:
     // when a loaded NVRAM image has an empty geometry (old image or a
     // pre-fix "None" saved by Setup).  Non-empty user geometry is kept.
     void ensure_primary_master_cmos();
+    void ensure_floppy_cmos();
     // INIT: the CPU restarts at F000:FFF0 while RAM, CMOS and the chipset
     // (PAM, PCI, memory controller) keep their state.  This is what the 8042
     // reset pulse (RCIN#) and port 92h FAST_INIT request; Award's Save &

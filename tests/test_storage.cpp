@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cstring>
 #include <filesystem>
+#include <initializer_list>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -621,6 +622,33 @@ TEST(floppy_missing_media) {
     CHECK_EQ(int(bus.io_read8(0x3F7)) & 0x80, 0x80);
 }
 
+TEST(floppy_sense_interrupt_no_pending_single_byte) {
+    // The 82077AA answers SENSE INTERRUPT STATUS with no pending interrupt
+    // by a single-byte result, ST0 = 80h (invalid command).  Windows 95's
+    // floppy driver reads the result twice; a second PCN byte here makes
+    // its seek-wait loop spin forever (the driver-wizard A: search hang).
+    Bus bus(1u * 1024 * 1024);
+    Dma dma(bus);
+    IrqLog irq;
+    FloppyController fdc(bus, dma, irq.fdc());
+
+    bus.io_write8(0x3F2, 0x1C); // motor on; the reset interrupt sequence
+    fdc_command(bus, {0x04, 0x00}); // SENSE DRIVE STATUS must not pend one
+
+    // Drain the reset's queued interrupts: every SIS returns ST0 = 80h
+    // (the queued "D0 reset done" phase) while something is pending.
+    for (int i = 0; i < 8; ++i) {
+        fdc_command(bus, {0x08});
+        const auto drain = fdc_result(bus, 2);
+        if (int(drain[0]) != 0x80) break;
+    }
+    // Nothing pending now: the no-interrupt answer is a SINGLE byte,
+    // ST0 = 80h, and the FIFO is empty afterwards.
+    fdc_command(bus, {0x08});
+    CHECK_EQ(int(bus.io_read8(0x3F5)), 0x80); // ST0 = invalid command
+    CHECK_EQ(int(bus.io_read8(0x3F5)), 0xFF); // FIFO empty: one byte only
+}
+
 TEST(floppy_disk_change_line_and_seek) {
     Bus bus(1u * 1024 * 1024);
     Dma dma(bus);
@@ -1126,7 +1154,7 @@ void bm_write_prd(Bus& bus, u32 base, std::initializer_list<std::pair<u32, u32>>
         bus.write8(off + 7, 0x00);
         off += 8;
     }
-    if (!regions.empty()) bus.write8(base + 8 * (regions.size() - 1) + 7, 0x80);
+    if (regions.size() != 0) bus.write8(base + 8 * (regions.size() - 1) + 7, 0x80);
 }
 
 // Steps 2-4 of 82371AB 9.4 "Operation": pointer set, status cleared, SSBM
