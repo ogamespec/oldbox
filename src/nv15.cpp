@@ -235,6 +235,7 @@ void Nv15::reset() {
     std::fill(dac_.begin(), dac_.end(), 0u);
     dac_write_index_ = dac_read_index_ = dac_channel_ = 0;
     pixel_mask_ = 0;
+    feature_control_ = 0;
     font_loaded_ = false;
     if (rom_font_base_ == 0xffffffffu && !rom_.empty()) rom_font_base_ = locate_rom_font(rom_);
     vga_text_ = false;
@@ -1454,6 +1455,14 @@ u8 Nv15::io_read8(u16 port) {
         return v;
     }
     case 0x3c0: return attr_index_ & 0x1fu;
+    case 0x3d0: return attr_index_ & 0x1fu; // ATTR address readback (mono alias)
+    case 0x3d1: {
+        const u8 v = attr_[attr_index_ & 0x1fu];
+        attr_flipflop_ = false;
+        return v;
+    }
+    case 0x3d2: return misc_output_ & 0x0eu; // MISC output readback (colour strap)
+    case 0x3d3: return feature_control_;
     case 0x3c7: return dac_read_index_;
     case 0x3c8: return dac_write_index_;
     case 0x3c9: {
@@ -1477,6 +1486,11 @@ void Nv15::io_write8(u16 port, u8 value) {
         misc_output_ = value;
         update_vga_mode();
         return;
+    case 0x3d2:
+        misc_output_ = value; // mono alias of the MISC output register
+        update_vga_mode();
+        return;
+    case 0x3d3: feature_control_ = value; return;
     case 0x3c4: seq_index_ = value; return;
     case 0x3c5:
         seq_[seq_index_ & 0x1fu] = value;
@@ -1524,9 +1538,9 @@ void Nv15::update_vga_mode() {
         return;
     }
     switch (gfx_[0x06] & 0x0cu) {
-    case 0x08u: vga_frame_base_ = 0x10000u; break; // B0000h
-    case 0x0cu: vga_frame_base_ = 0x18000u; break; // B8000h
-    default: vga_frame_base_ = 0x00000u; break;    // A0000h
+    case 0x08u: vga_frame_base_ = 0x10000u; break; // GCR6 misc 10b: B0000h
+    case 0x0cu: vga_frame_base_ = 0x18000u; break; // GCR6 misc 11b: B8000h
+    default: vga_frame_base_ = 0x00000u; break;    // GCR6 misc 00b/01b: A0000h
     }
     const bool nine_dot = (seq_[0x01] & 0x01u) != 0;
     vga_width_ = nine_dot ? 720u : 640u;
