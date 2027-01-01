@@ -239,6 +239,8 @@ void Nv15::reset() {
     font_loaded_ = false;
     if (rom_font_base_ == 0xffffffffu && !rom_.empty()) rom_font_base_ = locate_rom_font(rom_);
     vga_text_ = false;
+    vga_gfx_ = false;
+    vga_chain4_ = false;
     vga_dirty_ = false;
     vga_frame_base_ = 0;
     vga_width_ = vga_height_ = 0;
@@ -901,6 +903,13 @@ VideoFrame Nv15::frame() const {
         }
         return {output_.data(), int(width_), int(height_), int(width_), scanout_revision_};
     }
+    if (vga_gfx_) {
+        if (vga_dirty_) {
+            const_cast<Nv15*>(this)->render_vga_graphics();
+            const_cast<Nv15*>(this)->vga_dirty_ = false;
+        }
+        return {vga_output_.data(), int(vga_width_), int(vga_height_), int(vga_width_), vga_revision_};
+    }
     if (vga_text_) {
         if (vga_dirty_) {
             const_cast<Nv15*>(this)->render_vga_text();
@@ -1410,6 +1419,9 @@ u32 Nv15::dac_color(u8 index) const {
 
 u8 Nv15::legacy_plane_byte(u32 offset) const {
     if (offset >= 0x20000u) return 0xffu;
+    if (seq_[0x04] & 0x08u) { // chain4: linear bytes at A0000
+        return offset < vram_.size() ? vram_[offset] : 0xffu;
+    }
     int plane;
     const u8 map = gfx_[0x02];
     if (map == 0x01u) plane = 0;
@@ -1417,21 +1429,27 @@ u8 Nv15::legacy_plane_byte(u32 offset) const {
     else if (map == 0x04u) plane = 2;
     else if (map == 0x08u) plane = 3;
     else plane = int(offset & 1u); // odd/even text addressing
-    const u32 addr = u32(plane) * 0x10000u + (offset >> 1);
+    const bool odd_even = (gfx_[0x06] & 0x02u) != 0;
+    const u32 addr = u32(plane) * 0x10000u + (odd_even ? (offset >> 1) : offset);
     return addr < vram_.size() ? vram_[addr] : 0xffu;
 }
 
 void Nv15::legacy_plane_write(u32 offset, u8 value) {
     if (offset >= 0x20000u) return;
+    if (seq_[0x04] & 0x08u) { // chain4: linear bytes at A0000
+        if (offset < vram_.size()) vram_[offset] = value;
+        return;
+    }
     const u8 map = gfx_[0x02];
     const u32 planes = (map == 0x01u || map == 0x02u || map == 0x04u || map == 0x08u)
                            ? (map == 0x01u ? 1u : map == 0x02u ? 2u : map == 0x04u ? 4u : 8u)
                            : ((offset & 1u) ? 2u : 1u);
     for (int p = 0; p < 4; ++p) {
         if (!(planes & (1u << p))) continue;
-        const u32 addr = u32(p) * 0x10000u + (offset >> 1);
+        const bool odd_even = (gfx_[0x06] & 0x02u) != 0;
+        const u32 addr = u32(p) * 0x10000u + (odd_even ? (offset >> 1) : offset);
         if (addr < vram_.size()) vram_[addr] = value;
-        if (p == 2 && (offset >> 1) < 0x10000u) font_loaded_ = true;
+        if (p == 2 && (odd_even ? (offset >> 1) : offset) < 0x10000u) font_loaded_ = true;
     }
 }
 
@@ -1538,9 +1556,16 @@ void Nv15::io_write8(u16 port, u8 value) {
 void Nv15::update_vga_mode() {
     const bool text = (attr_[0x10] & 0x01u) == 0;
     if (!text) {
+        const bool chain4 = (seq_[0x04] & 0x08u) != 0;
+        vga_chain4_ = chain4;
+        vga_width_ = chain4 ? 320u : 640u;
+        vga_height_ = chain4 ? 200u : 480u;
+        vga_gfx_ = true;
         vga_text_ = false;
+        vga_dirty_ = true;
         return;
     }
+    vga_gfx_ = false;
     switch (gfx_[0x06] & 0x0cu) {
     case 0x08u: vga_frame_base_ = 0x10000u; break; // GCR6 misc 10b: B0000h
     case 0x0cu: vga_frame_base_ = 0x18000u; break; // GCR6 misc 11b: B8000h
@@ -1597,6 +1622,39 @@ void Nv15::render_vga_text() {
                     vga_output_[std::size_t(py) * width + px] =
                         blink_visible ? color : bg;
                 }
+            }
+        }
+    }
+    ++vga_revision_;
+}
+
+void Nv15::render_vga_graphics() {
+    if (!vga_gfx_) return;
+    const u32 width = vga_width_;
+    const u32 height = vga_height_;
+    vga_output_.assign(std::size_t(width) * std::size_t(height), 0xff000000u);
+    if (vga_chain4_) {
+        // Packed 256-colour chain4 (mode 13h): bytes from A0000.
+        for (u32 y = 0; y < height; ++y) {
+            for (u32 x = 0; x < width; ++x) {
+                const u32 addr = y * width + x;
+                vga_output_[std::size_t(y) * width + x] =
+                    addr < vram_.size() ? dac_color(vram_[addr]) : 0xff000000u;
+            }
+        }
+    } else {
+        // Planar 16-colour 640x480 (mode 12h): four planes, bit planes.
+        for (u32 y = 0; y < height; ++y) {
+            const u32 off = y * (width / 8u);
+            for (u32 x = 0; x < width; ++x) {
+                const u32 byte = off + x / 8u;
+                const u32 bit = 7u - (x & 7u);
+                u32 idx = 0;
+                for (u32 p = 0; p < 4; ++p) {
+                    const u32 addr = p * 0x10000u + byte;
+                    if (addr < vram_.size() && (vram_[addr] & (1u << bit))) idx |= 1u << p;
+                }
+                vga_output_[std::size_t(y) * width + x] = dac_color(u8(idx));
             }
         }
     }

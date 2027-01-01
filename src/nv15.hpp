@@ -35,7 +35,7 @@ public:
 
     // VideoSource: the visible surface is the configured PGRAPH colour target.
     [[nodiscard]] VideoFrame frame() const override;
-    [[nodiscard]] bool output_active() const override { return output_active_ || vga_text_; }
+    [[nodiscard]] bool output_active() const override { return output_active_ || vga_text_ || vga_gfx_; }
 
     // PCI function and BAR windows.
     void on_bar_written(u8 index, u32 value, u32 size) override;
@@ -215,8 +215,11 @@ private:
     u8 dac_channel_ = 0;
     u8 pixel_mask_ = 0;
     bool retrace_toggle_ = false;
+    u8 feature_control_ = 0;
     bool font_loaded_ = false;
     bool vga_text_ = false;
+    bool vga_gfx_ = false;
+    bool vga_chain4_ = false;
     bool vga_dirty_ = false;
     u32 rom_font_base_ = 0xffffffffu;
     u32 vga_frame_base_ = 0;
@@ -231,6 +234,7 @@ private:
     static u32 locate_rom_font(const std::vector<u8>& rom);
     void update_vga_mode();
     void render_vga_text();
+    void render_vga_graphics();
 };
 
 // Synthetic demonstration scene built only from NV15 PGRAPH method writes and
