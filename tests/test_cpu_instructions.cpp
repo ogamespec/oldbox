@@ -157,6 +157,22 @@ TEST(cpu_shift_rotate_immediate) {
     }
 }
 
+TEST(cpu_shr_ax_imm4_real_mode) {
+    // The NV15 option ROM runs in real mode and prints decimal numbers with
+    // "C1 E8 04" (shr ax, 4) before dividing by 100; the 16-bit operand
+    // default of real-mode code must shrink AX.
+    CpuHarness h;
+    h.state().cr0 = 0x60000010u;
+    h.state().mode = oldbox::CpuMode::real;
+    h.set_r16(0, 0x0fffu);
+    h.emit(0xc1);
+    h.emit(0xe8);
+    h.emit(0x04);
+    h.halt();
+    h.run(4);
+    CHECK_EQ(h.r16(0), 0x00ffu);
+}
+
 TEST(cpu_bit_scan_and_bit_test) {
     for (int size : {2, 4}) {
         for (u32 v : {0u, 1u, 2u, 0x80u, 0x8000u, 0x80000000u, 0x12345678u}) {
