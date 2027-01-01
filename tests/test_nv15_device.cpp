@@ -234,6 +234,10 @@ TEST(nv15_vga_register_io) {
     nv15.io_write8(0x3ce, 0x06);
     nv15.io_write8(0x3cf, 0x0e);
     CHECK_EQ(nv15.io_read8(0x3cf), 0x0eu);
+    // CRTC aliases on the monochrome port pair (Award probes 3B4/3B5).
+    nv15.io_write8(0x3d4, 0x0f);
+    nv15.io_write8(0x3d5, 0xa5);
+    CHECK_EQ(nv15.io_read8(0x3b5), 0xa5u);
     // Attribute controller address/data flip-flop, reset by input status.
     nv15.io_write8(0x3c0, 0x10); // index
     nv15.io_write8(0x3c0, 0x0c); // data

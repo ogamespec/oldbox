@@ -1445,7 +1445,7 @@ u8 Nv15::io_read8(u16 port) {
     case 0x3c2: return (misc_output_ & 0x0eu); // IOAS bit0 is a colour strap: reads 0
     case 0x3cc: return (misc_output_ & 0x0eu); // bit0 strap = 0 -> colour card
     case 0x3c5: return seq_[seq_index_ & 0x1fu];
-    case 0x3d5: return crtc_[crtc_index_ & 0x1fu];
+    case 0x3d5: case 0x3b5: return crtc_[crtc_index_ & 0x1fu];
     case 0x3cf: return gfx_[gfx_index_ & 0x1fu];
     case 0x3c1: {
         const u8 v = attr_[attr_index_ & 0x1fu];
