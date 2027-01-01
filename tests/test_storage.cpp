@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cstring>
 #include <filesystem>
+#include <initializer_list>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -1153,7 +1154,7 @@ void bm_write_prd(Bus& bus, u32 base, std::initializer_list<std::pair<u32, u32>>
         bus.write8(off + 7, 0x00);
         off += 8;
     }
-    if (!regions.empty()) bus.write8(base + 8 * (regions.size() - 1) + 7, 0x80);
+    if (regions.size() != 0) bus.write8(base + 8 * (regions.size() - 1) + 7, 0x80);
 }
 
 // Steps 2-4 of 82371AB 9.4 "Operation": pointer set, status cleared, SSBM

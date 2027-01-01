@@ -134,9 +134,9 @@ With the register protocol in place the sequence on `win95-hdd.img` is:
    reset/E3h/chip-check sequence above; the PnP handler then registers the
    device (`INITCOMPLETESUCCESS = VSB16`).
 2. 93.8 s — mixer volumes E0h, switches 1Fh/15h/0Bh, gains 40h, AGC.
-3. 96.0 s — `41h 56h 22h` (22050 Hz), `C6h 00h 5Fh 05h`: 16-bit
+3. 96.0 s — `41h 56h 22h` (22050 Hz), `C6h 00h 5Fh 05h`: 8-bit mono
    auto-init DMA, 1375-frame blocks, the startup sound; 62 ms per block.
-4. 99.1 s — `C6h 20h FFh 3Fh`: 16-bit stereo auto-init, 8191-frame blocks
+4. 99.1 s — `C6h 20h FFh 3Fh`: 8-bit stereo auto-init, 8191-frame blocks
    (DirectSound primary buffer of the game), 371 ms per block.
 
 At every block boundary the driver writes 01h to mixer register 82h and
