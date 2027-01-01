@@ -717,6 +717,47 @@ TEST(machine_populates_award_primary_master_cmos) {
     CHECK_EQ(machine.cmos(0x2d), machine.ide().hdd_spt());
 }
 
+TEST(machine_populates_award_secondary_master_cmos) {
+    // Award keeps the secondary-master drive type in CMOS[1Bh] (the mirror of
+    // CMOS[19h] for the primary master).  A zero there makes the BIOS report
+    // the drive as "None", so esdi_506.pdr skips the secondary channel and the
+    // ATAPI CD-ROM never appears in Explorer.  Machine::reset() must declare
+    // the attached CD-ROM the same way it declares the primary HDD.
+    const std::string bios = find_asset("assets/bios/EP-ZXA.bin");
+    if (bios.empty()) {
+        std::printf("[ SKIP ] CD-ROM CMOS integration: BIOS image missing\n");
+        return;
+    }
+    // Minimal single-track ISO (2048-byte sectors) with an ISO9660 primary
+    // volume descriptor, enough for mount_cdrom() to recognise the image.
+    std::vector<u8> iso(20u * 2048, 0);
+    std::memcpy(iso.data() + 16 * 2048 + 1, "CD001", 5);
+    const std::filesystem::path cd = std::filesystem::path("temp") /
+        std::format("cdrom-cmos-{}.iso", std::chrono::steady_clock::now().time_since_epoch().count());
+    std::filesystem::create_directories(cd.parent_path());
+    write_file(cd.string(), iso);
+
+    SystemConfig cfg;
+    cfg.firmware.bios_path = bios;
+    cfg.storage.cdrom_path = cd.string();
+    cfg.headless = true;
+    cfg.no_sdl_audio = true;
+    cfg.audio.enabled = false;
+    cfg.video.voodoo_enabled = false;
+    Machine machine(cfg);
+    CHECK(machine.ide().cdrom_attached());
+    CHECK_EQ(machine.cmos(0x1b), 0x2eu);
+
+    // An NVRAM image written before the fix saved "None" (type 0):
+    // ensure_secondary_master_cmos() repairs it from the attached drive.
+    machine.set_cmos(0x1b, 0x00);
+    machine.ensure_secondary_master_cmos();
+    CHECK_EQ(machine.cmos(0x1b), 0x2eu);
+
+    std::error_code ec;
+    std::filesystem::remove(cd, ec);
+}
+
 TEST(machine_auto_cmos_entry_refreshes_stale_geometry) {
     // Award "Auto" drive entries (CMOS[19h] = 2Eh) re-detect the drive at
     // every POST and store the detected parameters.  An NVRAM image saved

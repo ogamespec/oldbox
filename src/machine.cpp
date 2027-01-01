@@ -584,6 +584,7 @@ void Machine::reset() {
     // Without this block Setup shows "Primary Master: None" and Save & Exit
     // stores type 0, so C: disappears even though the drive is attached.
     configure_primary_master_cmos(true);
+    configure_secondary_master_cmos(true);
     piix4_.rtc().refresh_checksum();
     s3_.reset();
     s3_.set_text_mode();
@@ -654,6 +655,22 @@ void Machine::configure_primary_master_cmos(bool force) {
     rtc.set_cmos(0x7e, u8(rtc.cmos(0x7e) | 0x10));
 }
 
+void Machine::configure_secondary_master_cmos(bool force) {
+    auto& rtc = piix4_.rtc();
+    if (!ide_.cdrom_attached()) {
+        if (force) rtc.set_cmos(0x1b, 0x00);
+        return;
+    }
+    // The secondary master carries the ATAPI CD-ROM.  Award keeps its drive
+    // type in CMOS[1Bh] (the mirror of CMOS[19h] for the primary master); the
+    // "user/auto" entry 2Eh marks the drive as present and auto-detected, so
+    // the POST identifies the ATAPI device the same way it does the primary
+    // HDD.  Without this, CMOS[1Bh] stays 0 ("None") and esdi_506.pdr never
+    // probes the secondary channel, so CDFS never registers the CD-ROM and no
+    // drive letter appears in Explorer.
+    rtc.set_cmos(0x1b, 0x2e);
+}
+
 void Machine::ensure_primary_master_cmos() {
     auto& rtc = piix4_.rtc();
     // Award's "Auto" drive entries (CMOS[19h] = 2Eh) re-detect the drive at
@@ -674,6 +691,11 @@ void Machine::ensure_primary_master_cmos() {
     }
     configure_primary_master_cmos(false);
     rtc.refresh_checksum();
+}
+
+void Machine::ensure_secondary_master_cmos() {
+    configure_secondary_master_cmos(false);
+    piix4_.rtc().refresh_checksum();
 }
 
 void Machine::ensure_floppy_cmos() {

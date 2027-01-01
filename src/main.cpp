@@ -141,6 +141,9 @@ int main(int argc, char** argv) {
         // primary-master entry: repair it from the attached drive so C:
         // does not disappear just because the image predates the fix.
         machine.ensure_primary_master_cmos();
+        // Same for the secondary-master (ATAPI CD-ROM) entry: a stored image
+        // that saved "None" must not hide the drive from esdi_506.pdr.
+        machine.ensure_secondary_master_cmos();
         machine.ensure_floppy_cmos();
         if (cli.config.demo == "voodoo") {
             auto* v = machine.voodoo();
