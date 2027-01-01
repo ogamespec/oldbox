@@ -38,9 +38,11 @@ MS-DOS, Windows 95/98 и DOS- и Windows-игры — без высокоуро�
   платы: PCI INTA# видео-слота — через вход PIRQA# и PIRQ-стеринг PIIX4, IRQ
   ISA-устройств (FDC, AWE64) и INTRQ IDE — через входы IRQ PIIX4. S3 Trio64
   (VGA, VBE, 2D-движок) и 3dfx Voodoo Graphics (SST-1: текстуры, Z/alpha,
-  LFB, swapbuffer). Опционально `--nv15` добавляет NVIDIA NV15 (GeForce2 GTS)
-  на шине AGP: PCI/BAR, AGP-окна, FIFO/PGRAPH-регистры и исполняемый
-  растеризатор с self-demo (пока без бинарного драйвера NVIDIA и T&L).
+   LFB, swapbuffer). Опционально `--nv15` делает NVIDIA NV15 (GeForce2 GTS)
+   единственным видеоадаптером (S3 Trio64 и Voodoo при этом вынимаются):
+   AGP-мост с VGA-стерингом, PCI/BAR, option ROM на C0000, legacy VGA-ядро
+   (текстовые режимы), FIFO/PGRAPH-регистры и исполняемый растеризатор с
+   self-demo (бинарный драйвер NVIDIA и T&L пока не работают).
 - **Звук.** Sound Blaster AWE64 Gold (SB16 DSP, CT1745, MPU-401, EMU8000),
   OPL3 и PC Speaker; CD-DA через CD-вход карты. Карта — устройство ISA Plug
   and Play: BIOS и Windows 95 определяют её по протоколу спецификации 1.0a
