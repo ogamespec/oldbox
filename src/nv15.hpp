@@ -228,6 +228,24 @@ private:
     u64 vga_revision_ = 0;
     std::vector<u32> vga_output_;
 
+    // DDC/EDID I2C slave on the CRT connector: the ROM drives SCL/SDA
+    // through CRTC 3Fh and senses SDA through CRTC 3Eh.
+    struct DdcEdid {
+        bool scl_ = true;     // last level written by the host (CRTC 3F bit5)
+        bool sda_host_ = true; // host-driven SDA (CRTC 3F bit4)
+        bool sda_slave_ = true; // monitor-driven SDA (released = 1)
+        bool started_ = false;
+        u8 shifter_ = 0;
+        u8 bits_left_ = 0;
+        bool is_read_ = false;
+        bool addressed_ = false;
+        bool ack_pending_ = false;
+        u16 edid_pos_ = 0;
+        std::array<u8, 128> edid_{};
+        void host_write(u8 v);
+        [[nodiscard]] u8 readback() const;
+    } ddc_;
+
     u8 legacy_plane_byte(u32 offset) const;
     void legacy_plane_write(u32 offset, u8 value);
     [[nodiscard]] u32 dac_color(u8 index) const;

@@ -281,6 +281,32 @@ TEST(nv15_vga_register_io) {
     nv15.io_write8(0x3c9, 0x00);
     nv15.io_write8(0x3c9, 0x00);
     CHECK_EQ(nv15.io_read8(0x3c2) & 0x10u, 0x00u);
+    // DDC/EDID: the BIOS bit-bangs I2C through CRTC 3Fh (write) and 3Eh
+    // (read) and finds an EDID monitor at 7-bit address 50h (A0h).
+    auto ddc_bit = [&](u8 bit) { // clock one address/data bit in
+        nv15.io_write8(0x3d4, 0x3f);
+        nv15.io_write8(0x3d5, u8(0x01u | (bit ? 0x10u : 0u))); // SCL=0, SDA=bit
+        nv15.io_write8(0x3d5, u8(0x01u | (bit ? 0x10u : 0u) | 0x20u)); // SCL=1
+    };
+    auto ddc_readbit = [&]() -> u8 { // readback of the SDA line
+        nv15.io_write8(0x3d4, 0x3e);
+        return nv15.io_read8(0x3d5) & 0x08u;
+    };
+    nv15.io_write8(0x3d4, 0x3f); nv15.io_write8(0x3d5, 0x31); // enable, SCL/SDA high
+    nv15.io_write8(0x3d5, 0x21); // START: SDA low while SCL high
+    for (u8 b : {1u, 0u, 1u, 0u, 0u, 0u, 0u, 1u}) ddc_bit(b); // 1010 0001 = A1 read
+    nv15.io_write8(0x3d5, 0x11); // SCL low, SDA released
+    nv15.io_write8(0x3d5, 0x31); // ACK clock: host releases SDA, SCL high
+    CHECK_EQ(ddc_readbit(), 0x00u); // monitor pulls SDA low -> ACK
+    // EDID byte 0 is 00h (all zero bits); byte 1 is FFh (all one bits).
+    for (int i = 0; i < 8; ++i) ddc_bit(1); // clock out EDID[0]
+    for (int i = 0; i < 8; ++i) { ddc_bit(1); CHECK_EQ(ddc_readbit(), 0x08u); } // EDID[1] = FFh
+    // Probe a different address: 1010 0111 = A7 -> NACK (line stays high).
+    nv15.io_write8(0x3d5, 0x21);
+    for (u8 b : {1u, 0u, 1u, 0u, 0u, 1u, 1u, 1u}) ddc_bit(b);
+    nv15.io_write8(0x3d5, 0x11); nv15.io_write8(0x3d5, 0x31);
+    CHECK_EQ(ddc_readbit(), 0x08u); // no ACK from a non-EDID address
+    nv15.io_write8(0x3d5, 0x01); nv15.io_write8(0x3d5, 0x21); nv15.io_write8(0x3d5, 0x31); // STOP
     // Legacy VGA aperture: text-mode odd/even plane addressing.
     nv15.io_write8(0x3c4, 0x02);
     nv15.io_write8(0x3c5, 0x03); // map mask: planes 0 and 1

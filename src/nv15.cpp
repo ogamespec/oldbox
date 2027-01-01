@@ -201,6 +201,26 @@ Nv15::Nv15(Bus& bus, u32 memory_mb)
     cfg_[0x2d] = 0x10;
     cfg_[0x2e] = 0x00;
     cfg_[0x2f] = 0x00;
+    // EDID 1.3 for an analogue 1024x768 CRT on the VGA connector (I2C A0h).
+    {
+        u8* e = ddc_.edid_.data();
+        const u8 head[64] = {
+            0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00, // header
+            0x82, 0x3e, 0xfd, 0x15, 0x01, 0x00, 0x00, 0x00, // "OLB" 0x15FD
+            0x01, 0x0a, 0x01, 0x03, 0x6e, 0x22, 0x1b, 0x78, // week 1, 2010, v1.3, 34x27 cm
+            0xea, 0x0a, 0x05, 0x8f, 0x55, 0x50, 0x99, 0x27, // DPMS, chromaticity
+            0x27, 0x50, 0x54, 0x21, 0x08, 0x00, 0x81, 0x80, // established + standard timings
+            0x81, 0x40, 0x81, 0x8f, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x64, 0x19, 0x00, 0x40, 0x41, 0x00, 0x26, 0x30, // DTD: 65.00 MHz 1024x768
+        };
+        std::memcpy(e, head, sizeof(head));
+        const u8 dtd_tail[10] = {0x18, 0x88, 0x36, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x18};
+        std::memcpy(e + 62, dtd_tail, sizeof(dtd_tail)); // DTD1 bytes 8..17
+        u8 sum = 0;
+        for (u32 i = 0; i < 127; ++i) sum = u8(sum + e[i]);
+        e[127] = u8(0u - sum);
+    }
     reset();
 }
 
@@ -245,6 +265,10 @@ void Nv15::reset() {
     vga_frame_base_ = 0;
     vga_width_ = vga_height_ = 0;
     vga_output_.clear();
+    ddc_.scl_ = ddc_.sda_host_ = ddc_.sda_slave_ = true;
+    ddc_.started_ = ddc_.addressed_ = ddc_.is_read_ = ddc_.ack_pending_ = false;
+    ddc_.shifter_ = ddc_.bits_left_ = 0;
+    ddc_.edid_pos_ = 0;
     // Power-on VGA defaults: 80x25 colour text, 9-dot font, B8000h, blink.
     // MISC bit0 = IOAS: 0 selects the colour address set (3B4/3BA); the real
     // ROM reads 3CC before programming and treats bit0=1 as a monochrome
@@ -1427,6 +1451,69 @@ bool Nv15::monitor_sense() const {
     return (dac_[0] >> 8) >= 0x20u;
 }
 
+// DDC (I2C) slave on the CRT connector.  The VGA BIOS bit-bangs the bus
+// through CRTC 3Fh (write: bit0 enable, bit4 SDA, bit5 SCL) and senses SDA
+// through CRTC 3Eh bit 3 (wired-AND of the host line and the monitor's
+// line).  The monitor is a standard EDID 1.3 device at I2C address A0h
+// advertising a 1024x768 CRT, so the BIOS's DDC probe finds it.
+void Nv15::DdcEdid::host_write(u8 v) {
+    const bool scl = (v & 0x20u) != 0;
+    const bool sda = (v & 0x10u) != 0;
+    const bool scl_rising = scl && !scl_;
+    const bool sda_falling = !sda && sda_host_;
+    if (std::getenv("OLDBOX_DDC_TRACE"))
+        std::fprintf(stderr, "DDC wr %02x scl%d sda%d rising%d fall%d started%d bits%d\n",
+                     v, scl, sda, scl_rising, sda_falling, started_, bits_left_);
+    if (scl && sda_falling) { // START (or repeated START)
+        started_ = true; bits_left_ = 8; shifter_ = 0;
+        addressed_ = false; is_read_ = false; edid_pos_ = 0;
+        ack_pending_ = false; sda_slave_ = true;
+    } else if (scl_rising && started_) {
+        if (ack_pending_) { // ACK clock for the address byte
+            if (addressed_) { sda_slave_ = false; bits_left_ = 8; }
+            else { sda_slave_ = true; started_ = false; } // NACK and park
+            ack_pending_ = false;
+        } else if (!addressed_) {
+            if (bits_left_ > 0) {
+                --bits_left_;
+                shifter_ = u8((shifter_ << 1) | (sda ? 1u : 0u));
+                if (bits_left_ == 0) {
+                    const u8 addr = u8(shifter_ >> 1);
+                    is_read_ = (shifter_ & 1u) != 0;
+                    addressed_ = (addr == 0x50u); // EDID device at 7-bit 50h
+                    ack_pending_ = true;
+                }
+            }
+        } else if (is_read_) {
+            if (bits_left_ > 0) { // drive one EDID bit while SCL rises
+                const u8 byte = edid_[std::min<u16>(edid_pos_, u16(127))];
+                sda_slave_ = ((byte >> (bits_left_ - 1u)) & 1u) != 0u;
+                --bits_left_;
+            } else { // host-ACK clock: release, then advance to the next byte
+                sda_slave_ = true;
+                bits_left_ = 8;
+                ++edid_pos_;
+            }
+        } else { // host writes (EDID address): ACK every byte
+            sda_slave_ = false;
+        }
+    } else if (scl_rising && !started_) {
+        sda_slave_ = true;
+    } else if (scl && !sda_falling && sda && !sda_host_) {
+        // STOP condition: host raises SDA while SCL is high.
+        started_ = false; addressed_ = false; sda_slave_ = true;
+    }
+    scl_ = scl; sda_host_ = sda;
+}
+
+u8 Nv15::DdcEdid::readback() const {
+    // CRTC 3Eh: bit2 = SCL, bit3 = SDA (wired-AND of host and monitor lines).
+    u8 v = 0;
+    if (scl_) v |= 0x04u;
+    if (sda_host_ && sda_slave_) v |= 0x08u;
+    return v;
+}
+
 u8 Nv15::legacy_plane_byte(u32 offset) const {
     if (offset >= 0x20000u) return 0xffu;
     if (seq_[0x04] & 0x08u) { // chain4: linear bytes at A0000
@@ -1478,7 +1565,9 @@ u8 Nv15::io_read8(u16 port) {
     case 0x3c2: return (misc_output_ & 0x0eu) | 0x01u | (monitor_sense() ? 0x10u : 0x00u);
     case 0x3cc: return (misc_output_ & 0x0eu) | 0x01u;
     case 0x3c5: return seq_[seq_index_ & 0x1fu];
-    case 0x3d5: case 0x3b5: return crtc_[crtc_index_];
+    case 0x3d5: case 0x3b5:
+        if (crtc_index_ == 0x3e) { crtc_[0x3e] = ddc_.readback(); return crtc_[0x3e]; }
+        return crtc_[crtc_index_];
     case 0x3cf: return gfx_[gfx_index_ & 0x1fu];
     case 0x3c1: {
         const u8 v = attr_[attr_index_ & 0x1fu];
@@ -1530,6 +1619,7 @@ void Nv15::io_write8(u16 port, u8 value) {
         return;
     case 0x3d4: case 0x3b4: crtc_index_ = value; return;
     case 0x3d5: case 0x3b5:
+        if (crtc_index_ == 0x3f) { ddc_.host_write(value); crtc_[0x3f] = value; return; }
         crtc_[crtc_index_] = value;
         if (std::getenv("OLDBOX_CRTC_TRACE"))
             std::fprintf(stderr, "CRTC wr %02x = %02x\n", crtc_index_, value);
