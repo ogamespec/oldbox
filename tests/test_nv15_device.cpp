@@ -238,6 +238,18 @@ TEST(nv15_vga_register_io) {
     nv15.io_write8(0x3d4, 0x0f);
     nv15.io_write8(0x3d5, 0xa5);
     CHECK_EQ(nv15.io_read8(0x3b5), 0xa5u);
+    // NV15 CRTC extension registers (flat panel): no aliasing onto 0x08/0x13.
+    nv15.io_write8(0x3d4, 0x08);
+    nv15.io_write8(0x3d5, 0x00);
+    nv15.io_write8(0x3d4, 0x28);
+    nv15.io_write8(0x3d5, 0x88);
+    CHECK_EQ(nv15.io_read8(0x3d5), 0x88u);
+    nv15.io_write8(0x3d4, 0x08);
+    CHECK_EQ(nv15.io_read8(0x3d5), 0x00u); // CR08 untouched by the CR28 write
+    nv15.io_write8(0x3d4, 0x33);
+    nv15.io_write8(0x3d5, 0x03);
+    nv15.io_write8(0x3d4, 0x33);
+    CHECK_EQ(nv15.io_read8(0x3d5), 0x03u);
     // Attribute controller address/data flip-flop, reset by input status.
     nv15.io_write8(0x3c0, 0x10); // index
     nv15.io_write8(0x3c0, 0x0c); // data
