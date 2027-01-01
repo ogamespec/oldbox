@@ -16,6 +16,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <initializer_list>
+#include <string_view>
 
 namespace oldbox {
 namespace {
@@ -75,17 +78,12 @@ const std::array<float, 64>& fm_decim_fir() {
 
 Awe64::Awe64(Bus& bus, Dma& dma, const AudioConfig& cfg, u32 cpu_mhz, IrqFn irq)
     : bus_(bus), dma_(dma), cfg_(cfg), cpu_mhz_(cpu_mhz ? cpu_mhz : 233), irq_(std::move(irq)) {
-    bus_.map_io(cfg_.sb_base, 0x10, this, "Sound Blaster 16");
-    bus_.map_io(u16(cfg_.sb_base + 0x400), 4, this, "EMU8000 Data0");
-    bus_.map_io(u16(cfg_.sb_base + 0x800), 4, this, "EMU8000 Data1/2");
-    bus_.map_io(u16(cfg_.sb_base + 0xc00), 4, this, "EMU8000 Data3/Pointer");
-    bus_.map_io(cfg_.mpu_base, 2, this, "MPU-401");
-    bus_.map_io(0x388, 4, this, "OPL3");
     opl3_.set_cpu_mhz(cpu_mhz_);
     // FM synthesizes at twice the internal rate and is decimated by an FIR
     // low-pass in render_fm_block(); see the fm_os_* members in awe64.hpp.
     opl3_.set_sample_rate(u32(kInternalRate) * 2);
-    reset_mixer();
+    build_serial_identifier();
+    build_resource_data();
     reset();
     // The AWE64 Gold ROM dump is not available; use the 1 MiB E-mu GM
     // SoundFont shipped with the project.  A relative path is enough for
@@ -100,39 +98,90 @@ Awe64::Awe64(Bus& bus, Dma& dma, const AudioConfig& cfg, u32 cpu_mhz, IrqFn irq)
 }
 
 Awe64::~Awe64() {
-    bus_.unmap_io(cfg_.sb_base, 0x10);
-    bus_.unmap_io(u16(cfg_.sb_base + 0x400), 4);
-    bus_.unmap_io(u16(cfg_.sb_base + 0x800), 4);
-    bus_.unmap_io(u16(cfg_.sb_base + 0xc00), 4);
-    bus_.unmap_io(cfg_.mpu_base, 2);
-    bus_.unmap_io(0x388, 4);
+    unmap_decode();
+    // Diagnostic dump of the PnP register journal (see pnp_journal()).
+    if (const char* path = std::getenv("OLDBOX_PNP_JOURNAL"); path && *path) {
+        if (FILE* f = std::fopen(path, "w")) {
+            const u32 count = std::min<u32>(pnp_log_ring_, u32(pnp_log_.size()));
+            for (u32 i = 0; i < count; ++i) {
+                const u32 k = (pnp_log_ring_ - count + i) % u32(pnp_log_.size());
+                const auto& e = pnp_log_[k];
+                std::fprintf(f, "%10.3f %c %02X=%02X LD%u\n", pnp_log_time_[k], e[0], e[1], e[2], e[3]);
+            }
+            std::fclose(f);
+        }
+    }
+    if (const char* path = std::getenv("OLDBOX_SB_JOURNAL"); path && *path) {
+        if (FILE* f = std::fopen(path, "w")) {
+            const u32 count = std::min<u32>(sb_log_ring_, u32(sb_log_.size()));
+            for (u32 i = 0; i < count; ++i) {
+                const u32 k = (sb_log_ring_ - count + i) % u32(sb_log_.size());
+                std::fprintf(f, "%10.3f %c %03X=%02X  x%u\n", sb_log_time_[k], sb_log_[k][0],
+                             unsigned(sb_log_[k][1]) | (unsigned(sb_log_[k][2]) << 8), sb_log_[k][3],
+                             sb_log_count_[k]);
+            }
+            std::fclose(f);
+        }
+    }
+}
+
+void Awe64::sb_journal(char op, u16 port, u8 value) {
+    const std::array<u8, 4> entry = {u8(op), u8(port), u8(port >> 8), value};
+    // A driver polling one register thousands of times is one line: the
+    // journal counts consecutive identical accesses instead of storing them.
+    if (sb_log_ring_ != 0) {
+        const u32 last = (sb_log_ring_ - 1) % u32(sb_log_.size());
+        if (sb_log_[last] == entry) {
+            ++sb_log_count_[last];
+            return;
+        }
+    }
+    const u32 k = sb_log_ring_ % u32(sb_log_.size());
+    sb_log_[k] = entry;
+    sb_log_count_[k] = 1;
+    sb_log_time_[k] = emulated_seconds();
+    ++sb_log_ring_;
+}
+
+bool Awe64::device_window(u16 port) const {
+    const PnpLogicalDevice& audio = pnp_ld_[0];
+    if (audio.active && eff_sb_base_ && port_in_range(port, eff_sb_base_, 0x10)) return true;
+    if (audio.active && eff_mpu_base_ && port_in_range(port, eff_mpu_base_, 2)) return true;
+    if (audio.active && eff_fm_base_ && port_in_range(port, eff_fm_base_, 4)) return true;
+    u16 emu_off = 0;
+    if (emu_window_offset(port, emu_off)) return true;
+    if (pnp_ld_[2].active && eff_3d_base_ && port == eff_3d_base_) return true;
+    return pnp_ld_[3].active && eff_game_base_ && port_in_range(port, eff_game_base_, 8);
+}
+
+void Awe64::pnp_journal(char op, u8 index, u8 value) {
+    pnp_log_[pnp_log_ring_ % pnp_log_.size()] = {u8(op), index, value, u8(pnp_ld_number_)};
+    pnp_log_time_[pnp_log_ring_ % pnp_log_time_.size()] = emulated_seconds();
+    ++pnp_log_ring_;
 }
 
 void Awe64::reset_mixer() {
     mixer_.fill(0);
-    // CT1745 compatibility registers.
-    mixer_[0x04] = 0xcc;
-    mixer_[0x0a] = 0x00;
-    mixer_[0x22] = 0xcc;
-    mixer_[0x26] = 0xcc;
+    // Fine-grained controls of figure 4-3 (Sound Blaster Hardware
+    // Programming Guide, "CT1745 Mixer"): the 32-level volumes of registers
+    // 30h-3Ah live in bits 7-3, the PC-speaker volume (3Bh) and the gains
+    // (3Fh-42h) in bits 7-6, treble/bass (44h-47h) in bits 7-4, the switch
+    // registers are right-aligned.  The CT1745 reset value is 24/31 (-14 dB)
+    // for the main paths, but DOS software (Megafortress predates the SB16)
+    // never programs the mixer and real installations normally leave it at
+    // 0 dB via the Creative mixer utility.  Boot at full scale so OPL3 music
+    // is audible without a separate mixer setup.
+    mixer_[0x30] = 0xf8;
+    mixer_[0x31] = 0xf8;
+    mixer_[0x32] = 0xf8;
+    mixer_[0x33] = 0xf8;
+    mixer_[0x34] = 0xf8;
+    mixer_[0x35] = 0xf8;
     // CD audio is an analog input from the drive's 4-pin cable.  Boot it at
     // 0 dB as well: DOS games often start a CD track without programming the
     // mixer, and a real installation leaves the Creative mixer at full scale.
-    mixer_[0x28] = 0xcc;
-    mixer_[0x2e] = 0x00;
-    // Fine-grained 5-bit controls.  The CT1745 reset value is 24/31
-    // (-14 dB) for the main paths, but DOS software (Megafortress predates
-    // the SB16) never programs the mixer and real installations normally
-    // leave it at 0 dB via the Creative mixer utility.  Boot at full scale
-    // so OPL3 music is audible without a separate mixer setup.
-    mixer_[0x30] = 0x1f;
-    mixer_[0x31] = 0x1f;
-    mixer_[0x32] = 0x1f;
-    mixer_[0x33] = 0x1f;
-    mixer_[0x34] = 0x1f;
-    mixer_[0x35] = 0x1f;
-    mixer_[0x36] = 0x1f; // CD input L
-    mixer_[0x37] = 0x1f; // CD input R
+    mixer_[0x36] = 0xf8; // CD input L
+    mixer_[0x37] = 0xf8; // CD input R
     mixer_[0x38] = 0x00;
     mixer_[0x39] = 0x00;
     mixer_[0x3a] = 0x00;
@@ -145,46 +194,53 @@ void Awe64::reset_mixer() {
     mixer_[0x41] = 0x00;
     mixer_[0x42] = 0x00;
     mixer_[0x43] = 0x00;
-    mixer_[0x44] = 0x08;
-    mixer_[0x45] = 0x08;
-    mixer_[0x46] = 0x08;
-    mixer_[0x47] = 0x08;
+    mixer_[0x44] = 0x80;
+    mixer_[0x45] = 0x80;
+    mixer_[0x46] = 0x80;
+    mixer_[0x47] = 0x80;
 
-    u8 irq_bits = 0;
-    switch (cfg_.irq) {
-    case 2: irq_bits = 0x01; break;
-    case 5: irq_bits = 0x02; break;
-    case 7: irq_bits = 0x04; break;
-    case 10: irq_bits = 0x08; break;
-    default: irq_bits = 0x02; break;
-    }
-    const auto dma_bit = [](u8 ch) -> u8 {
-        switch (ch) {
-        case 0: return 0x01;
-        case 1: return 0x02;
-        case 3: return 0x08;
-        case 5: return 0x20;
-        case 6: return 0x40;
-        case 7: return 0x80;
-        default: return 0x02;
-        }
-    };
-    mixer_[0x80] = irq_bits;
-    mixer_[0x81] = u8(dma_bit(cfg_.dma8) | dma_bit(cfg_.dma16));
+    // The CT1745 interrupt/DMA view reports the card's current wiring.  On
+    // the PnP board this is set by the configuration EEPROM (logical device
+    // 0 registers); the registers themselves are read-only for software
+    // (see mixer_write).
+    refresh_pnp_mixer_view();
     mixer_[0x82] = 0;
     refresh_mixer_gains();
 }
 
 void Awe64::reset() {
     stop_dma();
+    // RESET_DRV: enter Wait for Key with CSN 0, reload the power-up
+    // resources from the configuration EEPROM and make the READ_DATA port
+    // uninitialized (spec sections 4.3/4.4).  The PnP engine runs before
+    // the DSP/mixer reset so the mixer reports the restored wiring.
+    pnp_state_ = PnpState::wait_for_key;
+    pnp_key_lfsr_ = 0x6a;
+    pnp_key_bytes_ = 0;
+    pnp_csn_ = 0;
+    pnp_read_base_ = 0;
+    pnp_ld_number_ = 0;
+    pnp_serial_pos_ = 0;
+    pnp_iso_bit_ = 0;
+    pnp_iso_pair_ = false;
+    pnp_iso_lfsr_ = 0x6a;
+    pnp_load_power_up();
+    apply_decode();
     reset_mixer();
     mixer_index_ = 0;
     if (irq_pending_) {
         irq_pending_ = false;
-        if (irq_) irq_(cfg_.irq, false);
+        if (irq_) irq_(eff_irq_, false);
     }
     irq_source_ = 0;
     dsp_reset();
+    // Power-up contents of the 0Fh/0Eh/F9h register file (dsp_execute).
+    dsp_regs_.fill(0x00);
+    dsp_regs_[0x09] = 0xf8;
+    dsp_f9_.fill(0x00);
+    dsp_f9_[0x0e] = 0xff;
+    dsp_f9_[0x0f] = 0x07;
+    dsp_f9_[0x37] = 0x38;
     emu_.reset();
     sample_rate_ = 22050;
     sample_counter_ = 0;
@@ -255,6 +311,7 @@ void Awe64::reset() {
 }
 
 void Awe64::dsp_reset() {
+    ++dsp_resets_;
     stop_dma();
     reset_state_ = 0;
     dsp_ready_ = true;
@@ -309,9 +366,15 @@ void Awe64::dsp_write(u8 value) {
     if (dsp_command_ == 0) {
         dsp_command_ = value;
         dsp_params_.clear();
+        // Trace ring of the last commands (diagnostics: what the driver sent)
+        last_cmds_[cmd_ring_ % 16] = value;
+        ++cmd_ring_;
         u8 need = 0;
-        if (value == 0x10 || value == 0x40) {
+        if (value == 0x10 || value == 0x40 || value == 0x0f || value == 0xf9) {
             need = 1;
+        } else if (value == 0x0e) {
+            // 0Eh rr vv: register write (two parameters).
+            need = 2;
         } else if (value == 0x14 || value == 0x16 || value == 0x17 || value == 0x24 ||
                    value == 0x74 || value == 0x75 || value == 0x76 || value == 0x77 ||
                    value == 0x41 || value == 0x42 || value == 0x48 || value == 0x80) {
@@ -449,6 +512,39 @@ void Awe64::dsp_execute() {
         dsp_queue(dsp_version_major_);
         dsp_queue(dsp_version_minor_);
         break;
+    case 0xe3:
+        // DSP copyright string.  Not in the Sound Blaster Hardware
+        // Programming Guide; the Creative AWE64 Gold driver (SB16.VXD on the
+        // AWE64G CD) sends E3h right after the E1h version check and polls
+        // 2xEh for the reply, with the string it expects embedded in the
+        // driver at offset 53604.  Without the reply the driver polls the
+        // data-available status 512 times, reports "Dynamic init success" and
+        // never exposes the wave device (traced with OLDBOX_SB_JOURNAL).
+        for (const char c : std::string_view("COPYRIGHT (C) CREATIVE TECHNOLOGY LTD, 1992."))
+            dsp_queue(u8(c));
+        dsp_queue(0x00);  // NUL terminator: the driver polls one byte past the text
+        break;
+    case 0x0f: // read register rr (evidence: the comment at case 0xf9)
+        dsp_queue(dsp_regs_[p(0)]);
+        break;
+    case 0x0e: // write register rr = vv
+        dsp_regs_[p(0)] = p(1);
+        break;
+    case 0xf9:
+        // Read-only table behind F9h rr.  Neither this nor 0Fh rr / 0Eh rr vv
+        // is in the Sound Blaster Hardware Programming Guide; the evidence is
+        // Creative's own AWE64 Gold driver (SB16.VXD on the AWE64G CD,
+        // disassembled from the loaded image).  Its DSP reset reads 0Fh 05h
+        // and writes the value back with bits 0-1 set; its device init ends
+        // with a chip check that answers 0Fh 09h with F8h and then F9h with
+        // 0Eh, 0Fh, 0Bh, 23h, 24h, 2Bh, 2Ch, 2Dh, 37h expecting FFh, 07h, six
+        // times 00h and 38h.  On any mismatch (or a timeout) the PnP config
+        // handler removes the device and returns CONFIGMG error 13h: Windows
+        // then loads neither sb16snd.drv nor sbfm.drv, which is exactly what
+        // the journal showed before this table existed.  0Fh 06h/08h/10h/83h
+        // are read-modify-written by the same driver and need only storage.
+        dsp_queue(dsp_f9_[p(0)]);
+        break;
     case 0x30: // MIDI input, polling
         sb_midi_in_ = true;
         break;
@@ -549,7 +645,7 @@ void Awe64::start_dma(u32 addr, u32 len, u8 mode) {
     dma_record_ = (mode & 0x80) != 0;
     dma_stereo_ = (mode & 0x04) != 0;
     dma_signed_ = (mode & 0x08) != 0;
-    dma_channel_ = dma16_ ? cfg_.dma16 : cfg_.dma8;
+    dma_channel_ = dma16_ ? eff_dma16_ : eff_dma8_;
     dma_word_channel_ = dma16_ && dma_channel_ >= 4;
     if (rate_from_tc_) {
         const u32 divisor = 65536u - (u32(dsp_time_constant_) << 8);
@@ -569,6 +665,7 @@ void Awe64::start_dma(u32 addr, u32 len, u8 mode) {
     dma_cur_l_ = dma_cur_r_ = 0;
     dma_paused_ = false;
     dma_running_ = true;
+    ++dma_starts_;
     dma_exit_auto_ = false;
     dma_.acknowledge(dma_channel_);
     dma_.set_dreq(dma_channel_, true);
@@ -851,7 +948,7 @@ void Awe64::update_irq() {
     const bool pending = irq_source_ != 0;
     if (pending != irq_pending_) {
         irq_pending_ = pending;
-        if (irq_) irq_(cfg_.irq, pending);
+        if (irq_) irq_(eff_irq_, pending);
     }
 }
 
@@ -860,12 +957,14 @@ u8 Awe64::mixer_read(u8 reg) const {
     // 0x04/0x22/0x26/0x28/0x2E and 0x0A are compatibility views of the
     // fine 5-bit controls, not independent registers.
     switch (reg) {
-    case 0x04: return u8(((mixer_[0x32] >> 1) << 4) | (mixer_[0x33] >> 1));
-    case 0x22: return u8(((mixer_[0x30] >> 1) << 4) | (mixer_[0x31] >> 1));
-    case 0x26: return u8(((mixer_[0x34] >> 1) << 4) | (mixer_[0x35] >> 1));
-    case 0x28: return u8(((mixer_[0x36] >> 1) << 4) | (mixer_[0x37] >> 1));
-    case 0x2E: return u8(((mixer_[0x38] >> 1) << 4) | (mixer_[0x39] >> 1));
-    case 0x0A: return u8((u32(mixer_[0x3A]) * 7u + 15u) / 31u);
+    // The 4-bit level is the upper half of the 5-bit one (bits 7-4 of the
+    // fine register), so no scaling is involved.
+    case 0x04: return u8((mixer_[0x32] & 0xf0) | (mixer_[0x33] >> 4));
+    case 0x22: return u8((mixer_[0x30] & 0xf0) | (mixer_[0x31] >> 4));
+    case 0x26: return u8((mixer_[0x34] & 0xf0) | (mixer_[0x35] >> 4));
+    case 0x28: return u8((mixer_[0x36] & 0xf0) | (mixer_[0x37] >> 4));
+    case 0x2E: return u8((mixer_[0x38] & 0xf0) | (mixer_[0x39] >> 4));
+    case 0x0A: return u8((u32(mixer_[0x3A] >> 3) * 7u + 15u) / 31u);
     default: return mixer_[reg];
     }
 }
@@ -880,66 +979,42 @@ void Awe64::mixer_write(u8 reg, u8 value) {
         break; // AWE64 is a PnP board: IRQ/DMA setup is read-only
     case 0x82:
         break; // interrupt status is read-only
+    // CT1345-compatible registers are views of the fine controls (guide
+    // section "Registers 0x04, 0x0A, 0x22, 0x26, 0x28, 0x2E"): a write lands
+    // in bits 7-3 of the paired 32-level registers.
     case 0x04:
-        mixer_[0x04] = value & 0xff;
-        mixer_[0x32] = (value >> 4) & 0x0f;
-        mixer_[0x33] = value & 0x0f;
-        mixer_[0x32] = u8(mixer_[0x32] << 1);
-        mixer_[0x33] = u8(mixer_[0x33] << 1);
+        mixer_[0x32] = value & 0xf0;
+        mixer_[0x33] = u8((value & 0x0f) << 4);
         break;
     case 0x22:
-        mixer_[0x22] = value & 0xff;
-        mixer_[0x30] = u8(((value >> 4) & 0x0f) << 1);
-        mixer_[0x31] = u8((value & 0x0f) << 1);
+        mixer_[0x30] = value & 0xf0;
+        mixer_[0x31] = u8((value & 0x0f) << 4);
         break;
     case 0x26:
-        mixer_[0x26] = value & 0xff;
-        mixer_[0x34] = u8(((value >> 4) & 0x0f) << 1);
-        mixer_[0x35] = u8((value & 0x0f) << 1);
+        mixer_[0x34] = value & 0xf0;
+        mixer_[0x35] = u8((value & 0x0f) << 4);
         break;
     case 0x28:
-        mixer_[0x28] = value & 0xff;
-        mixer_[0x36] = u8(((value >> 4) & 0x0f) << 1);
-        mixer_[0x37] = u8((value & 0x0f) << 1);
+        mixer_[0x36] = value & 0xf0;
+        mixer_[0x37] = u8((value & 0x0f) << 4);
         break;
     case 0x2E:
-        mixer_[0x2E] = value & 0xff;
-        mixer_[0x38] = u8(((value >> 4) & 0x0f) << 1);
-        mixer_[0x39] = u8((value & 0x0f) << 1);
+        mixer_[0x38] = value & 0xf0;
+        mixer_[0x39] = u8((value & 0x0f) << 4);
         break;
     case 0x0A:
-        mixer_[0x0A] = value & 0x07;
-        mixer_[0x3A] = u8((u32(value & 0x07) * 31u + 3u) / 7u);
+        mixer_[0x3A] = u8(((u32(value & 0x07) * 31u + 3u) / 7u) << 3);
         break;
-    case 0x30: case 0x31:
-        mixer_[reg] = value & 0x1f;
-        mixer_[0x22] = u8(((mixer_[0x30] >> 1) << 4) | (mixer_[0x31] >> 1));
+    case 0x30: case 0x31: case 0x32: case 0x33: case 0x34: case 0x35:
+    case 0x36: case 0x37: case 0x38: case 0x39: case 0x3A:
+        mixer_[reg] = value & 0xf8;
         break;
-    case 0x32: case 0x33:
-        mixer_[reg] = value & 0x1f;
-        mixer_[0x04] = u8(((mixer_[0x32] >> 1) << 4) | (mixer_[0x33] >> 1));
-        break;
-    case 0x34: case 0x35:
-        mixer_[reg] = value & 0x1f;
-        mixer_[0x26] = u8(((mixer_[0x34] >> 1) << 4) | (mixer_[0x35] >> 1));
-        break;
-    case 0x36: case 0x37:
-        mixer_[reg] = value & 0x1f;
-        mixer_[0x28] = u8(((mixer_[0x36] >> 1) << 4) | (mixer_[0x37] >> 1));
-        break;
-    case 0x38: case 0x39:
-        mixer_[reg] = value & 0x1f;
-        mixer_[0x2E] = u8(((mixer_[0x38] >> 1) << 4) | (mixer_[0x39] >> 1));
-        break;
-    case 0x3A:
-        mixer_[0x3A] = value & 0x1f;
-        mixer_[0x0A] = u8((u32(mixer_[0x3A]) * 7u + 15u) / 31u);
-        break;
-    case 0x3B: mixer_[reg] = value & 0x03; break;
-    case 0x3C: case 0x3D: case 0x3E: mixer_[reg] = value & 0x7f; break;
-    case 0x3F: case 0x40: case 0x41: case 0x42: mixer_[reg] = value & 0x03; break;
+    case 0x3B: mixer_[reg] = value & 0xc0; break;
+    case 0x3C: mixer_[reg] = value & 0x1f; break;
+    case 0x3D: case 0x3E: mixer_[reg] = value & 0x7f; break;
+    case 0x3F: case 0x40: case 0x41: case 0x42: mixer_[reg] = value & 0xc0; break;
     case 0x43: mixer_[reg] = value & 0x01; break;
-    case 0x44: case 0x45: case 0x46: case 0x47: mixer_[reg] = value & 0x0f; break;
+    case 0x44: case 0x45: case 0x46: case 0x47: mixer_[reg] = value & 0xf0; break;
     default: mixer_[reg] = value; break;
     }
     refresh_mixer_gains();
@@ -954,14 +1029,15 @@ void Awe64::refresh_mixer_gains() {
     // The CT1745 paths are static between mixer writes.  Caching them keeps
     // the per-sample mixer to one multiply/add per source instead of six
     // pow() calls, which is what made the audio thread miss its deadline.
-    master_l_ = mixer_gain(mixer_[0x30], 31);
-    master_r_ = mixer_gain(mixer_[0x31], 31);
-    voice_l_ = mixer_gain(mixer_[0x32], 31);
-    voice_r_ = mixer_gain(mixer_[0x33], 31);
-    music_l_ = mixer_gain(mixer_[0x34], 31);
-    music_r_ = mixer_gain(mixer_[0x35], 31);
-    out_gain_l_ = std::pow(10.0f, 6.0f * float(mixer_[0x41] & 3) / 20.0f);
-    out_gain_r_ = std::pow(10.0f, 6.0f * float(mixer_[0x42] & 3) / 20.0f);
+    master_l_ = mixer_gain(mixer_[0x30] >> 3, 31);
+    master_r_ = mixer_gain(mixer_[0x31] >> 3, 31);
+    voice_l_ = mixer_gain(mixer_[0x32] >> 3, 31);
+    voice_r_ = mixer_gain(mixer_[0x33] >> 3, 31);
+    music_l_ = mixer_gain(mixer_[0x34] >> 3, 31);
+    music_r_ = mixer_gain(mixer_[0x35] >> 3, 31);
+    // Output gain, figure 4-3: 2 bits in D7-D6, 0 to 18 dB in 6 dB steps.
+    out_gain_l_ = std::pow(10.0f, 6.0f * float(mixer_[0x41] >> 6) / 20.0f);
+    out_gain_r_ = std::pow(10.0f, 6.0f * float(mixer_[0x42] >> 6) / 20.0f);
 }
 
 void Awe64::midi_feed(u8 byte) {
@@ -1166,6 +1242,7 @@ void Awe64::mix_internal(u32 frames) {
 void Awe64::tick(u64 cpu_cycles) {
     // OPL3 timers, FM synthesis and DSP DMA run from emulated CPU time, even
     // headless.  Register changes therefore cannot erase an unrendered note.
+    tick_cycles_ += cpu_cycles;
     opl3_.tick(cpu_cycles);
     dma_tick_clocked_ = true;
     const u64 cycles_per_second = u64(cpu_mhz_) * 1'000'000ull;
@@ -1196,11 +1273,12 @@ void Awe64::render(std::span<i16> out, u32 host_rate, std::span<const i16> cd_in
     const u32 rate = host_rate ? host_rate : output_rate_;
     const double ratio = double(kInternalRate) / double(rate);
     const bool have_cd = cd_in.size() >= size_t(frames) * 2;
-    // CT1745 output mixer switches 0x3C: bit 2 = CD.L, bit 3 = CD.R.
+    // CT1745 output mixer switches 0x3C (figure 4-3: Line.L/R = D4/D3,
+    // CD.L/R = D2/D1, Mic = D0).
     const float cd_gain_l = (mixer_[0x3c] & 0x04 ? 1.0f : 0.0f) *
-                            mixer_gain(mixer_[0x36], 31) * master_l_ * out_gain_l_;
-    const float cd_gain_r = (mixer_[0x3c] & 0x08 ? 1.0f : 0.0f) *
-                            mixer_gain(mixer_[0x37], 31) * master_r_ * out_gain_r_;
+                            mixer_gain(mixer_[0x36] >> 3, 31) * master_l_ * out_gain_l_;
+    const float cd_gain_r = (mixer_[0x3c] & 0x02 ? 1.0f : 0.0f) *
+                            mixer_gain(mixer_[0x37] >> 3, 31) * master_r_ * out_gain_r_;
 
     // Generate the internal 44.1 kHz stream in chunks that fit the ring.
     // In tick-clocked mode, never synthesize beyond the FM frames produced by
@@ -1248,15 +1326,42 @@ void Awe64::render(std::span<i16> out, u32 host_rate, std::span<const i16> cd_in
     }
 }
 
+bool Awe64::emu_window_offset(u16 port, u16& offset) const {
+    // LD1 decodes three independent four-port windows; each is a bank of the
+    // single EMU8000 register file (EMU8000 guide: Data0/Data1/Data2 blocks).
+    const PnpLogicalDevice& emu = pnp_ld_[1];
+    if (!emu.active) return false;
+    for (u32 bank = 0; bank < emu.io.size() && bank < 3; ++bank) {
+        if (emu.io[bank] && port_in_range(port, emu.io[bank], 4)) {
+            offset = u16((bank << 10) | (port - emu.io[bank]));
+            return true;
+        }
+    }
+    return false;
+}
+
 u8 Awe64::io_read8(u16 port) {
-    const u16 sb = cfg_.sb_base;
-    const u16 emu_base = u16(sb + 0x400);
-    if (port >= emu_base && port < u16(emu_base + 0x803)) {
+    ++io_reads_;
+    const u8 value = io_read8_value(port);
+    if (device_window(port)) sb_journal('R', port, value);
+    return value;
+}
+
+u8 Awe64::io_read8_value(u16 port) {
+    // ISA PnP ports.  ADDRESS/WRITE_DATA (279h/A79h) are write-only; the
+    // READ_DATA port answers only while the configuration logic is in the
+    // Isolation or Config state (section 4.1).
+    if (port == 0x279 || port == 0xa79) return 0xff;
+    if (pnp_read_base_ && port == pnp_read_base_) return pnp_read();
+
+    u16 emu_off = 0;
+    if (emu_window_offset(port, emu_off)) {
         // The EMU8000 accepts only word/doubleword transactions.
         return 0xff;
     }
-    if (port_in_range(port, sb, 0x10)) {
-        switch (port - sb) {
+    const PnpLogicalDevice& audio = pnp_ld_[0];
+    if (audio.active && eff_sb_base_ && port_in_range(port, eff_sb_base_, 0x10)) {
+        switch (port - eff_sb_base_) {
         case 0x0: return opl3_.read_status();  // FM status (IRQ/FT1/FT2)
         case 0x1: return 0xff;                 // FM data is write-only
         case 0x2: return 0x00;                 // secondary index (write-only)
@@ -1280,8 +1385,8 @@ u8 Awe64::io_read8(u16 port) {
             return 0xff;
         }
     }
-    if (port_in_range(port, cfg_.mpu_base, 2)) {
-        if (port == cfg_.mpu_base) {
+    if (audio.active && eff_mpu_base_ && port_in_range(port, eff_mpu_base_, 2)) {
+        if (port == eff_mpu_base_) {
             if (mpu_rx_pos_ >= mpu_rx_.size()) return 0xff;
             const u8 v = mpu_rx_[mpu_rx_pos_++];
             if (mpu_rx_pos_ >= mpu_rx_.size()) {
@@ -1294,20 +1399,64 @@ u8 Awe64::io_read8(u16 port) {
         // SB16 documentation defines bit 7 as 0 = data available, 1 = none.
         return mpu_rx_pos_ < mpu_rx_.size() ? 0x00 : 0x80;
     }
-    if (port_in_range(port, 0x388, 4)) {
-        return (port == 0x388 || port == 0x38a) ? opl3_.read_status() : 0xff;
+    if (audio.active && eff_fm_base_ && port_in_range(port, eff_fm_base_, 4)) {
+        return (port == eff_fm_base_ || port == u16(eff_fm_base_ + 2))
+                   ? opl3_.read_status()
+                   : 0xff;
+    }
+    if (pnp_ld_[2].active && eff_3d_base_ && port_in_range(port, eff_3d_base_, 1)) {
+        // Creative 3D Stereo Enhancement (SoundField) port.  Its register
+        // semantics are not part of the supplied documentation set; the
+        // port floats high on reads like an undriven ISA location.
+        return 0xff;
+    }
+    if (pnp_ld_[3].active && eff_game_base_ && port_in_range(port, eff_game_base_, 8)) {
+        // Game port (NE558 paddle timers + button inputs).  With no
+        // joystick attached the one-shot capacitors never charge through a
+        // potentiometer, so all axis bits and the open button inputs read
+        // high; writes (trigger at +1) cause no visible change.
+        return 0xff;
+    }
+    // I/O range check: an inactive logical device with the check enabled
+    // answers 55h/AAh across its programmed ranges (table A-2).  The ranges
+    // mirror apply_decode()'s windows, including their lengths.
+    static constexpr u8 kLdWindowLen[4][3] = {
+        {0x10, 2, 4}, {4, 4, 4}, {1, 0, 0}, {8, 0, 0},
+    };
+    for (u32 l = 0; l < pnp_ld_.size(); ++l) {
+        const PnpLogicalDevice& ld = pnp_ld_[l];
+        if (ld.active || !ld.range_check) continue;
+        for (u32 w = 0; w < 3; ++w) {
+            if (ld.io[w] && kLdWindowLen[l][w] && port_in_range(port, ld.io[w], kLdWindowLen[l][w]))
+                return ld.range_check_55 ? 0x55 : 0xaa;
+        }
     }
     return 0xff;
 }
 
 void Awe64::io_write8(u16 port, u8 value) {
-    const u16 sb = cfg_.sb_base;
-    const u16 emu_base = u16(sb + 0x400);
-    if (port >= emu_base && port < u16(emu_base + 0x803)) {
+    ++io_writes_;
+    if (port == 0x279 || port == 0xa79) ++pnp_writes_;
+    if (device_window(port)) sb_journal('W', port, value);
+    io_write8_value(port, value);
+}
+
+void Awe64::io_write8_value(u16 port, u8 value) {
+    if (port == 0x279) {
+        pnp_address_write(value);
+        return;
+    }
+    if (port == 0xa79) {
+        pnp_data_write(value);
+        return;
+    }
+    u16 emu_off = 0;
+    if (emu_window_offset(port, emu_off)) {
         return; // byte transactions are not defined for the EMU8000
     }
-    if (port_in_range(port, sb, 0x10)) {
-        switch (port - sb) {
+    const PnpLogicalDevice& audio = pnp_ld_[0];
+    if (audio.active && eff_sb_base_ && port_in_range(port, eff_sb_base_, 0x10)) {
+        switch (port - eff_sb_base_) {
         case 0x0: opl3_.write_index(false, value); break;
         case 0x1: opl3_.write_data(false, value); break;
         case 0x2: opl3_.write_index(true, value); break;
@@ -1325,15 +1474,15 @@ void Awe64::io_write8(u16 port, u8 value) {
         case 0x8: opl3_.write_index(false, value); break;
         case 0x9: opl3_.write_data(false, value); break;
         case 0xa: break;
-        case 0xc: dsp_write(value); break;
+        case 0xc: ++dsp_data_writes_; dsp_write(value); break;
         case 0xe: break;
         case 0xf: break;
         default: break;
         }
         return;
     }
-    if (port_in_range(port, cfg_.mpu_base, 2)) {
-        if (port == cfg_.mpu_base) {
+    if (audio.active && eff_mpu_base_ && port_in_range(port, eff_mpu_base_, 2)) {
+        if (port == eff_mpu_base_) {
             if (mpu_uart_) midi_feed(value);
             else mpu_tx_.push_back(value);
             return;
@@ -1357,35 +1506,33 @@ void Awe64::io_write8(u16 port, u8 value) {
         }
         return;
     }
-    if (port_in_range(port, 0x388, 4)) {
-        if (port == 0x388) opl3_.write_index(false, value);
-        else if (port == 0x389) opl3_.write_data(false, value);
-        else if (port == 0x38a) opl3_.write_index(true, value);
+    if (audio.active && eff_fm_base_ && port_in_range(port, eff_fm_base_, 4)) {
+        if (port == eff_fm_base_) opl3_.write_index(false, value);
+        else if (port == u16(eff_fm_base_ + 1)) opl3_.write_data(false, value);
+        else if (port == u16(eff_fm_base_ + 2)) opl3_.write_index(true, value);
         else opl3_.write_data(true, value);
     }
+    // 3D Stereo Enhancement and game-port writes have no modelled effect
+    // (see io_read8); the DSP ignores writes to unclaimed locations.
 }
 
 u16 Awe64::io_read16(u16 port) {
-    const u16 emu_base = u16(cfg_.sb_base + 0x400);
-    if (port >= emu_base && port < u16(emu_base + 0x803)) {
-        const u16 off = u16(port - emu_base);
-        if (off == 0x000 || off == 0x002 || off == 0x400 || off == 0x402 ||
-            off == 0x800 || off == 0x802)
-            return emu_.io_read16(off);
+    u16 emu_off = 0;
+    if (emu_window_offset(port, emu_off)) {
+        const u16 off = u16(emu_off & 0x3);
+        const u16 bank = u16(emu_off & 0xc00);
+        if (off == 0x0 || off == 0x2) return emu_.io_read16(u16(bank | off));
         return 0xffff;
     }
     return u16(io_read8(port)) | (u16(io_read8(u16(port + 1))) << 8);
 }
 
 void Awe64::io_write16(u16 port, u16 value) {
-    const u16 emu_base = u16(cfg_.sb_base + 0x400);
-    if (port >= emu_base && port < u16(emu_base + 0x803)) {
-        const u16 off = u16(port - emu_base);
-        if (off == 0x000 || off == 0x002 || off == 0x400 || off == 0x402 ||
-            off == 0x800 || off == 0x802) {
-            emu_.io_write16(off, value);
-            return;
-        }
+    u16 emu_off = 0;
+    if (emu_window_offset(port, emu_off)) {
+        const u16 off = u16(emu_off & 0x3);
+        const u16 bank = u16(emu_off & 0xc00);
+        if (off == 0x0 || off == 0x2) emu_.io_write16(u16(bank | off), value);
         return;
     }
     io_write8(port, u8(value));
@@ -1393,39 +1540,474 @@ void Awe64::io_write16(u16 port, u16 value) {
 }
 
 u32 Awe64::io_read32(u16 port) {
-    const u16 emu_base = u16(cfg_.sb_base + 0x400);
-    const u16 off = u16(port - emu_base);
-    if (port >= emu_base && port < u16(emu_base + 0x803) && (off == 0x000 || off == 0x400))
-        return emu_.io_read32(off);
+    u16 emu_off = 0;
+    if (emu_window_offset(port, emu_off) && (emu_off & 0x3) == 0x0) {
+        return emu_.io_read32(u16(emu_off & 0xc00));
+    }
     return u32(io_read16(port)) | (u32(io_read16(u16(port + 2))) << 16);
 }
 
 void Awe64::io_write32(u16 port, u32 value) {
-    const u16 emu_base = u16(cfg_.sb_base + 0x400);
-    const u16 off = u16(port - emu_base);
-    if (port >= emu_base && port < u16(emu_base + 0x803) && (off == 0x000 || off == 0x400)) {
-        emu_.io_write32(off, value);
+    u16 emu_off = 0;
+    if (emu_window_offset(port, emu_off) && (emu_off & 0x3) == 0x0) {
+        emu_.io_write32(u16(emu_off & 0xc00), value);
         return;
     }
     io_write16(port, u16(value));
     io_write16(u16(port + 2), u16(value >> 16));
 }
 
+// ---------------------------------------------------------------------------
+// ISA Plug and Play (spec "Plug and Play ISA Specification" 1.0a)
+// ---------------------------------------------------------------------------
+
+void Awe64::pnp_load_power_up() {
+    // Power-up EEPROM image.  The AWE64 Gold powers up active at its
+    // documented default resources (manual table B-1) so DOS software finds
+    // the card before any Plug and Play software runs; the --sb-* options
+    // act as the card's configuration straps.  Logical devices in order of
+    // the resource data: 0 CTL0044 audio, 1 CTL0023 wavetable, 2 CTL0051
+    // 3D Stereo Enhancement, 3 CTL7002 game port.
+    auto set_ld = [&](u32 index, std::initializer_list<u16> io, u8 irq, u8 dma8, u8 dma16) {
+        PnpLogicalDevice& ld = pnp_ld_[index];
+        ld.active = true;
+        ld.range_check = false;
+        ld.range_check_55 = true;
+        ld.io.fill(0);
+        u32 i = 0;
+        for (u16 base : io) ld.io[i++] = base;
+        ld.irq = {irq, u8(0)};
+        ld.irq_type = {0x01, u8(0)};  // high-true edge (ISA sound)
+        ld.dma = {dma8, dma16};
+    };
+    set_ld(0, {cfg_.sb_base, cfg_.mpu_base, u16(0x388)}, cfg_.irq, cfg_.dma8, cfg_.dma16);
+    set_ld(1, {u16(0x620), u16(0xa20), u16(0xe20)}, 0, 4, 4);
+    set_ld(2, {u16(0x100)}, 0, 4, 4);
+    set_ld(3, {u16(0x200)}, 0, 4, 4);
+    eff_sb_base_ = pnp_ld_[0].io[0];
+    eff_mpu_base_ = pnp_ld_[0].io[1];
+    eff_fm_base_ = pnp_ld_[0].io[2];
+    eff_3d_base_ = pnp_ld_[2].io[0];
+    eff_game_base_ = pnp_ld_[3].io[0];
+    eff_irq_ = cfg_.irq;
+    eff_dma8_ = cfg_.dma8;
+    eff_dma16_ = cfg_.dma16;
+}
+
+void Awe64::unmap_decode() {
+    // Owner-aware unmap: a transiently programmed base (the BIOS writes the
+    // two bytes of an I/O base pair in sequence, so the decode briefly
+    // follows the half-updated value) must not disconnect the device that
+    // normally owns those ports.
+    for (const IoWindow& w : mapped_windows_) bus_.unmap_io_owned(w.base, w.size, this);
+    mapped_windows_.clear();
+}
+
+void Awe64::apply_decode() {
+    unmap_decode();
+    const auto map = [&](u16 base, u16 size, const char* name) {
+        bus_.map_io(base, size, this, name);
+        mapped_windows_.push_back({base, size});
+    };
+    const PnpLogicalDevice& audio = pnp_ld_[0];
+    const PnpLogicalDevice& emu = pnp_ld_[1];
+    const PnpLogicalDevice& stereo = pnp_ld_[2];
+    const PnpLogicalDevice& game = pnp_ld_[3];
+
+    // Effective decode follows the logical-device registers; only active
+    // devices respond on the bus (table A-2, Activate register).  An
+    // inactive device with the I/O range check enabled must still be
+    // reachable: it answers 55h/AAh across its programmed ranges.
+    const auto live = [](const PnpLogicalDevice& ld) { return ld.active || ld.range_check; };
+    eff_sb_base_ = audio.io[0];
+    eff_mpu_base_ = audio.io[1];
+    eff_fm_base_ = audio.io[2];
+    eff_3d_base_ = stereo.io[0];
+    eff_game_base_ = game.io[0];
+    eff_irq_ = audio.irq[0];
+    eff_dma8_ = audio.dma[0];
+    eff_dma16_ = audio.dma[1];
+
+    if (live(audio)) {
+        if (eff_sb_base_) map(eff_sb_base_, 0x10, "Sound Blaster 16");
+        if (eff_mpu_base_) map(eff_mpu_base_, 2, "MPU-401");
+        if (eff_fm_base_) map(eff_fm_base_, 4, "OPL3");
+    }
+    if (live(emu)) {
+        for (u32 bank = 0; bank < emu.io.size() && bank < 3; ++bank) {
+            if (emu.io[bank]) map(emu.io[bank], 4, "EMU8000");
+        }
+    }
+    if (live(stereo) && eff_3d_base_) map(eff_3d_base_, 1, "3D Stereo Enhancement");
+    if (live(game) && eff_game_base_) map(eff_game_base_, 8, "Game port");
+    if (pnp_read_base_) map(pnp_read_base_, 1, "ISA PnP READ_DATA");
+    refresh_pnp_mixer_view();
+}
+
+void Awe64::refresh_pnp_mixer_view() {
+    // The CT1745 interrupt/DMA view must agree with the current wiring; the
+    // levels are untouched by reconfiguration.
+    u8 irq_bits = 0;
+    switch (eff_irq_) {
+    case 2: irq_bits = 0x01; break;
+    case 5: irq_bits = 0x02; break;
+    case 7: irq_bits = 0x04; break;
+    case 10: irq_bits = 0x08; break;
+    default: irq_bits = 0x02; break;
+    }
+    const auto dma_bit = [](u8 ch) -> u8 {
+        switch (ch) {
+        case 0: return 0x01;
+        case 1: return 0x02;
+        case 3: return 0x08;
+        case 5: return 0x20;
+        case 6: return 0x40;
+        case 7: return 0x80;
+        default: return 0x02;
+        }
+    };
+    mixer_[0x80] = irq_bits;
+    mixer_[0x81] = u8(dma_bit(eff_dma8_) | dma_bit(eff_dma16_));
+}
+
+void Awe64::pnp_address_write(u8 value) {
+    if (pnp_state_ != PnpState::wait_for_key) {
+        pnp_index_ = value;
+        return;
+    }
+    // Initiation-key decoder (appendix B.1): any byte that does not match
+    // the current LFSR value resets the LFSR; the two 00h bytes software
+    // sends first make this deterministic.  After 32 matching bytes the
+    // auto-configuration ports wake up and the card enters Sleep.
+    if (value == pnp_key_lfsr_) {
+        ++pnp_key_bytes_;
+        pnp_key_lfsr_ = lfsr_next(pnp_key_lfsr_);
+        if (pnp_key_bytes_ == 32) {
+            pnp_state_ = PnpState::sleep;
+            pnp_key_bytes_ = 0;
+            pnp_key_lfsr_ = 0x6a;
+        }
+    } else {
+        pnp_key_bytes_ = 0;
+        pnp_key_lfsr_ = 0x6a;
+    }
+}
+
+void Awe64::pnp_data_write(u8 value) {
+    switch (pnp_state_) {
+    case PnpState::wait_for_key:
+        // The auto-configuration ports are not enabled before the key
+        // (section 3.2); WRITE_DATA writes are ignored.
+        return;
+    case PnpState::sleep:
+    case PnpState::isolation:
+    case PnpState::config:
+        break;
+    }
+    pnp_journal('W', pnp_index_, value);
+    switch (pnp_index_) {
+    case 0x00:  // Set RD_DATA Port: Isolation state only (table A-1)
+        if (pnp_state_ == PnpState::isolation) {
+            const u16 base = u16((u16(value) << 2) | 3);
+            if (base != pnp_read_base_) {
+                pnp_read_base_ = base;
+                apply_decode();
+            }
+        }
+        return;
+    case 0x02:  // Config Control
+        pnp_config_control(value);
+        return;
+    case 0x03:  // WAKE[CSN]
+        pnp_wake(value);
+        return;
+    case 0x06:  // Card Select Number: Set CSN (figure 8: Isolation/Config)
+        if (pnp_state_ == PnpState::isolation || pnp_state_ == PnpState::config) {
+            pnp_csn_ = value;
+            pnp_state_ = PnpState::config;
+        }
+        return;
+    case 0x07:  // Logical Device Number
+        if (pnp_state_ == PnpState::config && value < pnp_ld_.size()) pnp_ld_number_ = value;
+        return;
+    default:
+        if (pnp_state_ == PnpState::config && pnp_index_ >= 0x30)
+            pnp_ld_register_write(pnp_index_, value);
+        return;
+    }
+}
+
+void Awe64::pnp_config_control(u8 value) {
+    if (value & 0x01) {
+        // Reset command: logical devices reload their power-up resources;
+        // the READ_DATA port, CSN and state are preserved (table A-1).
+        pnp_load_power_up();
+        apply_decode();
+    }
+    if (value & 0x02) pnp_state_ = PnpState::wait_for_key;
+    if (value & 0x04) pnp_csn_ = 0;
+}
+
+void Awe64::pnp_wake(u8 csn) {
+    // Any WAKE resets the byte-serial device pointer and the isolation
+    // shift registers (sections 4.3/4.5).
+    pnp_serial_pos_ = 0;
+    pnp_iso_bit_ = 0;
+    pnp_iso_pair_ = false;
+    pnp_iso_lfsr_ = 0x6a;
+    if (csn == 0) {
+        if (pnp_csn_ == 0) pnp_state_ = PnpState::isolation;
+        else if (pnp_state_ != PnpState::wait_for_key && pnp_state_ != PnpState::sleep)
+            pnp_state_ = PnpState::sleep;
+    } else if (pnp_csn_ == csn) {
+        pnp_state_ = PnpState::config;
+    } else if (pnp_state_ == PnpState::isolation || pnp_state_ == PnpState::config) {
+        pnp_state_ = PnpState::sleep;
+    }
+}
+
+u8 Awe64::pnp_isolation_read() {
+    // One serial-identifier bit per pair of reads: 55h on the first read
+    // and AAh on the second when the bit is set, the bus floating high
+    // otherwise (section 3.3.1).  A single-card system always wins the
+    // arbitration, so the dropout sensing of a multi-card bus does not
+    // apply here.
+    if (pnp_iso_bit_ >= 72) return 0xff;
+    const u8 data = pnp_id_[pnp_iso_bit_ / 8];
+    const bool one = (data >> (pnp_iso_bit_ % 8)) & 1;
+    const u8 value = pnp_iso_pair_ ? 0xaa : 0x55;
+    if (pnp_iso_pair_) {
+        // Conclude the pair: advance the identifier pointer and the
+        // checksum LFSR, which accumulates over the first 64 pairs
+        // (appendix B.2); pairs 65-72 transmit its final value.
+        pnp_iso_pair_ = false;
+        if (pnp_iso_bit_ < 64) pnp_iso_lfsr_ = lfsr_next(u8(pnp_iso_lfsr_ ^ (one ? 1 : 0)));
+        ++pnp_iso_bit_;
+        // The identifier and the resource data behave as one byte-serial
+        // device (section 4.5): a card that ran the full isolation has
+        // consumed the 9 identifier bytes, so Resource Data reads continue
+        // with the resource structure.
+        if (pnp_iso_bit_ == 72) pnp_serial_pos_ = 9;
+    } else {
+        pnp_iso_pair_ = true;
+    }
+    return one ? value : 0xff;
+}
+
+u8 Awe64::pnp_read() {
+    const u8 value = pnp_read_value();
+    // The serial identifier and the resource data are read hundreds of
+    // bytes at a time; the journal keeps only the register reads.
+    if (pnp_index_ != 0x01 && pnp_index_ != 0x04 && pnp_index_ != 0x05) pnp_journal('R', pnp_index_, value);
+    return value;
+}
+
+u8 Awe64::pnp_read_value() {
+    switch (pnp_state_) {
+    case PnpState::wait_for_key:
+    case PnpState::sleep:
+        return 0xff;  // the card does not drive the READ_DATA port
+    case PnpState::isolation:
+        return pnp_index_ == 0x01 ? pnp_isolation_read() : 0xff;
+    case PnpState::config:
+        break;
+    }
+    switch (pnp_index_) {
+    case 0x01: return 0xff;  // serial isolation is not active in Config
+    case 0x04: {             // Resource Data, byte sequential (section 4.5)
+        // The byte-serial device wraps: Windows 95 reads the resource
+        // structure a second time to verify it, so data must come again
+        // after the END tag instead of sticking at the end of the EEPROM.
+        const u32 total = u32(pnp_id_.size() + pnp_resource_.size());
+        if (total == 0) return 0xff;
+        if (pnp_serial_pos_ >= total) pnp_serial_pos_ = 0;
+        const u32 i = pnp_serial_pos_++;
+        return i < pnp_id_.size() ? pnp_id_[i] : pnp_resource_[i - pnp_id_.size()];
+    }
+    case 0x05:  // Status: bit0 set while a resource byte is ready
+        // The byte-serial device is circular (see case 0x04), so a next byte
+        // is always available once the card is in the Config state.  A
+        // status that sticks at 0 after the END tag leaves Windows 95's
+        // verification loop polling forever (the GUI boot splash hang).
+        return 0x01;
+    case 0x06: return pnp_csn_;
+    case 0x07: return pnp_ld_number_;
+    default:
+        if (pnp_index_ >= 0x30) return pnp_ld_register_read(pnp_index_);
+        return 0x00;  // unimplemented card registers read as 0 (appendix A)
+    }
+}
+
+u8 Awe64::pnp_ld_register_read(u8 reg) const {
+    const PnpLogicalDevice& ld = pnp_ld_[pnp_ld_number_];
+    if (reg == 0x30) return ld.active ? 0x01 : 0x00;
+    if (reg == 0x31) return u8((ld.range_check ? 0x02 : 0x00) | (ld.range_check_55 ? 0x01 : 0x00));
+    if (reg >= 0x60 && reg < 0x70) {
+        const u32 i = u32(reg - 0x60) >> 1;
+        return (reg & 1) ? u8(ld.io[i]) : u8(ld.io[i] >> 8);
+    }
+    if (reg == 0x70 || reg == 0x72) return ld.irq[(reg - 0x70) >> 1];
+    if (reg == 0x71 || reg == 0x73) return ld.irq_type[(reg - 0x71) >> 1];
+    if (reg == 0x74 || reg == 0x75) return ld.dma[reg - 0x74];
+    return 0x00;  // memory ranges and vendor registers are unimplemented
+}
+
+void Awe64::pnp_ld_register_write(u8 reg, u8 value) {
+    PnpLogicalDevice& ld = pnp_ld_[pnp_ld_number_];
+    bool decode_dirty = false;
+    if (reg == 0x30) {
+        const bool active = (value & 0x01) != 0;
+        if (active != ld.active) {
+            ld.active = active;
+            decode_dirty = true;
+        }
+    } else if (reg == 0x31) {
+        ld.range_check = (value & 0x02) != 0;
+        ld.range_check_55 = (value & 0x01) != 0;
+        decode_dirty = true;  // the check answers through mapped windows
+    } else if (reg >= 0x60 && reg < 0x70) {
+        const u32 i = u32(reg - 0x60) >> 1;
+        if (reg & 1) ld.io[i] = u16((ld.io[i] & 0xff00) | value);
+        else ld.io[i] = u16((ld.io[i] & 0x00ff) | (u16(value) << 8));
+        decode_dirty = true;
+    } else if (reg == 0x70 || reg == 0x72) {
+        ld.irq[(reg - 0x70) >> 1] = u8(value & 0x0f);
+        decode_dirty = true;
+    } else if (reg == 0x71 || reg == 0x73) {
+        ld.irq_type[(reg - 0x71) >> 1] = value;
+    } else if (reg == 0x74 || reg == 0x75) {
+        ld.dma[reg - 0x74] = u8(value & 0x07);
+        decode_dirty = true;
+    }
+    if (decode_dirty) apply_decode();
+}
+
+void Awe64::build_serial_identifier() {
+    // Serial identifier (spec table 2): the compressed EISA vendor ID "CTL"
+    // in bits[15:0] is sent high byte first, followed by the product number
+    // 009D (AWE64 Gold) and a fixed serial number, both little-endian; the
+    // ninth byte is the LFSR checksum over the 64 data bits (appendix B.2).
+    pnp_id_ = {0x0e, 0x8c, 0x9d, 0x00, 0x78, 0x56, 0x34, 0x12, 0x00};
+    u8 lfsr = 0x6a;
+    for (u32 bit = 0; bit < 64; ++bit) {
+        const u8 data = u8((pnp_id_[bit / 8] >> (bit % 8)) & 1);
+        lfsr = lfsr_next(u8(lfsr ^ data));
+    }
+    pnp_id_[8] = lfsr;
+}
+
+void Awe64::build_resource_data() {
+    // EEPROM resource data (spec section 6.2), laid out after the AWE64
+    // Gold's driver INF (SBAWE64G.INF) and the manual's table B-1:
+    //   LD0 CTL0044  16-bit audio (SB16 compatible), compat PNPB003/CTL8001
+    //   LD1 CTL0023  AWE64 Gold wavetable (EMU8000), ports 620/A20/E20
+    //   LD2 CTL0051  3D Stereo Enhancement, port 100h
+    //   LD3 CTL7002  game port, ports 200h-207h
+    // LD0 offers its documented defaults as a good configuration and the
+    // remaining INF options (240-280, MPU 300/330, IRQ 5/7/9/10,
+    // DMA 0/1/3 + 5/6/7) as an acceptable one; the other LDs are fixed.
+    pnp_resource_.clear();
+    const auto put = [&](std::initializer_list<u8> bytes) {
+        pnp_resource_.insert(pnp_resource_.end(), bytes);
+    };
+    const auto put_io = [&](u16 min_base, u16 max_base, u8 align, u8 len) {
+        put({0x47, 0x01, u8(min_base), u8(min_base >> 8),
+             u8(max_base), u8(max_base >> 8), align, len});
+    };
+    const auto put_irq = [&](u16 mask, u8 info) { put({0x23, u8(mask), u8(mask >> 8), info}); };
+    const auto put_dma = [&](u8 mask, u8 info) { put({0x2a, mask, info}); };
+    const auto put_ld_id = [&](u8 product_lo, u8 product_hi) {
+        // Small tag: type 2, length 5.  32-bit ID: vendor CTL bits[15:0],
+        // product in bits[31:16], both little-endian.  Flags byte 0: none of
+        // the card's functions is a boot device (the reference Award BIOS
+        // waits for a boot-capable ISA PnP card to produce an option ROM at
+        // POST 41-42 and hangs otherwise); the LDs still power up active
+        // through the Activate register defaults.
+        put({0x15, 0x8c, 0x0e, product_lo, product_hi, 0x00});
+    };
+
+    put({0x0a, 0x10, 0x00});  // PnP version 1.0, vendor version 0
+    // Identifier string (ANSI), large tag 0x82.
+    const char* const name = "Creative AWE64 Gold";
+    put({0x82, u8(std::strlen(name)), 0x00});
+    pnp_resource_.insert(pnp_resource_.end(), name, name + std::strlen(name));
+
+    put_ld_id(0x44, 0x00);                  // LD0: CTL0044
+    put({0x1c, 0xd0, 0x41, 0x03, 0xb0});    // compatible ID PNPB003
+    put({0x1c, 0x8c, 0x0e, 0x01, 0x80});    // compatible ID CTL8001
+    put({0x31, 0x00});                      // Start DF, priority good
+    put_io(cfg_.sb_base, cfg_.sb_base, 0, 0x10);
+    put_io(cfg_.mpu_base, cfg_.mpu_base, 0, 2);
+    put_io(0x388, 0x388, 0, 4);
+    put_irq(u16(1 << std::min(u32(cfg_.irq), u32(15))), 0x01);
+    put_dma(u8(1 << cfg_.dma8), 0x08);      // byte mode, 8-bit only
+    put_dma(u8(1 << cfg_.dma16), 0x12);     // word mode, 16-bit only
+    put({0x31, 0x01});                      // Start DF, priority acceptable
+    put_io(0x240, 0x280, 0x20, 0x10);
+    put_io(0x300, 0x330, 0x30, 2);
+    put_io(0x388, 0x388, 0, 4);
+    put_irq(0x06a0, 0x01);                  // IRQ 5, 7, 9 or 10
+    put_dma(0x0b, 0x08);                    // DMA 0, 1 or 3
+    put_dma(0xe0, 0x12);                    // DMA 5, 6 or 7
+    put({0x38});                            // End DF
+
+    put_ld_id(0x23, 0x00);                  // LD1: CTL0023
+    put_io(0x620, 0x620, 0, 4);
+    put_io(0xa20, 0xa20, 0, 4);
+    put_io(0xe20, 0xe20, 0, 4);
+
+    put_ld_id(0x51, 0x00);                  // LD2: CTL0051
+    put_io(0x100, 0x100, 0, 1);
+
+    put_ld_id(0x02, 0x70);                  // LD3: CTL7002
+    put_io(0x200, 0x200, 0, 8);
+
+    // END tag: its checksum makes the byte sum of the whole resource data,
+    // tag byte included, come out to zero (section 6.2.2.11).
+    put({0x79, 0x00});
+    u8 sum = 0;
+    for (u8 b : pnp_resource_) sum = u8(sum + b);
+    pnp_resource_.back() = u8(-sum);
+}
+
 std::string Awe64::status() const {
-    return std::format(
+    std::string out = std::format(
         "AWE64 Gold SB={:03X} MPU={:03X} IRQ={} DMA8={} DMA16={} DSP {}.{:02} "
         "rate={}Hz mixer(master={}/{},voice={}/{},midi={}/{}) voices={} rom={}KiB "
-        "dma={}{} irq={}",
-        cfg_.sb_base, cfg_.mpu_base, unsigned(cfg_.irq), unsigned(cfg_.dma8),
-        unsigned(cfg_.dma16), unsigned(dsp_version_major_),
+        "dma={}{} irq={} pnp csn={} io r/w={}/{} pnp-w={} dsp-reset={} dsp-w={} dma-start={}",
+        eff_sb_base_, eff_mpu_base_, unsigned(eff_irq_), unsigned(eff_dma8_),
+        unsigned(eff_dma16_), unsigned(dsp_version_major_),
         unsigned(dsp_version_minor_), sample_rate_,
-        unsigned(mixer_[0x30]), unsigned(mixer_[0x31]),
-        unsigned(mixer_[0x32]), unsigned(mixer_[0x33]),
-        unsigned(mixer_[0x34]), unsigned(mixer_[0x35]), emu_.active_voices(),
+        unsigned(mixer_[0x30] >> 3), unsigned(mixer_[0x31] >> 3),
+        unsigned(mixer_[0x32] >> 3), unsigned(mixer_[0x33] >> 3),
+        unsigned(mixer_[0x34] >> 3), unsigned(mixer_[0x35] >> 3), emu_.active_voices(),
         emu_.rom().size() / 1024,
         dma_running_ ? (dma16_ ? "16" : "8") : "idle",
         dma_paused_ ? " paused" : "",
-        irq_pending_ ? 1 : 0);
+        irq_pending_ ? 1 : 0, unsigned(pnp_csn_),
+        io_reads_, io_writes_, pnp_writes_, dsp_resets_, dsp_data_writes_, dma_starts_);
+    // PnP logical-device state as the drivers left it (LD0 = audio).
+    for (u32 l = 0; l < pnp_ld_.size(); ++l) {
+        const PnpLogicalDevice& ld = pnp_ld_[l];
+        out += std::format("  LD{} act={} io={:03X}/{:03X}/{:03X} irq={}/{} dma={}/{}",
+                          l, ld.active ? 1 : 0, ld.io[0], ld.io[1], ld.io[2],
+                          unsigned(ld.irq[0]), unsigned(ld.irq[1]), unsigned(ld.dma[0]), unsigned(ld.dma[1]));
+    }
+    // The last 96 PnP register accesses as ld:op index=value (oldest first).
+    out += "  pnp:";
+    {
+        const u32 n = std::min<u32>(pnp_log_ring_, 96);
+        for (u32 i = 0; i < n; ++i) {
+            const auto& e = pnp_log_[(pnp_log_ring_ - n + i) % pnp_log_.size()];
+            out += std::format(" {}:{}{:02X}={:02X}", unsigned(e[3]), char(e[0]), e[1], e[2]);
+        }
+    }
+    // The last 16 DSP commands, oldest first.
+    std::string cmds = "  dsp cmds:";
+    for (u32 i = 0; i < 16 && i < cmd_ring_; ++i) {
+        cmds += std::format(" {:02X}", last_cmds_[(cmd_ring_ - 1 - i) % 16]);
+    }
+    return out + cmds;
 }
 
 } // namespace oldbox

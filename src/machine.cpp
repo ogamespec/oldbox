@@ -514,12 +514,13 @@ void Machine::map_devices() {
     // FDC proper decodes 3F2h-3F5h + 3F7h in AT mode.
     apply_superio_config();
     if (audio_) {
-        bus_.map_io(cfg_.audio.sb_base, 0x10, audio_.get(), "AWE64 DSP");
-        bus_.map_io(cfg_.audio.mpu_base, 2, audio_.get(), "AWE64 MPU-401");
-        bus_.map_io(0x388, 2, audio_.get(), "AWE64 FM");
-        bus_.map_io(u16(cfg_.audio.sb_base + 0x400), 4, audio_.get(), "EMU8000 Data0/1");
-        bus_.map_io(u16(cfg_.audio.sb_base + 0x800), 4, audio_.get(), "EMU8000 Data2/3");
-        bus_.map_io(u16(cfg_.audio.sb_base + 0xc00), 4, audio_.get(), "EMU8000 pointer");
+        // The card maps its own function windows (SB/MPU/FM/EMU8000/game)
+        // and relocates them from its ISA PnP logical-device registers; the
+        // board only wires the fixed auto-configuration ports (spec table 1)
+        // and the relocatable READ_DATA port, which the card re-maps itself
+        // on SET_RD_DATA.  See specs/isa-pnp.md.
+        bus_.map_io(0x279, 1, audio_.get(), "ISA PnP ADDRESS");
+        bus_.map_io(0xa79, 1, audio_.get(), "ISA PnP WRITE_DATA");
     }
 }
 
@@ -633,6 +634,9 @@ void Machine::reset() {
         piix4_.rtc().refresh_checksum();
         logf(LogLevel::info, "fdc", "CMOS drive A set to 720K to match the image");
     }
+    // Media absence must be reflected too: the drives the CMOS declares are
+    // the drives Windows 95 enumerates and probes at boot.
+    ensure_floppy_cmos();
     if (audio_) audio_->reset();
     speaker_.reset();
     if (apic_) apic_->reset();
@@ -705,6 +709,21 @@ void Machine::ensure_primary_master_cmos() {
     }
     configure_primary_master_cmos(false);
     rtc.refresh_checksum();
+}
+
+void Machine::ensure_floppy_cmos() {
+    // The CMOS drive-type nibbles must mirror the drives the board actually
+    // has.  A loaded NVRAM image (or the reset defaults) declares a 1.44M A:
+    // even when no image is attached, and Windows 95 enumerates A: from it —
+    // its driver wizard then spends forever probing the empty drive.
+    auto& rtc = piix4_.rtc();
+    const auto type_a = floppy_.present()
+        ? u8(floppy_.sectors_per_track() == 9 ? 0x30u : 0x40u)
+        : u8(0x00u);
+    const auto type_b = floppy_.present_b()
+        ? u8(floppy_.sectors_per_track_b() == 9 ? 0x03u : 0x04u)
+        : u8(0x00u);
+    rtc.set_floppy_drive_types(u8(type_a | type_b));
 }
 
 void Machine::hard_reset() {

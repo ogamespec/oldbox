@@ -36,6 +36,10 @@ public:
     void reset_rtc_config() { rtc_cfg_ = 0x21; }
     [[nodiscard]] u8 rtc_config() const { return rtc_cfg_; }
     void refresh_checksum();
+    // CMOS 10h holds the drive A/B type nibbles and 14h bit 0 marks a
+    // floppy present.  Boards without attached drives must not declare
+    // them: guests enumerate drives from these nibbles.
+    void set_floppy_drive_types(u8 types);
     void set_cmos(u8 index, u8 value);
     void set_cmos_ext(u8 index, u8 value);
     void configure_memory(u32 base_kb, u32 ext_kb);

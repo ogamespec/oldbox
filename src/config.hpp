@@ -69,6 +69,9 @@ struct SystemConfig {
     MemoryConfig memory;
     VideoConfig video;
     AudioConfig audio;
+    // Headless mixed-audio capture (--audio-wav FILE): everything the SDL
+    // frontend would play (AWE64 + CD-DA + PC speaker) into a WAV file.
+    std::string audio_wav_path;
     StorageConfig storage;
     FirmwareConfig firmware;
     bool headless = false;

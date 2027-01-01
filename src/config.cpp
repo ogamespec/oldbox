@@ -136,6 +136,7 @@ CommandLine parse_command_line(int argc, char** argv, SystemConfig defaults) {
             c.audio.irq = u8(irq);
         }
         else if (a == "--no-sdl-audio") c.no_sdl_audio = true;
+        else if (a == "--audio-wav") c.audio_wav_path = need(a);
         else if (a == "--console") c.console = true;
         else if (a == "--no-console") c.no_console = true;
         else if (a == "--hud-key") {
@@ -376,6 +377,7 @@ void print_usage(const char* argv0) {
         "  --trace-mmio [SPEC]    trace MMIO device-register accesses (same SPEC syntax)\n"
         "  --trace-dma [SPEC]     trace DMA transfers (channels 0-7; no SPEC = all)\n"
         "  --trace-irq [SPEC]     trace PIC IRQ line changes and vector acks (0-15)\n"
+        "  --audio-wav FILE       headless: dump the mixed audio output to WAV\n"
         "  --trace-access FILE    write the trace to FILE (default stderr)\n"
         "  --trace-direction DIR  reads|writes|both (default both)\n"
         "  --trace-limit N        stop after N access-trace records (0 = unlimited)\n"
