@@ -109,3 +109,34 @@ work are the reference example of what such a cleanup costs).
   module boundary (name, pins, register file, cables, who collects its
   signals) from the spec's pin/register chapters first; do not retrofit the
   interface onto an implementation afterwards.
+
+## 6. Offline edits of guest disk images
+
+The disk images under `assets/` hold irreplaceable guest state — an
+installed Windows, its registry, installed games.  Offline edits have
+already destroyed that state once: a `bytearray` slice-assignment bug
+silently shrank `win95-hdd.img`, and a write to a cluster remembered from a
+stale directory listing overwrote its `WINDOWS` directory.  Any script or
+tool that rewrites an image must:
+
+- work on a copy in `temp/`, never on the live `assets/` file, and only
+  while no emulator run has the image open; keep the original as a dated
+  backup in `temp/` until the patched image has booted successfully;
+- assert that the file length is unchanged before writing the image back,
+  and refuse to continue otherwise — a size-preserving edit pads the last
+  cluster to the cluster size instead of using a shrinking slice
+  assignment;
+- look up every directory entry and cluster through the file system of the
+  image it edits, and abort when the lookup fails — never write to a
+  cluster number taken from memory or from a different image;
+- update every FAT copy and the directory-entry size field in the same
+  edit when a file's length changes;
+- verify by reading back: re-read the patched region, compare it with the
+  intended bytes, and diff the result against the backup sector by sector
+  to prove that only the intended clusters changed;
+- finish with a headless boot test of the patched image that reaches the
+  expected guest state, before the change is called done.
+
+Before starting a patch session, keep at least one known-good snapshot of
+the image in `temp/`; that snapshot is what made the `win95-hdd.img`
+damage above recoverable.
