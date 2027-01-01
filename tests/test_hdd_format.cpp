@@ -306,6 +306,9 @@ TEST(create_formatted_hdd_8gb_fat32) {
 
     std::string error;
     const std::string path = unique_path("hddfmt8g");
+    if (!create_formatted_hdd(path, kBytes, error)) {
+        std::fprintf(stderr, "create_formatted_hdd 8GiB: %s\n", error.c_str());
+    }
     CHECK(create_formatted_hdd(path, kBytes, error));
     std::error_code ec;
     CHECK_EQ(fs::file_size(path, ec), kBytes); // sparse, exact size
