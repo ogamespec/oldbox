@@ -225,6 +225,31 @@ void Nv15::reset() {
     primitive_ = 0;
     current_ = Vertex{};
     vertices_.clear();
+    misc_output_ = 0;
+    seq_index_ = crtc_index_ = gfx_index_ = attr_index_ = 0;
+    attr_flipflop_ = false;
+    std::fill(seq_.begin(), seq_.end(), 0u);
+    std::fill(crtc_.begin(), crtc_.end(), 0u);
+    std::fill(gfx_.begin(), gfx_.end(), 0u);
+    std::fill(attr_.begin(), attr_.end(), 0u);
+    std::fill(dac_.begin(), dac_.end(), 0u);
+    dac_write_index_ = dac_read_index_ = dac_channel_ = 0;
+    pixel_mask_ = 0;
+    font_loaded_ = false;
+    vga_text_ = false;
+    vga_dirty_ = false;
+    vga_frame_base_ = 0;
+    vga_width_ = vga_height_ = 0;
+    vga_output_.clear();
+    // Power-on VGA defaults: 80x25 colour text, 9-dot font, B8000h, blink.
+    misc_output_ = 0x67;
+    seq_[0x01] = 0x09;
+    gfx_[0x06] = 0x0e;
+    attr_[0x10] = 0x0c;
+    crtc_[0x0a] = 0x0d;
+    crtc_[0x0b] = 0x0e;
+    crtc_[0x14] = 0x0d;
+    update_vga_mode();
 }
 
 void Nv15::load_option_rom(std::span<const u8> rom) {
@@ -848,18 +873,30 @@ void Nv15::refresh_output() {
 }
 
 VideoFrame Nv15::frame() const {
-    if (!output_active_ || width_ == 0 || height_ == 0 || output_.empty()) return {};
-    if (surface_dirty_) {
-        const_cast<Nv15*>(this)->refresh_output();
-        if (!output_active_) return {};
+    if (output_active_ && width_ != 0 && height_ != 0 && !output_.empty()) {
+        if (surface_dirty_) {
+            const_cast<Nv15*>(this)->refresh_output();
+            if (!output_active_) return {};
+        }
+        return {output_.data(), int(width_), int(height_), int(width_), scanout_revision_};
     }
-    return {output_.data(), int(width_), int(height_), int(width_), scanout_revision_};
+    if (vga_text_) {
+        if (vga_dirty_) {
+            const_cast<Nv15*>(this)->render_vga_text();
+            const_cast<Nv15*>(this)->vga_dirty_ = false;
+        }
+        return {vga_output_.data(), int(vga_width_), int(vga_height_), int(vga_width_), vga_revision_};
+    }
+    return {};
 }
 
 std::string Nv15::status() const {
-    return std::format("NV15 GeForce2 GTS (AGP) {}x{}, {} triangles, {} fragments, {}",
-                       width_, height_, triangles_, fragments_,
-                       output_active_ ? "active" : "idle");
+    return std::format(
+        "NV15 GeForce2 GTS (AGP) {}x{}, {} triangles, {} fragments, {} vga_text={} "
+        "base={:x} seq1={:02x} gfx6={:02x} attr10={:02x} font={} p2={:02x}{:02x}{:02x}{:02x}",
+        width_, height_, triangles_, fragments_, output_active_ ? "active" : "idle",
+        vga_text_ ? 1 : 0, vga_frame_base_, seq_[0x01], gfx_[0x06], attr_[0x10],
+        font_loaded_ ? 1 : 0, vram_[0x20000u], vram_[0x20001u], vram_[0x20002u], vram_[0x20003u]);
 }
 
 void Nv15::flush_vertices() {
@@ -1325,6 +1362,192 @@ void nv15_self_demo(Nv15& nv15, u32 width, u32 height) {
         tris.push_back(q[0]); tris.push_back(q[2]); tris.push_back(q[3]);
     }
     submit_triangles(tris, true, true);
+}
+
+// ===========================================================================
+// Legacy VGA core (text modes)
+// ===========================================================================
+
+u32 Nv15::dac_color(u8 index) const {
+    const auto expand = [](u8 v) -> u32 { return (u32(v) << 2) | (v >> 4); };
+    const u16 v = dac_[index & 0x3fu];
+    return 0xff000000u | (expand(u8((v >> 8) & 0x3fu)) << 16) |
+           (expand(u8((v >> 4) & 0x3fu)) << 8) | expand(u8(v & 0x3fu));
+}
+
+u8 Nv15::legacy_plane_byte(u32 offset) const {
+    if (offset >= 0x20000u) return 0xffu;
+    int plane;
+    const u8 map = gfx_[0x02];
+    if (map == 0x01u) plane = 0;
+    else if (map == 0x02u) plane = 1;
+    else if (map == 0x04u) plane = 2;
+    else if (map == 0x08u) plane = 3;
+    else plane = int(offset & 1u); // odd/even text addressing
+    const u32 addr = u32(plane) * 0x10000u + (offset >> 1);
+    return addr < vram_.size() ? vram_[addr] : 0xffu;
+}
+
+void Nv15::legacy_plane_write(u32 offset, u8 value) {
+    if (offset >= 0x20000u) return;
+    const u8 map = gfx_[0x02];
+    const u32 planes = (map == 0x01u || map == 0x02u || map == 0x04u || map == 0x08u)
+                           ? (map == 0x01u ? 1u : map == 0x02u ? 2u : map == 0x04u ? 4u : 8u)
+                           : ((offset & 1u) ? 2u : 1u);
+    for (int p = 0; p < 4; ++p) {
+        if (!(planes & (1u << p))) continue;
+        const u32 addr = u32(p) * 0x10000u + (offset >> 1);
+        if (addr < vram_.size()) vram_[addr] = value;
+        if (p == 2 && (offset >> 1) < 0x8000u) font_loaded_ = true;
+    }
+}
+
+u8 Nv15::legacy_read8(u32 offset) { return legacy_plane_byte(offset); }
+void Nv15::legacy_write8(u32 offset, u8 value) {
+    legacy_plane_write(offset, value);
+    update_vga_mode();
+}
+
+u8 Nv15::io_read8(u16 port) {
+    switch (port) {
+    case 0x3c2: return misc_output_ & 0x0fu; // readback of misc output
+    case 0x3cc: return misc_output_ & 0x0fu;
+    case 0x3c5: return seq_[seq_index_ & 0x1fu];
+    case 0x3d5: return crtc_[crtc_index_ & 0x1fu];
+    case 0x3cf: return gfx_[gfx_index_ & 0x1fu];
+    case 0x3c1: {
+        const u8 v = attr_[attr_index_ & 0x1fu];
+        if (!attr_flipflop_) attr_index_ = 0;
+        attr_flipflop_ = false;
+        return v;
+    }
+    case 0x3c0: return attr_index_ & 0x1fu;
+    case 0x3c7: return dac_read_index_;
+    case 0x3c8: return dac_write_index_;
+    case 0x3c9: {
+        const u8 v = u8(dac_[dac_read_index_ & 0xffu]);
+        dac_read_index_++;
+        return v;
+    }
+    case 0x3da: case 0x3ba:
+        attr_flipflop_ = false; // input status resets the ATTR address/data flip-flop
+        // Bit0 = display enable (BIOS polls it on 3BA), bit3 = vertical
+        // retrace (BIOS waits for both edges), toggled per read.
+        retrace_toggle_ = !retrace_toggle_;
+        return retrace_toggle_ ? 0x09u : 0x00u;
+    default: return 0xffu;
+    }
+}
+
+void Nv15::io_write8(u16 port, u8 value) {
+    switch (port) {
+    case 0x3c2:
+        misc_output_ = value;
+        update_vga_mode();
+        return;
+    case 0x3c4: seq_index_ = value; return;
+    case 0x3c5:
+        seq_[seq_index_ & 0x1fu] = value;
+        update_vga_mode();
+        return;
+    case 0x3d4: case 0x3b4: crtc_index_ = value; return;
+    case 0x3d5: case 0x3b5:
+        crtc_[crtc_index_ & 0x1fu] = value;
+        update_vga_mode();
+        return;
+    case 0x3ce: gfx_index_ = value; return;
+    case 0x3cf:
+        gfx_[gfx_index_ & 0x1fu] = value;
+        update_vga_mode();
+        return;
+    case 0x3c0:
+        if (!attr_flipflop_) { attr_index_ = value & 0x1fu; }
+        else {
+            attr_[attr_index_ & 0x1fu] = value;
+            update_vga_mode();
+        }
+        attr_flipflop_ = !attr_flipflop_;
+        return;
+    case 0x3c6: pixel_mask_ = value; return;
+    case 0x3c7: dac_read_index_ = value; dac_channel_ = 0; return;
+    case 0x3c8: dac_write_index_ = value; dac_channel_ = 0; return;
+    case 0x3c9: {
+        u16& entry = dac_[dac_write_index_ & 0xffu];
+        switch (dac_channel_) {
+        case 0: entry = u16((entry & 0x00ffu) | (u16(value & 0x3fu) << 8)); break;
+        case 1: entry = u16((entry & 0xff0fu) | (u16(value & 0x3fu) << 4)); break;
+        default: entry = u16((entry & 0xfff0u) | (value & 0x3fu)); break;
+        }
+        if (++dac_channel_ == 3) { dac_channel_ = 0; dac_write_index_++; }
+        return;
+    }
+    default: return;
+    }
+}
+
+void Nv15::update_vga_mode() {
+    const bool text = (attr_[0x10] & 0x01u) == 0;
+    if (!text) {
+        vga_text_ = false;
+        return;
+    }
+    switch (gfx_[0x06] & 0x0cu) {
+    case 0x08u: vga_frame_base_ = 0x10000u; break; // B0000h
+    case 0x0cu: vga_frame_base_ = 0x18000u; break; // B8000h
+    default: vga_frame_base_ = 0x00000u; break;    // A0000h
+    }
+    const bool nine_dot = (seq_[0x01] & 0x01u) != 0;
+    vga_width_ = nine_dot ? 720u : 640u;
+    vga_height_ = 400u;
+    vga_text_ = true;
+    vga_dirty_ = true;
+}
+
+void Nv15::render_vga_text() {
+    if (!vga_text_) return;
+    const u32 width = vga_width_;
+    const u32 height = vga_height_;
+    const u32 cols = width == 720u ? 80u : 80u;
+    const u32 rows = height / 16u;
+    const u32 cell_w = width / cols;
+    const u32 base = vga_frame_base_ >> 1;
+    const u32 text_off_base = base;
+    const bool blink_enabled = (attr_[0x10] & 0x08u) != 0;
+    const u32 cursor = u32(crtc_[0x0e] & 0xffu) | (u32(crtc_[0x0f] & 0xffu) << 8);
+    const u32 cursor_row = (cursor / cols);
+    const u32 cursor_col = (cursor % cols);
+    vga_output_.assign(std::size_t(width) * std::size_t(height), 0xff000000u);
+    for (u32 row = 0; row < rows; ++row) {
+        for (u32 col = 0; col < cols; ++col) {
+            const u32 off = text_off_base + row * cols + col;
+            const u8 ch = vram_[off];
+            const u8 at = vram_[0x10000u + off];
+            const bool blink_on = blink_enabled && (at & 0x80u);
+            const bool blink_visible = !blink_on || ((row & 1u) == 0u);
+            const u32 fg = dac_color(attr_[at & 0x0fu]);
+            const u32 bg = dac_color(attr_[(at >> 4) & 0x0fu]);
+            for (u32 sy = 0; sy < 16u; ++sy) {
+                u8 glyph = 0;
+                if (font_loaded_) {
+                    const u32 sel = 0u;
+                    const u32 addr = 0x20000u + sel * 8192u + u32(ch) * 32u + sy;
+                    glyph = addr < vram_.size() ? vram_[addr] : 0u;
+                }
+                for (u32 sx = 0; sx < cell_w; ++sx) {
+                    const bool on = (sx < 8u) && ((glyph & (0x80u >> sx)) != 0);
+                    const bool is_cursor =
+                        row == cursor_row && col == cursor_col &&
+                        sy >= (crtc_[0x0a] & 0x1fu) && sy <= (crtc_[0x0b] & 0x1fu);
+                    const u32 color = is_cursor ? fg : on ? fg : bg;
+                    const u32 py = row * 16u + sy;
+                    const u32 px = col * cell_w + sx;
+                    vga_output_[std::size_t(py) * width + px] =
+                        blink_visible ? color : bg;
+                }
+            }
+        }
+    }
+    ++vga_revision_;
 }
 
 } // namespace oldbox

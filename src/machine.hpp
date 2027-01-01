@@ -140,6 +140,7 @@ private:
     u32 ram_mb_;
     std::vector<u8> bios_;
     std::vector<u8> vga_bios_;
+    std::vector<u8> nv15_rom_;
     std::unique_ptr<Flash> flash_;
 
     Bus bus_;
@@ -155,7 +156,7 @@ private:
     S3Trio64 s3_;
     std::unique_ptr<Voodoo> voodoo_;
     std::unique_ptr<Nv15> nv15_;
-    std::unique_ptr<S3Trio64::Window> legacy_vga_;
+    std::unique_ptr<MemoryDevice> legacy_vga_;
     std::unique_ptr<SmramWindow> smram_window_;
     std::unique_ptr<PamWindow> pam_window_;
     std::unique_ptr<LocalApic> apic_;

@@ -15,7 +15,7 @@ namespace oldbox {
 // specs/nv15-3d-registry.json (Mesa 7.11.2 NV10/NV11_3D and the NV15 BIOS
 // register definitions).  T&L, shaders, texture tiling and most DMA/PFIFO
 // channel management are not implemented yet; see the status text.
-class Nv15 : public PciDevice, public MemoryDevice, public VideoSource {
+class Nv15 : public PciDevice, public MemoryDevice, public VideoSource, public IoDevice {
     friend class StateCodec;
 public:
     static constexpr u32 kControlBarSize = 16u * 1024u * 1024u;
@@ -35,13 +35,19 @@ public:
 
     // VideoSource: the visible surface is the configured PGRAPH colour target.
     [[nodiscard]] VideoFrame frame() const override;
-    [[nodiscard]] bool output_active() const override { return output_active_; }
+    [[nodiscard]] bool output_active() const override { return output_active_ || vga_text_; }
 
     // PCI function and BAR windows.
     void on_bar_written(u8 index, u32 value, u32 size) override;
     u32 config_read32(u8 off) override;
     void config_write32(u8 off, u32 value) override;
     void pci_reset() override { reset(); }
+
+    // Legacy VGA aperture (A0000h-BFFFFh) and I/O ports 3B0h-3DFh.
+    u8 legacy_read8(u32 offset);
+    void legacy_write8(u32 offset, u8 value);
+    u8 io_read8(u16 port) override;
+    void io_write8(u16 port, u8 value) override;
 
     // BAR0 control aperture (PMC/PBUS/PFIFO/PGRAPH/PFB/PEXTDEV).
     u8 read8(u32 offset) override;
@@ -64,6 +70,31 @@ public:
     [[nodiscard]] u32 width() const { return width_; }
     [[nodiscard]] u32 height() const { return height_; }
     [[nodiscard]] std::string status() const;
+
+    // MemoryDevice for the legacy VGA aperture (A0000h-BFFFFh).
+    class LegacyWindow : public MemoryDevice {
+    public:
+        explicit LegacyWindow(Nv15& owner) : owner_(owner) {}
+        u8 read8(u32 offset) override { return owner_.legacy_read8(offset); }
+        void write8(u32 offset, u8 value) override { owner_.legacy_write8(offset, value); }
+        u16 read16(u32 offset) override {
+            return u16(owner_.legacy_read8(offset)) | (u16(owner_.legacy_read8(offset + 1)) << 8);
+        }
+        void write16(u32 offset, u16 value) override {
+            owner_.legacy_write8(offset, u8(value));
+            owner_.legacy_write8(offset + 1, u8(value >> 8));
+        }
+        u32 read32(u32 offset) override {
+            return u32(owner_.legacy_read8(offset)) | (u32(owner_.legacy_read8(offset + 1)) << 8) |
+                   (u32(owner_.legacy_read8(offset + 2)) << 16) |
+                   (u32(owner_.legacy_read8(offset + 3)) << 24);
+        }
+        void write32(u32 offset, u32 value) override {
+            for (unsigned i = 0; i < 4; ++i) owner_.legacy_write8(offset + i, u8(value >> (i * 8)));
+        }
+    private:
+        Nv15& owner_;
+    };
 
 private:
     struct Vertex {
@@ -138,6 +169,7 @@ private:
     std::array<u32, 0x1000 / 4> pextdev_{};
 
     FramebufferWindow framebuffer_window_{*this};
+    LegacyWindow legacy_window_{*this};
     u32 bar0_base_ = 0;
     u32 bar1_base_ = 0;
     u32 bar0_map_base_ = 0;
@@ -164,6 +196,39 @@ private:
     u32 primitive_ = 0;
     Vertex current_;
     std::vector<Vertex> vertices_;
+
+    // Minimal legacy VGA core (text modes) so the NV15 option ROM can run
+    // Award POST as the sole display adapter.
+    u8 misc_output_ = 0;
+    u8 seq_index_ = 0;
+    u8 crtc_index_ = 0;
+    u8 gfx_index_ = 0;
+    u8 attr_index_ = 0;
+    bool attr_flipflop_ = false;
+    std::array<u8, 0x20> seq_{};
+    std::array<u8, 0x20> crtc_{};
+    std::array<u8, 0x20> gfx_{};
+    std::array<u8, 0x20> attr_{};
+    std::array<u16, 256> dac_{};
+    u8 dac_write_index_ = 0;
+    u8 dac_read_index_ = 0;
+    u8 dac_channel_ = 0;
+    u8 pixel_mask_ = 0;
+    bool retrace_toggle_ = false;
+    bool font_loaded_ = false;
+    bool vga_text_ = false;
+    bool vga_dirty_ = false;
+    u32 vga_frame_base_ = 0;
+    u32 vga_width_ = 0;
+    u32 vga_height_ = 0;
+    u64 vga_revision_ = 0;
+    std::vector<u32> vga_output_;
+
+    u8 legacy_plane_byte(u32 offset) const;
+    void legacy_plane_write(u32 offset, u8 value);
+    [[nodiscard]] u32 dac_color(u8 index) const;
+    void update_vga_mode();
+    void render_vga_text();
 };
 
 // Synthetic demonstration scene built only from NV15 PGRAPH method writes and

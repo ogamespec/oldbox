@@ -220,6 +220,41 @@ TEST(nv15_pfifo_cache1_register_masks) {
     CHECK_EQ(nv15.read32(0x3218), dma_status_mask);
 }
 
+TEST(nv15_vga_register_io) {
+    Bus bus(64u * megabyte);
+    Nv15 nv15(bus, 32);
+    // MISC output write/readback.
+    nv15.io_write8(0x3c2, 0x67);
+    CHECK_EQ(nv15.io_read8(0x3cc), 0x07u);
+    // Sequencer and graphics-controller index/data pairs.
+    nv15.io_write8(0x3c4, 0x01);
+    nv15.io_write8(0x3c5, 0x09);
+    CHECK_EQ(nv15.io_read8(0x3c5), 0x09u);
+    nv15.io_write8(0x3ce, 0x06);
+    nv15.io_write8(0x3cf, 0x0e);
+    CHECK_EQ(nv15.io_read8(0x3cf), 0x0eu);
+    // Attribute controller address/data flip-flop, reset by input status.
+    nv15.io_write8(0x3c0, 0x10); // index
+    nv15.io_write8(0x3c0, 0x0c); // data
+    CHECK_EQ(nv15.io_read8(0x3c1), 0x0cu);
+    nv15.io_read8(0x3da); // resets the flip-flop
+    nv15.io_write8(0x3c0, 0x11); // now an index again
+    nv15.io_write8(0x3c0, 0x00);
+    CHECK_EQ(nv15.io_read8(0x3c1), 0x00u);
+    // DAC writes: r=6-bit red, g, b packed into one entry.
+    nv15.io_write8(0x3c8, 0x00);
+    nv15.io_write8(0x3c9, 0x3f); // r
+    nv15.io_write8(0x3c9, 0x00); // g
+    nv15.io_write8(0x3c9, 0x3f); // b
+    nv15.io_write8(0x3c7, 0x00);
+    CHECK_EQ(nv15.io_read8(0x3c9), 0x3fu); // low byte of (r<<8 | g<<4 | b)
+    // Legacy VGA aperture: text-mode odd/even plane addressing.
+    nv15.io_write8(0x3c4, 0x02);
+    nv15.io_write8(0x3c5, 0x03); // map mask: planes 0 and 1
+    nv15.legacy_write8(0x18000, 'A'); // B8000 char plane (offset even)
+    CHECK_EQ(nv15.legacy_read8(0x18000), 'A');
+}
+
 TEST(nv15_renders_gradient_triangle_through_methods) {
     Bus bus(64u * megabyte);
     Nv15 nv15(bus, 32);
