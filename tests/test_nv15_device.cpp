@@ -198,6 +198,28 @@ TEST(nv15_fifo_dispatch_and_method_writes) {
     CHECK_EQ(nv15.read_method(0xdfc), 0u);
 }
 
+TEST(nv15_pfifo_cache1_register_masks) {
+    Bus bus(64u * megabyte);
+    Nv15 nv15(bus, 32);
+    // NV_PFIFO_CACHE1 register file: only the documented field bits are
+    // readable/writable; STATE is read-only and reports idle.
+    nv15.write32(0x3200, 0xffffffffu); // PUSH0 ACCESS
+    CHECK_EQ(nv15.read32(0x3200), 0x1u);
+    nv15.write32(0x3204, 0xffffffffu); // PUSH1 CHID 6:0
+    CHECK_EQ(nv15.read32(0x3204), 0x7fu);
+    nv15.write32(0x3220, 0xffffffffu); // DMA0 ACCESS + STATE
+    CHECK_EQ(nv15.read32(0x3220), 0x1u);
+    nv15.write32(0x3224, 0xffffffffu); // DMA1 LENGTH 23:2
+    CHECK_EQ(nv15.read32(0x3224), 0x00fffffcu);
+    nv15.write32(0x3228, 0xffffffffu); // DMA2 ADDRESS 23:2
+    CHECK_EQ(nv15.read32(0x3228), 0x00fffffcu);
+    nv15.write32(0x322c, 0xffffffffu); // DMA3 TARGET_NODE 1:0
+    CHECK_EQ(nv15.read32(0x322c), 0x3u);
+    const u32 dma_status_mask = (0x7ffu << 2) | (7u << 13) | (0x7ffu << 18) | (1u << 30);
+    nv15.write32(0x3218, 0xffffffffu); // DMA_STATUS
+    CHECK_EQ(nv15.read32(0x3218), dma_status_mask);
+}
+
 TEST(nv15_renders_gradient_triangle_through_methods) {
     Bus bus(64u * megabyte);
     Nv15 nv15(bus, 32);

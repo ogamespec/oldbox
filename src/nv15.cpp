@@ -65,6 +65,13 @@ constexpr u32 kVertexFog = 0xce0;
 constexpr u32 kVertexBeginEnd = 0xdfc;
 constexpr u32 kVtxbufBeginEnd = 0x13fc;
 constexpr u32 kNop = 0x100;
+constexpr u32 kPfifoPush0 = 0x3200;
+constexpr u32 kPfifoPush1 = 0x3204;
+constexpr u32 kPfifoDmaStatus = 0x3218;
+constexpr u32 kPfifoDma0 = 0x3220;
+constexpr u32 kPfifoDma1 = 0x3224;
+constexpr u32 kPfifoDma2 = 0x3228;
+constexpr u32 kPfifoDma3 = 0x322c;
 
 constexpr u32 kPrimStop = 0;
 constexpr u32 kPrimTriangles = 5;
@@ -314,7 +321,19 @@ u32 Nv15::control_read(u32 offset) const {
     if ((offset & 3u) != 0) return 0;
     if (offset < 0x1000) return pmc_[offset >> 2];
     if (offset >= 0x1000 && offset < 0x2000) return pbus_[(offset - 0x1000) >> 2];
-    if (offset >= 0x2000 && offset < 0x4000) return pfifo_[(offset - 0x2000) >> 2];
+    if (offset >= 0x2000 && offset < 0x4000) {
+        const u32 v = pfifo_[(offset - 0x2000) >> 2];
+        switch (offset) {
+        case kPfifoPush0: return v & 0x1u;                       // ACCESS
+        case kPfifoPush1: return v & 0x7fu;                      // CHID 6:0
+        case kPfifoDmaStatus:
+            return v & ((0x7ffu << 2) | (7u << 13) | (0x7ffu << 18) | (1u << 30));
+        case kPfifoDma0: return v & 0x1u;                        // STATE 4:4 reads idle
+        case kPfifoDma1: case kPfifoDma2: return v & 0x00fffffcu; // LENGTH/ADDRESS 23:2
+        case kPfifoDma3: return v & 0x3u;                        // TARGET_NODE 1:0
+        default: return v;
+        }
+    }
     if (offset >= 0x100000 && offset < 0x101000) {
         if (offset == 0x10020c) return memory_mb_ << 20; // NV_PFB_CSTATUS RAMAMOUNT
         return pfb_[(offset - 0x100000) >> 2];
@@ -328,7 +347,22 @@ void Nv15::control_write(u32 offset, u32 value) {
     if ((offset & 3u) != 0) return;
     if (offset < 0x1000) { pmc_[offset >> 2] = value; return; }
     if (offset >= 0x1000 && offset < 0x2000) { pbus_[(offset - 0x1000) >> 2] = value; return; }
-    if (offset >= 0x2000 && offset < 0x4000) { pfifo_[(offset - 0x2000) >> 2] = value; return; }
+    if (offset >= 0x2000 && offset < 0x4000) {
+        switch (offset) {
+        case kPfifoPush0: pfifo_[(offset - 0x2000) >> 2] = value & 0x1u; return;
+        case kPfifoPush1: pfifo_[(offset - 0x2000) >> 2] = value & 0x7fu; return;
+        case kPfifoDmaStatus:
+            pfifo_[(offset - 0x2000) >> 2] =
+                value & ((0x7ffu << 2) | (7u << 13) | (0x7ffu << 18) | (1u << 30));
+            return;
+        case kPfifoDma0: pfifo_[(offset - 0x2000) >> 2] = value & 0x1u; return; // STATE RO
+        case kPfifoDma1: case kPfifoDma2:
+            pfifo_[(offset - 0x2000) >> 2] = value & 0x00fffffcu;
+            return;
+        case kPfifoDma3: pfifo_[(offset - 0x2000) >> 2] = value & 0x3u; return;
+        default: pfifo_[(offset - 0x2000) >> 2] = value; return;
+        }
+    }
     if (offset >= 0x100000 && offset < 0x101000) { pfb_[(offset - 0x100000) >> 2] = value; return; }
     if (offset >= 0x101000 && offset < 0x102000) { pextdev_[(offset - 0x101000) >> 2] = value; return; }
     if (offset >= 0x400000 && offset < 0x402000) {
