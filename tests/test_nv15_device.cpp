@@ -108,7 +108,10 @@ TEST(nv15_pci_ids_bars_and_control_windows) {
     nv15.config_write32(0x10, 0xffffffffu);
     CHECK_EQ(nv15.config_read32(0x10), 0xff000000u); // 16 MiB aperture
     nv15.config_write32(0x10, 0xf0000000u);
+    nv15.config_write32(0x14, 0xffffffffu);
+    CHECK_EQ(nv15.config_read32(0x14), 0xf8000008u); // 128 MiB prefetchable aperture
     nv15.config_write32(0x14, 0xe8000000u);
+    CHECK_EQ(nv15.config_read32(0x14), 0xe8000008u); // prefetch bit survives base write
     bus.write32(0xf0000000u + 0x400000u + kRtFormat, 0x00000108u);
     CHECK_EQ(nv15.read_method(kRtFormat), 0x00000108u);
     bus.write32(0xf0000000u + 0x400000u + kRtHoriz, (80u << 16) | 4u);

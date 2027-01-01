@@ -251,6 +251,13 @@ void Nv15::map_option_rom() {
 }
 
 u32 Nv15::config_read32(u8 off) {
+    if ((off & 0xfcu) == 0x14) {
+        // BAR1 is the 128 MiB framebuffer aperture: it must advertise the
+        // prefetchable attribute (bit 3) so the firmware/PCI arbiter place
+        // it in the bridge's prefetchable window.  PciDevice only models the
+        // I/O bit, so the attribute is exposed here.
+        return PciDevice::config_read32(off) | 0x8u;
+    }
     if ((off & 0xfcu) == 0x30) {
         if (rom_probe_ || rom_base_ == 0) {
             u32 mask = (~(rom_size_ - 1u)) & 0xfffff800u;
@@ -263,6 +270,7 @@ u32 Nv15::config_read32(u8 off) {
 
 void Nv15::config_write32(u8 off, u32 value) {
     const u8 aligned = u8(off & 0xfcu);
+    if (aligned == 0x14) value &= ~0x8u; // prefetch bit is read-only
     if (aligned == 0x30) {
         if (value == 0xffffffffu) { rom_probe_ = true; return; }
         rom_probe_ = false;
