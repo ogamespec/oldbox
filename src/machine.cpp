@@ -632,6 +632,7 @@ void Machine::reset() {
     // Without this block Setup shows "Primary Master: None" and Save & Exit
     // stores type 0, so C: disappears even though the drive is attached.
     configure_primary_master_cmos(true);
+    configure_secondary_master_cmos(true);
     piix4_.rtc().refresh_checksum();
     s3_.reset();
     s3_.set_text_mode();
@@ -651,6 +652,7 @@ void Machine::reset() {
     // Media absence must be reflected too: the drives the CMOS declares are
     // the drives Windows 95 enumerates and probes at boot.
     ensure_floppy_cmos();
+    ensure_ide_channels_cmos();
     if (audio_) audio_->reset();
     speaker_.reset();
     if (apic_) apic_->reset();
@@ -703,6 +705,22 @@ void Machine::configure_primary_master_cmos(bool force) {
     rtc.set_cmos(0x7e, u8(rtc.cmos(0x7e) | 0x10));
 }
 
+void Machine::configure_secondary_master_cmos(bool force) {
+    auto& rtc = piix4_.rtc();
+    if (!ide_.cdrom_attached()) {
+        if (force) rtc.set_cmos(0x1b, 0x00);
+        return;
+    }
+    // The secondary master carries the ATAPI CD-ROM.  Award keeps its drive
+    // type in CMOS[1Bh] (the mirror of CMOS[19h] for the primary master); the
+    // "user/auto" entry 2Eh marks the drive as present and auto-detected, so
+    // the POST identifies the ATAPI device the same way it does the primary
+    // HDD.  Without this, CMOS[1Bh] stays 0 ("None") and esdi_506.pdr never
+    // probes the secondary channel, so CDFS never registers the CD-ROM and no
+    // drive letter appears in Explorer.
+    rtc.set_cmos(0x1b, 0x2e);
+}
+
 void Machine::ensure_primary_master_cmos() {
     auto& rtc = piix4_.rtc();
     // Award's "Auto" drive entries (CMOS[19h] = 2Eh) re-detect the drive at
@@ -725,6 +743,11 @@ void Machine::ensure_primary_master_cmos() {
     rtc.refresh_checksum();
 }
 
+void Machine::ensure_secondary_master_cmos() {
+    configure_secondary_master_cmos(false);
+    piix4_.rtc().refresh_checksum();
+}
+
 void Machine::ensure_floppy_cmos() {
     // The CMOS drive-type nibbles must mirror the drives the board actually
     // has.  A loaded NVRAM image (or the reset defaults) declares a 1.44M A:
@@ -738,6 +761,28 @@ void Machine::ensure_floppy_cmos() {
         ? u8(floppy_.sectors_per_track_b() == 9 ? 0x03u : 0x04u)
         : u8(0x00u);
     rtc.set_floppy_drive_types(u8(type_a | type_b));
+    // The Award BIOS's "Onboard FDC Controller" option (CMOS 49h bit 2)
+    // must match the attached drives too.  If it stays enabled without a
+    // drive, the PnP BIOS reports *PNP0700, Windows 98 SE loads HSFLOP.PDR,
+    // and the driver's first-boot V86 API setup fails because cdrvs is zero
+    // (the empty V86 API page traps at 001D:0005).  Set the option from the
+    // real media: a no-drive machine disables the controller, while A:/B:
+    // keep it enabled.
+    rtc.set_fdc_controller_enabled(floppy_.present() || floppy_.present_b());
+}
+
+void Machine::ensure_ide_channels_cmos() {
+    // Award's "Onboard Primary PCI IDE" / "Onboard Secondary PCI IDE"
+    // options live in CMOS 45h bit 7 and 46h bit 3.  The BIOS programs the
+    // PIIX4 IDETIM IDE-decode enable bits from them; when both stay clear,
+    // Windows 95 never initializes esdi_506.pdr.  The BIOS can still boot C:
+    // because this model decodes the legacy IDE ports unconditionally, so a
+    // stored NVRAM image with the options disabled silently degrades to the
+    // real-mode BIOS path (IOS.LOG lists the unit as going through real-mode
+    // drivers, and BOOTLOG.TXT has no "Initing esdi_506.pdr" line).
+    // Re-enable each channel from the drives attached to it, mirroring the
+    // primary/secondary master and FDC repairs above.
+    piix4_.rtc().set_onboard_ide_channels_enabled(ide_.hdd_present(), ide_.cdrom_attached());
 }
 
 void Machine::hard_reset() {

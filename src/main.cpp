@@ -141,6 +141,9 @@ int main(int argc, char** argv) {
         // primary-master entry: repair it from the attached drive so C:
         // does not disappear just because the image predates the fix.
         machine.ensure_primary_master_cmos();
+        // Same for the secondary-master (ATAPI CD-ROM) entry: a stored image
+        // that saved "None" must not hide the drive from esdi_506.pdr.
+        machine.ensure_secondary_master_cmos();
         machine.ensure_floppy_cmos();
         if (cli.config.demo == "nv15") {
             auto* n = machine.nv15();
@@ -163,6 +166,9 @@ int main(int argc, char** argv) {
                         static_cast<unsigned long long>(n->fragments()));
             return 0;
         }
+        // A stored NVRAM image may also leave the Award onboard PCI IDE
+        // options disabled; Windows then never loads ESDI_506.PDR.
+        machine.ensure_ide_channels_cmos();
         if (cli.config.demo == "voodoo") {
             auto* v = machine.voodoo();
             if (!v) { std::fprintf(stderr, "oldbox: Voodoo is disabled\n"); return 1; }

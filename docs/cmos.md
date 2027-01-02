@@ -115,3 +115,77 @@ reset и перекрывает авто-геометрию — то есть с
 primary master: непустая пользовательская геометрия при этом не трогается.
 При замене образа HDD на другой с другой геометрией обновите настройки
 через `IDE HDD AUTO DETECTION` или удалите `assets/cmos/cmos.bin`.
+
+## Onboard FDC Controller и первая загрузка Windows 98
+
+Опция Award BIOS Setup → **Integrated Peripherals → Onboard FDC
+Controller** хранится в CMOS `49h`, бит 2 (`0` — Disabled, `1` — Enabled).
+На EP-ZXA BIOS обновляет вместе с ней расширенную контрольную сумму в
+`7Eh/7Fh` (младший байт в `7Eh`): при включении опции `49h` меняется с `00h`
+на `04h`, а `7Eh` — на ту же величину (в проверочном сохранении Setup
+`10h → 14h`).  `Rtc::set_fdc_controller_enabled()` меняет бит и переносит
+ту же дельту в `7Eh/7Fh`, не пересчитывая остальную область опций.
+
+`Rtc::reset()` выставляет опцию Enabled, как Award **Load Setup Defaults**
+(проверено клавишей F7: после загрузки defaults option показывает Enabled).
+`Machine::ensure_floppy_cmos()` после загрузки образа/состояния приводит её
+в соответствие с реально подключёнными дисководами: без флоппи-образа бит 2
+`49h` сбрасывается, с образом A:/B: — ставится.
+
+Раньше эта опция не влияла на W83977TF: модель при `PNPCSV=0` замораживала
+ресурсы LDN и возвращала `FFh` на чтение EFDR, поэтому BIOS всегда видел
+FDC и Windows 98 SE загружала `HSFLOP.PDR` даже без дисковода.  На первой
+загрузке после Setup `cdrvs=0`; V86 API для HSFLOP не получает страницы,
+аварийный путь пишет сегмент `001Dh` в вектор INT 1Ah, и V86-программа
+попадает в незаполненную страницу V86 API — fatal exception 06 в
+`001D:0005`.  С исправленной моделью BIOS действительно выключает LDN0,
+Windows не загружает HSFLOP, и первая загрузка проходит; при подключённой
+дискете контроллер снова включается.
+
+## Onboard Primary/Secondary PCI IDE и защищённый IDE Windows 9x
+
+Опции Award BIOS Setup → **Integrated Peripherals → Onboard Primary PCI IDE**
+и **Onboard Secondary PCI IDE** хранятся в CMOS `45h` (бит 7) и `46h`
+(бит 3): `0` — Disabled, `1` — Enabled.  Обе опции входят в расширенную
+область `40h–7Dh`, контрольная сумма которой лежит в `7Eh/7Fh` (младший
+байт — `7Eh`); основная сумма Award (`2Eh/2Fh`, область `10h–2Dh`) эти
+байты не покрывает.  `Rtc::set_onboard_ide_channels_enabled()` меняет эти
+биты и переносит ту же дельту в `7Eh/7Fh`, не затрагивая остальные биты
+опций.
+
+Наблюдение на одном и том же образе `win95-hdd.img.bak` одинаково
+воспроизводится на `b551038` и на текущей сборке `c5d4384`, с CD WORLD9 и
+без него, при загрузке `C only` и без флоппи:
+
+- при `CMOS[45h] & 80h == 0` и `CMOS[46h] & 08h == 0` Windows 95 доходит до
+  рабочего стола, но в `BOOTLOG.TXT` нет даже строки `Initing esdi_506.pdr`;
+  в `IOS.LOG` unit 02 (C:) остаётся в списке real-mode.  BIOS при этом
+  продолжает видеть и загружать C:.
+- если включить обе опции, появляются `Initing esdi_506.pdr`,
+  `Init Success esdi_506.pdr` и `INITCOMPLETESUCCESS = ESDI_506`, а PIIX4 IDE
+  включает I/O decode (итоговый отчёт oldbox показывает
+  `BAR4(BMIA)=f000 io-on`).
+- сохранённый в образе `BOOTLOG.TXT` с `Init Success` относится к загрузке,
+  в которой эти опции были включены; CMOS в самом образе диска нет.
+
+Причина расхождения: Award BIOS связывает `Onboard ... PCI IDE` с битами
+`IDETIM.IDE` PIIX4 (`40h/42h`, бит 15): трасса PCI configuration во время
+POST показывает запись `80h` в байты `41h` и `43h` (при отсутствии привода
+на канале BIOS позже сбрасывает соответствующий бит).  Текущая модель PIIX4
+декодирует legacy-порты IDE безусловно, поэтому BIOS видит диск даже с
+выключенными каналами, а Windows в такой конфигурации не загружает
+порт-драйвер `esdi_506`.  Наличие C: в BIOS/DOS не доказывает, что каналы
+включены.
+
+`Machine::ensure_ide_channels_cmos()` приводит обе опции в соответствие с
+подключёнными приводами: primary — при наличии HDD, secondary — при наличии
+CD-ROM.  Он вызывается в `Machine::reset()` и в `main.cpp` после загрузки
+NVRAM/состояния, поэтому старый `assets/cmos/cmos.bin` с выключенными
+опциями исправляется при следующем запуске.  Тесты:
+`award_cmos_onboard_ide_options_and_extended_checksum`,
+`machine_populates_award_primary_master_cmos`,
+`machine_populates_award_secondary_master_cmos`.
+
+Если нужно исправить старую NVRAM вручную: BIOS Setup → Integrated
+Peripherals → `Onboard Primary PCI IDE: Enabled`, `Onboard Secondary PCI IDE:
+Enabled`, затем `Save & Exit Setup`.

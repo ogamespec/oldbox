@@ -53,6 +53,10 @@ void Rtc::reset() {
     // (0 would tell Award "no drive configured" and skip the IDENTIFY).
     cmos_[0x12] = 0xF0;
     cmos_[0x14] = 0x2d; // equipment: math coprocessor, 640K, color
+    // Award's Load Setup Defaults enables the onboard FDC controller
+    // (CMOS 49h bit 2).  ensure_floppy_cmos() clears it again when no
+    // floppy drive is attached.
+    set_fdc_controller_enabled(true);
     cmos_[0x32] = 0x19; // century 19
     configure_memory(640, 64 * 1024 - 1024);
     update_from_time();
@@ -63,6 +67,37 @@ void Rtc::set_floppy_drive_types(u8 types) {
     set_cmos(0x10, types);
     set_cmos(0x14, u8((cmos_[0x14] & ~0x01) | (types ? 0x01 : 0x00)));
     refresh_checksum();
+}
+
+void Rtc::set_fdc_controller_enabled(bool enabled) {
+    const u8 old = cmos_[0x49];
+    const u8 next = u8((old & ~0x04u) | (enabled ? 0x04u : 0x00u));
+    if (next == old) return;
+    cmos_[0x49] = next;
+    // This board's Award 4.51PG BIOS protects the extended option area
+    // 40h..7Dh with a checksum at 7Eh/7Fh (little-endian).  Only bit 2 of
+    // 49h changes here, so carry the byte delta into the checksum; this
+    // preserves the other option bytes covered by the same range.
+    adjust_extended_checksum(int(next) - int(old));
+}
+
+void Rtc::set_onboard_ide_channels_enabled(bool primary, bool secondary) {
+    const u8 old_primary = cmos_[0x45];
+    const u8 old_secondary = cmos_[0x46];
+    const u8 next_primary = u8((old_primary & ~0x80u) | (primary ? 0x80u : 0x00u));
+    const u8 next_secondary = u8((old_secondary & ~0x08u) | (secondary ? 0x08u : 0x00u));
+    if (next_primary == old_primary && next_secondary == old_secondary) return;
+    cmos_[0x45] = next_primary;
+    cmos_[0x46] = next_secondary;
+    adjust_extended_checksum(int(next_primary) - int(old_primary) +
+                             int(next_secondary) - int(old_secondary));
+}
+
+void Rtc::adjust_extended_checksum(int delta) {
+    u16 sum = u16(cmos_[0x7e]) | (u16(cmos_[0x7f]) << 8);
+    sum = u16(sum + delta);
+    cmos_[0x7e] = u8(sum);
+    cmos_[0x7f] = u8(sum >> 8);
 }
 
 void Rtc::refresh_checksum() {

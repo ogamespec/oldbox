@@ -68,6 +68,37 @@ ATAPI-привод на вторичном канале не опрашивае�
 отвечают на совместимых портах независимо от состояния PCICMD.IOSE, окно
 BMIA декодируется только при IOSE=1.
 
+Отдельное условие загрузки порт-драйвера `esdi_506.pdr` — разрешённые
+каналы onboard IDE.  Award BIOS хранит опции **Onboard Primary/Secondary
+PCI IDE** в `CMOS[45h]` бит 7 и `CMOS[46h]` бит 3 и программирует по ним
+`IDETIM.IDE` (`40h/42h`, бит 15).  При выключенных опциях Windows 95 вообще
+не вызывает `esdi_506.pdr` (в `BOOTLOG.TXT` нет строки `Initing`, unit 02
+остаётся в `IOS.LOG` на real-mode пути), хотя BIOS всё ещё читает диск:
+текущая модель PIIX4 декодирует legacy-порты независимо от `IDETIM.IDE`.
+Поэтому `Machine::ensure_ide_channels_cmos()` поднимает эти биты по
+подключённым приводам; подробности и тесты — в
+[../docs/cmos.md](../docs/cmos.md).
+
+## Вторичный мастер (ATAPI CD-ROM) в CMOS
+
+Award хранит тип диска вторичного мастера в `CMOS[1Bh]` — зеркале
+`CMOS[19h]` для первичного мастера.  Ноль там означает «None»: BIOS не
+объявляет привод, и порт-драйвер `esdi_506.pdr` пропускает вторичный канал
+целиком, поэтому CDFS не регистрирует ATAPI-привод и буквы диска не
+появляется, даже когда сам привод отвечает на `IDENTIFY PACKET DEVICE` и
+эмуляторная сторона (совместимые порты 170h/376h, ATAPI-сигнатура) корректна.
+
+`Machine::reset()` и `Machine::ensure_secondary_master_cmos()` объявляют
+подключённый CD-ROM значением `2Eh` («user/auto», как и первичный HDD), чтобы
+POST Award распознал ATAPI-устройство тем же путём, что и первичный диск.
+`ensure_secondary_master_cmos()` повторяет объявление после загрузки
+сохранённого NVRAM-образа — образ, записанный до исправления, хранит «None»
+(тип 0) и не должен прятать привод.
+
+Регрессионный тест: `machine_populates_award_secondary_master_cmos` в
+`tests/test_machine.cpp` — `CMOS[1Bh]=2Eh` при подключённом CD-ROM и
+восстановление из 0 вызовом `ensure_secondary_master_cmos()`.
+
 ## ATA: время INTRQ для блоков данных PIO
 
 READ/WRITE SECTOR(S) передают данные блоками по одному сектору
@@ -278,6 +309,14 @@ READ/WRITE DMA (C8h/C9h/CAh/CBh, EXT 25h/35h) без выбранного реж
 PIO); при выбранном режиме — данные уходят через DMARQ, при не выбранном —
 команда завершается ABRT.
 
+В DMA-фазе данных PACKET устройство выставляет вместе DRQ бит DMRD
+(Status, бит 5; у ATA-команд этот бит означает DF) и только после этого
+поднимает DMARQ.  INTRQ в начале DMA-фазы данных не выставляется:
+прерывание приходит один раз при завершении команды (ATA-4 9.11,
+рисунок 17 «PACKET DMA command protocol»).  Без DMRD хост не может
+отличить DMA-блок от PIO, а ранний INTRQ заставляет его принять начало
+фазы данных за конец команды.
+
 Снимок машины (секция версии 7) сериализует выбранные режимы, фазу DMA
 команды, CRC и состояние движка (текущий PRD, остаток региона, взрыв и
 его CRC), а также — впервые — регистры SIDETIM/UDMATIM, которые раньше
@@ -294,6 +333,8 @@ PIO); при выбранном режиме — данные уходят че�
 `ata_dma_prd_smaller_than_transfer_aborts` (усечение цепочкой короче
 передачи), `ata_dma_prd_larger_leaves_engine_active` (случай 1/1 таблицы 15),
 `atapi_read_dma_roundtrip` (PACKET с DMA-битом на вторичном канале),
+`atapi_dma_data_phase_uses_dmrd_and_no_early_intrq` (DMRD|DRQ в DMA-фазе
+данных и INTRQ только при завершении команды),
 `ata_udma_crc_mismatch_is_reported` (ICRC|ABRT при неверном CRC, чистое
 завершение при верном, ABRT при обрыве), `bmide_registers_follow_82371ab`
 (маски UDMACTL/UDMATIM, read-only RWCON при активном движке, снятие

@@ -210,6 +210,36 @@ TEST(freedos_boots_to_command_prompt_with_reference_bios) {
     CHECK(text.find("FreeDOS kernel") != std::string::npos);
 }
 
+TEST(machine_floppy_cmos_fdc_controller_follows_media) {
+    const std::string bios = find_asset("assets/bios/EP-ZXA.bin");
+    const std::string floppy = find_asset("assets/floppy/blank1440.img");
+    if (bios.empty() || floppy.empty()) {
+        std::printf("[ SKIP ] floppy CMOS controller test: assets missing\n");
+        return;
+    }
+    SystemConfig cfg;
+    cfg.firmware.bios_path = bios;
+    cfg.headless = true;
+    cfg.no_sdl_audio = true;
+    cfg.audio.enabled = false;
+    cfg.video.voodoo_enabled = false;
+
+    Machine noflop(cfg);
+    // The RTC power-on default follows Award's Load Setup Defaults (FDC
+    // enabled), but machine reset/startup clears the option when no floppy
+    // media is attached.
+    CHECK_EQ(noflop.piix4().rtc().cmos(0x49) & 0x04, 0x00);
+    noflop.piix4().rtc().set_fdc_controller_enabled(true);
+    noflop.ensure_floppy_cmos();
+    CHECK_EQ(noflop.piix4().rtc().cmos(0x49) & 0x04, 0x00);
+
+    cfg.storage.floppy_path = floppy;
+    Machine withflop(cfg);
+    withflop.piix4().rtc().set_fdc_controller_enabled(false);
+    withflop.ensure_floppy_cmos();
+    CHECK_EQ(withflop.piix4().rtc().cmos(0x49) & 0x04, 0x04);
+}
+
 namespace {
 
 // Types into the guest through the emulated keyboard controller.  Covers
@@ -607,9 +637,8 @@ TEST(superio_ldn0_redecodes_the_fdc_window) {
     bus.io_write8(sio.config_base(), 0x87);
     CHECK(sio.fdc_active());
     CHECK_EQ(sio.fdc_base(), 0x03f0);
-    // PNPCSV=0 freezes the resources at the board defaults; unlock them the
-    // way a configured BIOS does before re-routing the device.
-    efer_write(0x24, 0xa5);
+    // PNPCSV only selects the power-on defaults (spec 11.1 CR24); the
+    // resource registers stay read/write after POR (spec 8.1.3 EFDR).
     // Deactivate LDN0: the FDC register window floats (reads return FFh).
     efer_write(0x30, 0x00);
     CHECK(!sio.fdc_active());
@@ -700,6 +729,10 @@ TEST(machine_populates_award_primary_master_cmos) {
     CHECK_EQ(machine.cmos(0x2d), machine.ide().hdd_spt());
     CHECK_EQ(machine.cmos(0x79) & 0x10, 0x10u);
     CHECK_EQ(machine.cmos(0x7e) & 0x10, 0x10u);
+    // The same Award page's "Onboard Primary PCI IDE" option (CMOS 45h
+    // bit 7) must be enabled for the attached HDD; without it Windows 95
+    // leaves C: on the real-mode path and never initializes esdi_506.pdr.
+    CHECK_EQ(machine.cmos(0x45) & 0x80, 0x80u);
     u16 sum = 0;
     for (int i = 0x10; i <= 0x2d; ++i) sum = u16(sum + machine.cmos(u8(i)));
     CHECK_EQ(machine.cmos(0x2e), u8(sum >> 8));
@@ -715,6 +748,59 @@ TEST(machine_populates_award_primary_master_cmos) {
     CHECK_EQ(machine.cmos(0x12), 0xf0u);
     CHECK_EQ(machine.cmos(0x19), 0x2eu);
     CHECK_EQ(machine.cmos(0x2d), machine.ide().hdd_spt());
+
+    machine.set_cmos(0x45, u8(machine.cmos(0x45) & ~0x80u));
+    machine.ensure_ide_channels_cmos();
+    CHECK_EQ(machine.cmos(0x45) & 0x80, 0x80u);
+}
+
+TEST(machine_populates_award_secondary_master_cmos) {
+    // Award keeps the secondary-master drive type in CMOS[1Bh] (the mirror of
+    // CMOS[19h] for the primary master).  A zero there makes the BIOS report
+    // the drive as "None", so esdi_506.pdr skips the secondary channel and the
+    // ATAPI CD-ROM never appears in Explorer.  Machine::reset() must declare
+    // the attached CD-ROM the same way it declares the primary HDD.
+    const std::string bios = find_asset("assets/bios/EP-ZXA.bin");
+    if (bios.empty()) {
+        std::printf("[ SKIP ] CD-ROM CMOS integration: BIOS image missing\n");
+        return;
+    }
+    // Minimal single-track ISO (2048-byte sectors) with an ISO9660 primary
+    // volume descriptor, enough for mount_cdrom() to recognise the image.
+    std::vector<u8> iso(20u * 2048, 0);
+    std::memcpy(iso.data() + 16 * 2048 + 1, "CD001", 5);
+    const std::filesystem::path cd = std::filesystem::path("temp") /
+        std::format("cdrom-cmos-{}.iso", std::chrono::steady_clock::now().time_since_epoch().count());
+    std::filesystem::create_directories(cd.parent_path());
+    write_file(cd.string(), iso);
+
+    SystemConfig cfg;
+    cfg.firmware.bios_path = bios;
+    cfg.storage.cdrom_path = cd.string();
+    cfg.headless = true;
+    cfg.no_sdl_audio = true;
+    cfg.audio.enabled = false;
+    cfg.video.voodoo_enabled = false;
+    Machine machine(cfg);
+    CHECK(machine.ide().cdrom_attached());
+    CHECK_EQ(machine.cmos(0x1b), 0x2eu);
+    // The attached ATAPI drive also needs the Award "Onboard Secondary PCI
+    // IDE" option (CMOS 46h bit 3); otherwise esdi_506.pdr never probes the
+    // secondary channel even when the primary channel is enabled.
+    CHECK_EQ(machine.cmos(0x46) & 0x08, 0x08u);
+
+    // An NVRAM image written before the fix saved "None" (type 0):
+    // ensure_secondary_master_cmos() repairs it from the attached drive.
+    machine.set_cmos(0x1b, 0x00);
+    machine.ensure_secondary_master_cmos();
+    CHECK_EQ(machine.cmos(0x1b), 0x2eu);
+
+    machine.set_cmos(0x46, u8(machine.cmos(0x46) & ~0x08u));
+    machine.ensure_ide_channels_cmos();
+    CHECK_EQ(machine.cmos(0x46) & 0x08, 0x08u);
+
+    std::error_code ec;
+    std::filesystem::remove(cd, ec);
 }
 
 TEST(machine_auto_cmos_entry_refreshes_stale_geometry) {

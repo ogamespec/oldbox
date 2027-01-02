@@ -17,6 +17,7 @@ namespace oldbox {
 constexpr u8 ST_BSY  = 0x80;
 constexpr u8 ST_DRDY = 0x40;
 constexpr u8 ST_DF   = 0x20;
+constexpr u8 ST_DMRD = 0x20; // ATAPI status bit 5: DMA ready
 constexpr u8 ST_DSC  = 0x10;
 constexpr u8 ST_DRQ  = 0x08;
 constexpr u8 ST_ERR  = 0x01;
@@ -370,6 +371,11 @@ u8 AtaDevice::drive_status() const {
     if (!d.present_) return 0xFF;
     u8 s = ST_DRDY | ST_DSC;
     if (d.drq_) s |= ST_DRQ;
+    // ATA-4 9.11 (PACKET DMA, figure 17): a DMA data block asserts DMRD and
+    // DRQ together; the host uses DMRD to tell the DMA phase from PIO.  Bit
+    // 5 is Device Fault for ATA commands, so only the PACKET device sets it.
+    if (d.atapi_ && d.dma_cmd_ && d.phase_ == Phase::atapi_in && !d.dma_await_end_)
+        s |= ST_DMRD;
     // The post-reset diagnostic code 01h lives in the Error register while
     // the Status ERR bit stays clear: ERR only reflects a failed command,
     // and every command failure in the model latches 04h/10h/1xh codes.
@@ -1235,7 +1241,11 @@ void AtaDevice::atapi_data_in(std::vector<u8> data) {
         d.dma_crc_ = kUdmaCrcInit;
         d.dma_ready_at_ = d.now_ + kCommandLatency;
         d.sector_count_ = 0x02;
-        raise_intrq(kCommandLatency);
+        // ATA-4 9.11 figure 17: for a DMA data phase the device reports
+        // readiness through DMRD/DRQ and DMARQ, not through INTRQ.  INTRQ is
+        // asserted only when the whole command completes, so an early
+        // interrupt here would make the host treat the data phase as the end
+        // of the command.
         return;
     }
     // Interrupt reason: IO=1/CoD=0 (data to the host).  The byte count

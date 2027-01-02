@@ -54,6 +54,15 @@ public:
     // when a loaded NVRAM image has an empty geometry (old image or a
     // pre-fix "None" saved by Setup).  Non-empty user geometry is kept.
     void ensure_primary_master_cmos();
+    // Re-applies the Award secondary-master (ATAPI CD-ROM) CMOS entry after a
+    // stored NVRAM image is loaded, so a pre-fix image that saved "None" does
+    // not hide the drive.  Mirrors ensure_primary_master_cmos().
+    void ensure_secondary_master_cmos();
+    // Award's "Onboard Primary/Secondary PCI IDE" options (CMOS 45h bit 7 and
+    // 46h bit 3) gate the PIIX4 IDE decode.  Windows 95's ESDI_506.PDR does
+    // not initialize a channel whose option is Disabled, leaving the drive on
+    // the real-mode BIOS path.  Repair both options from the attached drives.
+    void ensure_ide_channels_cmos();
     void ensure_floppy_cmos();
     // INIT: the CPU restarts at F000:FFF0 while RAM, CMOS and the chipset
     // (PAM, PCI, memory controller) keep their state.  This is what the 8042
@@ -176,6 +185,11 @@ private:
 
     bool running_ = true;
     void configure_primary_master_cmos(bool force);
+    // Re-applies the Award secondary-master CMOS entry from the attached
+    // ATAPI CD-ROM.  CMOS[1Bh] is the secondary-master drive type, the mirror
+    // of CMOS[19h] for the primary master; a zero makes the BIOS report the
+    // drive as "None" and esdi_506.pdr skips the secondary channel entirely.
+    void configure_secondary_master_cmos(bool force);
     // Queued text for type_text(): delivered one character at a time from
     // run_slice() so the guest sees individual make/break pairs.
     std::deque<u8> type_codes_;

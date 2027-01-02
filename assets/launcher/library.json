@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "fingerprint_version": "v1",
-  "updated": "2026-12-28T18:44:09Z",
+  "updated": "2027-01-01T11:37:49Z",
   "games": [
     {
       "id": "starcraft-brood-war",
@@ -985,7 +985,7 @@
       "developer": "Namco",
       "genre": "Файтинг",
       "platform": "Windows 95 / PlayStation (Bleem)",
-      "description": "Tekken 3 — компьютерная игра в жанре файтинг, разработанная Namco; третья основная часть серии. Аркадная версия вышла в 1997 году, версия для PlayStation — в 1998-м.\n\nДанный диск — гибридный выпуск «для PC и PlayStation»: на нём записаны игра и эмулятор Bleem!, позволяющий запускать её на компьютере под Windows 95/98. По задней стороне обложки требуются минимум Pentium 200 МГц и 32 МБ ОЗУ (желательно Pentium 300 МГц и 64 МБ) и DirectX 6.1; запуск выполняется с диска через bleem.exe (если автозапуск отключён) либо с копии на HDD.\n\nДиск сдампился с ошибками где-то на 68% ((( Возможно можно будет полечить, если взять файлы из оригинала TEKKEN 3. Битые сектора заполнены нулями.",
+      "description": "Tekken 3 — компьютерная игра в жанре файтинг, разработанная Namco; третья основная часть серии. Аркадная версия вышла в 1997 году, версия для PlayStation — в 1998-м.\n\nДанный диск — гибридный выпуск «для PC и PlayStation»: на нём записаны игра и эмулятор Bleem!, позволяющий запускать её на компьютере под Windows 95/98. По задней стороне обложки требуются минимум Pentium 200 МГц и 32 МБ ОЗУ (желательно Pentium 300 МГц и 64 МБ) и DirectX 6.1; запуск выполняется с диска через bleem.exe (если автозапуск отключён) либо с копии на HDD.",
       "description_source": "wikipedia+manual",
       "description_url": "https://ru.wikipedia.org/wiki/Tekken_3",
       "requirements": {
@@ -1004,7 +1004,7 @@
           "label": "CD [TEKKEN3]",
           "media": "cd",
           "format": "cue",
-          "fingerprint": "v1:69b0beac3b4506e7197ee2cf248582dd25edea4fe0095ffc9c5c69c592c5a465",
+          "fingerprint": "v1:8430084624be35c105682824984171bfed51c8ff05c44f0504cdee5952fa0a4a",
           "bootable": false,
           "files": [
             {
@@ -1017,7 +1017,7 @@
               "role": "bin",
               "name": "CD [TEKKEN3].bin",
               "size": 693705936,
-              "sample_sha256": "720b9c29c003f69f72df2473d219df518856b3a214fd48f916dd1115161b6457"
+              "sample_sha256": "5059baec1bba7cd03d92fcd1c285c88ade15597f695569d09a63bc673e256150"
             }
           ]
         }
@@ -1035,7 +1035,7 @@
         ]
       },
       "created": "2026-12-22T11:25:23Z",
-      "modified": "2026-12-28T18:44:09Z"
+      "modified": "2027-01-01T11:37:49Z"
     }
   ]
 }
