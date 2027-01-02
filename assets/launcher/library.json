@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "fingerprint_version": "v1",
-  "updated": "2027-01-02T10:18:20Z",
+  "updated": "2027-01-02T10:51:19Z",
   "games": [
     {
       "id": "starcraft-brood-war",
@@ -1094,7 +1094,7 @@
     {
       "id": "aliens-versus-predator",
       "title": "Aliens versus Predator",
-      "year": 199,
+      "year": 1999,
       "publisher": "Sierra Entertainment, Fox Interactive",
       "developer": "Rebellion Developments",
       "genre": "шутер от первого лица / survival horror, стелс-экшен",
@@ -1175,7 +1175,7 @@
         ]
       },
       "created": "2027-01-02T10:13:27Z",
-      "modified": "2027-01-02T10:13:27Z"
+      "modified": "2027-01-02T10:51:19Z"
     }
   ]
 }
