@@ -1488,6 +1488,65 @@ TEST(atapi_read_dma_roundtrip) {
     drop(path);
 }
 
+TEST(atapi_dma_data_phase_uses_dmrd_and_no_early_intrq) {
+    // ATA-4 9.11 (PACKET command protocol) figure 17: when a PACKET command
+    // with the DMA protocol bit reaches its data phase, the device sets DMRD
+    // (Status bit 5) together with DRQ and asserts DMARQ.  INTRQ is asserted
+    // only when the command completes, not when the data phase starts.
+    // Windows 98's ESDI_506 checks the ATAPI status bits (DMRD|DRQ) on its
+    // DMA path, and an INTRQ raised at the start of the data phase is
+    // indistinguishable from the completion interrupt.
+    const std::string path = make_image("atapi_dmrd", 0);
+    AtaDevice drive;
+    CHECK(drive.attach(path, true));
+
+    u64 now = 0;
+    auto tick = [&](u64 cycles) {
+        now += cycles;
+        drive.tick(now);
+    };
+
+    // Select Multiword DMA mode 0: no CRC is involved in this test, which
+    // isolates the PACKET status/interrupt contract.
+    drive.task_write8(6, 0xA0, false);
+    drive.task_write8(2, 0x20, false);
+    drive.task_write8(1, 0x03, false);
+    drive.task_write8(7, 0xEF, false);
+    tick(100'000);
+
+    drive.task_write8(6, 0xA0, false);
+    drive.task_write8(2, 0x00, false);
+    drive.task_write8(4, 0x00, false);
+    drive.task_write8(5, 0x00, false);
+    drive.task_write8(1, 0x01, false); // DMA protocol for the data phase
+    drive.task_write8(7, 0xA0, false); // PACKET
+    tick(100'000);
+    CHECK((drive.task_read8(7, false) & 0x08) != 0); // command packet DRQ
+
+    // The command packet itself is always PIO.
+    const u8 inquiry[12] = {0x12, 0, 0, 0, 36, 0, 0, 0, 0, 0, 0, 0};
+    for (u8 b : inquiry) drive.task_write8(0, b, false);
+    tick(100'000);
+
+    // Data phase: no interrupt yet, but DMRD and DRQ are both set.
+    CHECK(!drive.intrq_pending());
+    const u8 data_phase = drive.task_read8(7, false);
+    CHECK_EQ(int(data_phase & 0x28), 0x28);
+
+    // Move the payload over the cable and terminate the burst; now the
+    // command completes and raises the single completion interrupt.
+    drive.dma_ack(true);
+    u8 buf[36];
+    u32 got = 0;
+    while (got < sizeof(buf)) got += drive.dma_read_data(buf + got, 4);
+    CHECK_EQ(got, u32(sizeof(buf)));
+    drive.dma_ack(false, 0);
+    CHECK(drive.intrq_pending());
+    const u8 done = drive.task_read8(7, false);
+    CHECK_EQ(int(done & 0x28), 0);
+    drop(path);
+}
+
 TEST(ata_udma_crc_mismatch_is_reported) {
     // The device half of the cable on its own: the burst ends with the
     // controller CRC latched on DMACK# negation, and a mismatch latches

@@ -145,6 +145,9 @@ int main(int argc, char** argv) {
         // that saved "None" must not hide the drive from esdi_506.pdr.
         machine.ensure_secondary_master_cmos();
         machine.ensure_floppy_cmos();
+        // A stored NVRAM image may also leave the Award onboard PCI IDE
+        // options disabled; Windows then never loads ESDI_506.PDR.
+        machine.ensure_ide_channels_cmos();
         if (cli.config.demo == "voodoo") {
             auto* v = machine.voodoo();
             if (!v) { std::fprintf(stderr, "oldbox: Voodoo is disabled\n"); return 1; }

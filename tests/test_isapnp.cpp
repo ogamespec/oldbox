@@ -508,10 +508,10 @@ TEST(award_cmos_fdc_controller_option_and_extended_checksum) {
     rtc.reset();
     // Award's Load Setup Defaults enables Onboard FDC Controller: CMOS 49h
     // bit 2.  The extended option checksum at 7Eh/7Fh tracks the option
-    // area that contains 49h.
+    // area 40h..7Dh, which contains 49h.
     CHECK_EQ(rtc.cmos(0x49) & 0x04, 0x04);
     u16 sum = 0;
-    for (int i = 0x49; i <= 0x7d; ++i) sum = u16(sum + rtc.cmos(u8(i)));
+    for (int i = 0x40; i <= 0x7d; ++i) sum = u16(sum + rtc.cmos(u8(i)));
     CHECK_EQ(rtc.cmos(0x7e), u8(sum));
     CHECK_EQ(rtc.cmos(0x7f), u8(sum >> 8));
     rtc.set_fdc_controller_enabled(false);
@@ -520,4 +520,41 @@ TEST(award_cmos_fdc_controller_option_and_extended_checksum) {
     rtc.set_fdc_controller_enabled(true);
     CHECK_EQ(rtc.cmos(0x49) & 0x04, 0x04);
     CHECK_EQ(u16(rtc.cmos(0x7e)) | (u16(rtc.cmos(0x7f)) << 8), sum);
+}
+
+TEST(award_cmos_onboard_ide_options_and_extended_checksum) {
+    Bus bus{1u << 20};
+    Piix4 piix4{bus, 233, 64};
+    Rtc& rtc = piix4.rtc();
+    rtc.reset();
+    // Both channels start disabled while unrelated option bits survive.
+    // 45h bit 7 is "Onboard Primary PCI IDE", 46h bit 3 is
+    // "Onboard Secondary PCI IDE".
+    rtc.set_cmos(0x45, 0x15);
+    rtc.set_cmos(0x46, 0xf7);
+    auto refresh_extended = [&] {
+        u16 sum = 0;
+        for (int i = 0x40; i <= 0x7d; ++i) sum = u16(sum + rtc.cmos(u8(i)));
+        rtc.set_cmos(0x7e, u8(sum));
+        rtc.set_cmos(0x7f, u8(sum >> 8));
+    };
+    refresh_extended();
+
+    rtc.set_onboard_ide_channels_enabled(true, true);
+    CHECK_EQ(rtc.cmos(0x45), 0x95u);
+    CHECK_EQ(rtc.cmos(0x46), 0xffu);
+    u16 sum = 0;
+    for (int i = 0x40; i <= 0x7d; ++i) sum = u16(sum + rtc.cmos(u8(i)));
+    CHECK_EQ(rtc.cmos(0x7e), u8(sum));
+    CHECK_EQ(rtc.cmos(0x7f), u8(sum >> 8));
+
+    // Clearing the enables restores the original option bytes and the
+    // checksum of the option area.
+    rtc.set_onboard_ide_channels_enabled(false, false);
+    CHECK_EQ(rtc.cmos(0x45), 0x15u);
+    CHECK_EQ(rtc.cmos(0x46), 0xf7u);
+    sum = 0;
+    for (int i = 0x40; i <= 0x7d; ++i) sum = u16(sum + rtc.cmos(u8(i)));
+    CHECK_EQ(rtc.cmos(0x7e), u8(sum));
+    CHECK_EQ(rtc.cmos(0x7f), u8(sum >> 8));
 }

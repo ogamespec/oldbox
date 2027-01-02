@@ -57,6 +57,11 @@ public:
     // stored NVRAM image is loaded, so a pre-fix image that saved "None" does
     // not hide the drive.  Mirrors ensure_primary_master_cmos().
     void ensure_secondary_master_cmos();
+    // Award's "Onboard Primary/Secondary PCI IDE" options (CMOS 45h bit 7 and
+    // 46h bit 3) gate the PIIX4 IDE decode.  Windows 95's ESDI_506.PDR does
+    // not initialize a channel whose option is Disabled, leaving the drive on
+    // the real-mode BIOS path.  Repair both options from the attached drives.
+    void ensure_ide_channels_cmos();
     void ensure_floppy_cmos();
     // INIT: the CPU restarts at F000:FFF0 while RAM, CMOS and the chipset
     // (PAM, PCI, memory controller) keep their state.  This is what the 8042

@@ -603,6 +603,7 @@ void Machine::reset() {
     // Media absence must be reflected too: the drives the CMOS declares are
     // the drives Windows 95 enumerates and probes at boot.
     ensure_floppy_cmos();
+    ensure_ide_channels_cmos();
     if (audio_) audio_->reset();
     speaker_.reset();
     if (apic_) apic_->reset();
@@ -719,6 +720,20 @@ void Machine::ensure_floppy_cmos() {
     // real media: a no-drive machine disables the controller, while A:/B:
     // keep it enabled.
     rtc.set_fdc_controller_enabled(floppy_.present() || floppy_.present_b());
+}
+
+void Machine::ensure_ide_channels_cmos() {
+    // Award's "Onboard Primary PCI IDE" / "Onboard Secondary PCI IDE"
+    // options live in CMOS 45h bit 7 and 46h bit 3.  The BIOS programs the
+    // PIIX4 IDETIM IDE-decode enable bits from them; when both stay clear,
+    // Windows 95 never initializes esdi_506.pdr.  The BIOS can still boot C:
+    // because this model decodes the legacy IDE ports unconditionally, so a
+    // stored NVRAM image with the options disabled silently degrades to the
+    // real-mode BIOS path (IOS.LOG lists the unit as going through real-mode
+    // drivers, and BOOTLOG.TXT has no "Initing esdi_506.pdr" line).
+    // Re-enable each channel from the drives attached to it, mirroring the
+    // primary/secondary master and FDC repairs above.
+    piix4_.rtc().set_onboard_ide_channels_enabled(ide_.hdd_present(), ide_.cdrom_attached());
 }
 
 void Machine::hard_reset() {

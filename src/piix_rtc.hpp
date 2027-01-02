@@ -45,6 +45,14 @@ public:
     // BIOS covers 49h with the extended checksum at 7Eh/7Fh, so changing this
     // bit also adjusts that checksum.
     void set_fdc_controller_enabled(bool enabled);
+    // Award's Integrated Peripherals options "Onboard Primary PCI IDE" and
+    // "Onboard Secondary PCI IDE": CMOS 45h bit 7 and 46h bit 3 (0 = Disabled,
+    // 1 = Enabled).  The BIOS programs the PIIX4 IDETIM IDE-decode enable bits
+    // from these options; while a channel is disabled Windows 95's
+    // ESDI_506.PDR never initializes it and the drive stays on the real-mode
+    // BIOS path.  Both bytes are covered by the extended option checksum
+    // (7Eh/7Fh is the sum of 40h..7Dh).
+    void set_onboard_ide_channels_enabled(bool primary, bool secondary);
     void set_cmos(u8 index, u8 value);
     void set_cmos_ext(u8 index, u8 value);
     void configure_memory(u32 base_kb, u32 ext_kb);
@@ -85,6 +93,7 @@ private:
     void update_irqf();
     void raise_irq();
     void lower_irq8();
+    void adjust_extended_checksum(int delta);
 };
 
 } // namespace oldbox

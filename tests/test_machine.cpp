@@ -729,6 +729,10 @@ TEST(machine_populates_award_primary_master_cmos) {
     CHECK_EQ(machine.cmos(0x2d), machine.ide().hdd_spt());
     CHECK_EQ(machine.cmos(0x79) & 0x10, 0x10u);
     CHECK_EQ(machine.cmos(0x7e) & 0x10, 0x10u);
+    // The same Award page's "Onboard Primary PCI IDE" option (CMOS 45h
+    // bit 7) must be enabled for the attached HDD; without it Windows 95
+    // leaves C: on the real-mode path and never initializes esdi_506.pdr.
+    CHECK_EQ(machine.cmos(0x45) & 0x80, 0x80u);
     u16 sum = 0;
     for (int i = 0x10; i <= 0x2d; ++i) sum = u16(sum + machine.cmos(u8(i)));
     CHECK_EQ(machine.cmos(0x2e), u8(sum >> 8));
@@ -744,6 +748,10 @@ TEST(machine_populates_award_primary_master_cmos) {
     CHECK_EQ(machine.cmos(0x12), 0xf0u);
     CHECK_EQ(machine.cmos(0x19), 0x2eu);
     CHECK_EQ(machine.cmos(0x2d), machine.ide().hdd_spt());
+
+    machine.set_cmos(0x45, u8(machine.cmos(0x45) & ~0x80u));
+    machine.ensure_ide_channels_cmos();
+    CHECK_EQ(machine.cmos(0x45) & 0x80, 0x80u);
 }
 
 TEST(machine_populates_award_secondary_master_cmos) {
@@ -776,12 +784,20 @@ TEST(machine_populates_award_secondary_master_cmos) {
     Machine machine(cfg);
     CHECK(machine.ide().cdrom_attached());
     CHECK_EQ(machine.cmos(0x1b), 0x2eu);
+    // The attached ATAPI drive also needs the Award "Onboard Secondary PCI
+    // IDE" option (CMOS 46h bit 3); otherwise esdi_506.pdr never probes the
+    // secondary channel even when the primary channel is enabled.
+    CHECK_EQ(machine.cmos(0x46) & 0x08, 0x08u);
 
     // An NVRAM image written before the fix saved "None" (type 0):
     // ensure_secondary_master_cmos() repairs it from the attached drive.
     machine.set_cmos(0x1b, 0x00);
     machine.ensure_secondary_master_cmos();
     CHECK_EQ(machine.cmos(0x1b), 0x2eu);
+
+    machine.set_cmos(0x46, u8(machine.cmos(0x46) & ~0x08u));
+    machine.ensure_ide_channels_cmos();
+    CHECK_EQ(machine.cmos(0x46) & 0x08, 0x08u);
 
     std::error_code ec;
     std::filesystem::remove(cd, ec);
