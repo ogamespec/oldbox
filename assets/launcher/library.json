@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "fingerprint_version": "v1",
-  "updated": "2027-01-01T11:37:49Z",
+  "updated": "2027-01-02T10:18:20Z",
   "games": [
     {
       "id": "starcraft-brood-war",
@@ -1036,6 +1036,146 @@
       },
       "created": "2026-12-22T11:25:23Z",
       "modified": "2027-01-01T11:37:49Z"
+    },
+    {
+      "id": "monster-3d-installation-cd-rom",
+      "title": "Monster 3D Installation CD ROM",
+      "year": 1983,
+      "publisher": "",
+      "developer": "",
+      "genre": "",
+      "platform": "",
+      "description": "Установочный диск DIAMOND Monster 3D с драйверами 3dfx Voodoo.",
+      "description_source": "wikipedia",
+      "description_url": "",
+      "requirements": {
+        "os": [
+          "win95"
+        ],
+        "install_mb": 0,
+        "requires_hdd": true
+      },
+      "community_media_bootable": false,
+      "sound_blaster_irq": 0,
+      "extra_args": [],
+      "dumps": [
+        {
+          "id": "monster-3d-installation-cd-rom-d1",
+          "label": "Monster 3D",
+          "media": "cd",
+          "format": "iso",
+          "fingerprint": "v1:100fecbadffbc7c838f51b2f4f882615f7988d79395935de861ba7941a678bd2",
+          "bootable": false,
+          "files": [
+            {
+              "role": "iso",
+              "name": "Monster 3D.iso",
+              "size": 180187136,
+              "sample_sha256": "2435111a16d8a6b828957026bab4b2986ea6aa1442141499a5a5cd5b90d2b660"
+            }
+          ]
+        }
+      ],
+      "artwork": {
+        "cover": "launcher/scans/monster-3d-installation-cd-rom/cover.jpg",
+        "back": "launcher/scans/monster-3d-installation-cd-rom/back.jpg",
+        "disc": "launcher/scans/monster-3d-installation-cd-rom/disc.png",
+        "gallery": [],
+        "discs": [
+          {
+            "label": "",
+            "path": "launcher/scans/monster-3d-installation-cd-rom/disc.png"
+          }
+        ]
+      },
+      "created": "2027-01-02T10:08:44Z",
+      "modified": "2027-01-02T10:18:20Z"
+    },
+    {
+      "id": "aliens-versus-predator",
+      "title": "Aliens versus Predator",
+      "year": 199,
+      "publisher": "Sierra Entertainment, Fox Interactive",
+      "developer": "Rebellion Developments",
+      "genre": "шутер от первого лица / survival horror, стелс-экшен",
+      "platform": "Windows",
+      "description": "Aliens versus Predator (с англ. — «Чужие против Хищника») — компьютерная игра в жанре шутера от первого лица, разработанная компанией Rebellion Developments и выпущенная в продажу компанией Fox Interactive в 1999 году. Игра частично основана на сериях фильмов «Чужой» и «Хищник». Игра повествует о противостоянии трёх рас — человека (колониального морского пехотинца, USCM), Чужого и Хищника, каждому из которых соответствует кампания одиночного режима игры из шести уникальных миссий (у Чужого — пяти), связанные между собой видеороликами, и пяти дополнительных основанных на локациях другого персонажа. Запуск дополнительных уровней возможен после прохождения основной кампании соответствующего персонажа, и в количестве, зависящем от того, на каком уровне сложности она была пройдена.",
+      "description_source": "manual",
+      "description_url": "",
+      "requirements": {
+        "os": [
+          "win95"
+        ],
+        "install_mb": 0,
+        "requires_hdd": true
+      },
+      "community_media_bootable": false,
+      "sound_blaster_irq": 0,
+      "extra_args": [],
+      "dumps": [
+        {
+          "id": "aliens-versus-predator-d1",
+          "label": "Aliens Versus Predator CD1",
+          "media": "cd",
+          "format": "cue",
+          "fingerprint": "v1:151b20cf466d39cf49363d9abaf39f94e177f3dadeb204f535e416250ff341b6",
+          "bootable": false,
+          "files": [
+            {
+              "role": "cue",
+              "name": "Aliens Versus Predator CD1.cue",
+              "size": 92,
+              "sample_sha256": "654146d12da212fde7d6f3be63051bd7d39f5f7c0c61eec3387bd8336c53f39a"
+            },
+            {
+              "role": "bin",
+              "name": "Aliens Versus Predator CD1.bin",
+              "size": 378300384,
+              "sample_sha256": "48c60e634e711adcc4fad5fe0d16388919f558d2841eee604c5056039a915314"
+            }
+          ]
+        },
+        {
+          "id": "aliens-versus-predator-d2",
+          "label": "Aliens Versus Predator CD2",
+          "media": "cd",
+          "format": "cue",
+          "fingerprint": "v1:f3a69f7e9b90bec094bf4ece80f8eef9e51f729f2cda0a1e12549b6ab15b47af",
+          "bootable": false,
+          "files": [
+            {
+              "role": "cue",
+              "name": "Aliens Versus Predator CD2.cue",
+              "size": 983,
+              "sample_sha256": "40c676f7b7551a0f5f043e9ed80f29672046cf8ffa7a5a2cb625699e0cf22ccf"
+            },
+            {
+              "role": "bin",
+              "name": "Aliens Versus Predator CD2.bin",
+              "size": 771180816,
+              "sample_sha256": "8aba10a07535fc821d2912760d4788c51389a8c57fa09beb8c6d7cdc1bee1659"
+            }
+          ]
+        }
+      ],
+      "artwork": {
+        "cover": "launcher/scans/aliens-versus-predator/cover.jpg",
+        "back": "launcher/scans/aliens-versus-predator/back.jpg",
+        "disc": "launcher/scans/aliens-versus-predator/disc.png",
+        "gallery": [],
+        "discs": [
+          {
+            "label": "",
+            "path": "launcher/scans/aliens-versus-predator/disc.png"
+          },
+          {
+            "label": "Диск 2",
+            "path": "launcher/scans/aliens-versus-predator/disc-2.png"
+          }
+        ]
+      },
+      "created": "2027-01-02T10:13:27Z",
+      "modified": "2027-01-02T10:13:27Z"
     }
   ]
 }
