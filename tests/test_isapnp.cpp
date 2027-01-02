@@ -500,3 +500,24 @@ TEST(isapnp_cmos_drive_types_follow_attached_media) {
     CHECK_EQ(rtc.cmos(0x10), 0x40);
     CHECK_EQ(rtc.cmos(0x14) & 0x01, 0x01);
 }
+
+TEST(award_cmos_fdc_controller_option_and_extended_checksum) {
+    Bus bus{1u << 20};
+    Piix4 piix4{bus, 233, 64};
+    Rtc& rtc = piix4.rtc();
+    rtc.reset();
+    // Award's Load Setup Defaults enables Onboard FDC Controller: CMOS 49h
+    // bit 2.  The extended option checksum at 7Eh/7Fh tracks the option
+    // area that contains 49h.
+    CHECK_EQ(rtc.cmos(0x49) & 0x04, 0x04);
+    u16 sum = 0;
+    for (int i = 0x49; i <= 0x7d; ++i) sum = u16(sum + rtc.cmos(u8(i)));
+    CHECK_EQ(rtc.cmos(0x7e), u8(sum));
+    CHECK_EQ(rtc.cmos(0x7f), u8(sum >> 8));
+    rtc.set_fdc_controller_enabled(false);
+    CHECK_EQ(rtc.cmos(0x49) & 0x04, 0x00);
+    CHECK_EQ(u16(rtc.cmos(0x7e)) | (u16(rtc.cmos(0x7f)) << 8), u16(sum - 4));
+    rtc.set_fdc_controller_enabled(true);
+    CHECK_EQ(rtc.cmos(0x49) & 0x04, 0x04);
+    CHECK_EQ(u16(rtc.cmos(0x7e)) | (u16(rtc.cmos(0x7f)) << 8), sum);
+}

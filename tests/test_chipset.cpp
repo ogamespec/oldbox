@@ -2900,12 +2900,12 @@ TEST(w83977tf_config_mode_and_ldn_defaults) {
     bus.io_write8(0x3f0, 0x87);
     CHECK_EQ(bus.io_read8(0x3f1), 0xffu);
     bus.io_write8(0x3f0, 0x87);
-    // EFDR reads float high on the AW part (the reference BIOS depends on
-    // it); the programmed state is observable through the decode accessors.
+    // EFDR is a read/write register (spec 8.1.3); CR20/CR21 return the chip
+    // ID and revision.
     bus.io_write8(0x3f0, 0x20);
-    CHECK_EQ(bus.io_read8(0x3f1), 0xffu);
+    CHECK_EQ(bus.io_read8(0x3f1), 0x97u);
     bus.io_write8(0x3f0, 0x21);
-    CHECK_EQ(bus.io_read8(0x3f1), 0xffu);
+    CHECK_EQ(bus.io_read8(0x3f1), 0x73u);
     // LDN0 (FDC) PNPCSV=0 defaults: active at 3F0h, IRQ6, DMA2, AT mode.
     CHECK(sio.fdc_active());
     CHECK_EQ(sio.fdc_base(), 0x03f0);
@@ -2927,8 +2927,55 @@ TEST(w83977tf_config_mode_and_ldn_defaults) {
     bus.io_write8(0x3f0, 0x07);
     bus.io_write8(0x3f1, 0x00);
     CHECK(sio.fdc_active());
-    CHECK_EQ(bus.io_read8(0x3f1), 0xffu); // EFDR reads float high
+    bus.io_write8(0x3f0, 0x30);
+    CHECK_EQ(bus.io_read8(0x3f1), 0x01u); // CR30 reads back the active bit
     // Exit: AAh at EFER (spec 8.1.1).
+    bus.io_write8(0x3f0, 0xaa);
+    CHECK(!sio.in_config());
+}
+
+// PNPCSV only selects the power-on defaults of the Compatible PnP resource
+// registers (spec 11.1 CR24); it does not freeze them.  EFDR is explicitly
+// read/write (spec 8.1.3), so a BIOS can disable LDN0 and read the new state
+// back.  The Award POST's "Onboard FDC Controller: Disabled" path relies on
+// this: the FDC must disappear instead of being reported to Windows.
+TEST(w83977tf_ldn_resources_stay_writable_when_pnpcsv_is_zero) {
+    Bus bus(1 * megabyte);
+    W83977TF sio;
+    bus.map_io(0x3f0, 2, &sio, "SIO");
+    bus.io_write8(0x3f0, 0x87);
+    bus.io_write8(0x3f0, 0x87);
+    // Select LDN0.  With PNPCSV=0 the power-on defaults are active, so the
+    // first read of CR30 returns 01h.
+    bus.io_write8(0x3f0, 0x07);
+    bus.io_write8(0x3f1, 0x00);
+    bus.io_write8(0x3f0, 0x30);
+    CHECK_EQ(bus.io_read8(0x3f1), 0x01u);
+    // Deactivate LDN0: the write must stick and read back as 00h.
+    bus.io_write8(0x3f0, 0x30);
+    bus.io_write8(0x3f1, 0x00);
+    CHECK(!sio.fdc_active());
+    CHECK_EQ(bus.io_read8(0x3f1), 0x00u);
+    // Re-route the FDC while PNPCSV is still zero; the resources are
+    // programmable and read back exactly as written.
+    bus.io_write8(0x3f0, 0x60);
+    bus.io_write8(0x3f1, 0x03);
+    bus.io_write8(0x3f0, 0x61);
+    bus.io_write8(0x3f1, 0xe0);
+    bus.io_write8(0x3f0, 0x70);
+    bus.io_write8(0x3f1, 0x05);
+    bus.io_write8(0x3f0, 0x74);
+    bus.io_write8(0x3f1, 0x03);
+    bus.io_write8(0x3f0, 0x30);
+    bus.io_write8(0x3f1, 0x01);
+    CHECK(sio.fdc_active());
+    CHECK_EQ(sio.fdc_base(), 0x03e0);
+    CHECK_EQ(sio.fdc_irq(), 5);
+    CHECK_EQ(sio.fdc_dma(), 3);
+    bus.io_write8(0x3f0, 0x30);
+    CHECK_EQ(bus.io_read8(0x3f1), 0x01u);
+    bus.io_write8(0x3f0, 0x61);
+    CHECK_EQ(bus.io_read8(0x3f1), 0xe0u);
     bus.io_write8(0x3f0, 0xaa);
     CHECK(!sio.in_config());
 }
@@ -2939,11 +2986,8 @@ TEST(w83977tf_fdc_decode_moves_with_ldn0) {
     bus.map_io(0x3f0, 2, &sio, "SIO");
     bus.io_write8(0x3f0, 0x87);
     bus.io_write8(0x3f0, 0x87);
-    // PNPCSV=1 unlocks the per-LDN resource registers (the board strap keeps
-    // them frozen at the hardwired defaults; a configured BIOS unlocks them
-    // through the CR24 bit-0 toggle).
-    bus.io_write8(0x3f0, 0x24);
-    bus.io_write8(0x3f1, 0xa5);
+    // PNPCSV selects the power-on defaults only; the per-LDN resource
+    // registers remain read/write afterwards (spec 11.1 CR24, 8.1.3 EFDR).
     // Deactivate LDN0: the FDC decode disappears.
     bus.io_write8(0x3f0, 0x30);
     bus.io_write8(0x3f1, 0x00);

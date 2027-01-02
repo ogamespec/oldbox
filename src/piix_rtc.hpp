@@ -40,6 +40,11 @@ public:
     // floppy present.  Boards without attached drives must not declare
     // them: guests enumerate drives from these nibbles.
     void set_floppy_drive_types(u8 types);
+    // Award's Integrated Peripherals option "Onboard FDC Controller":
+    // CMOS 49h bit 2 (0 = Disabled, 1 = Enabled).  This board's Award 4.51PG
+    // BIOS covers 49h with the extended checksum at 7Eh/7Fh, so changing this
+    // bit also adjusts that checksum.
+    void set_fdc_controller_enabled(bool enabled);
     void set_cmos(u8 index, u8 value);
     void set_cmos_ext(u8 index, u8 value);
     void configure_memory(u32 base_kb, u32 ext_kb);

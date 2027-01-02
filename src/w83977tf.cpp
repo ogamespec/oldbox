@@ -73,15 +73,9 @@ void W83977TF::init_defaults() {
     // LDN 7/8/9 (GPIO) and A (ACPI): inactive, no resources (spec 11.7-11.10).
 }
 
-u8 W83977TF::cr_read(u8 /*index*/) const {
-    // EFDR reads float high on the W83977TF-AW fitted to the reference
-    // board: the reference Award POST programs the whole chip write-only and
-    // its resource decisions branch on the read-back value (a 0x00 read of
-    // LDN0 CR30 makes it declare the FDC absent and skip the floppy init,
-    // which turns every boot into "DISK BOOT FAILURE").  The programmed
-    // state stays observable through the decode accessors; the register
-    // image itself is write-only here.
-    return 0xff;
+u8 W83977TF::cr_read(u8 index) const {
+    if (index < kLdnBase) return global_[index];
+    return ldn_[std::size_t(global_[0x07] % kLdnCount)][index - kLdnBase];
 }
 
 void W83977TF::cr_write(u8 index, u8 value) {
@@ -112,21 +106,6 @@ void W83977TF::cr_write(u8 index, u8 value) {
             global_[index] = value;
             return;
         }
-    }
-    // PNPCSV (CR24 bit 0) = 0: the Compatible PnP resource registers carry
-    // their hardwired defaults and ignore writes — this is how the reference
-    // board is strapped, and the Award POST's device-clearing pass relies on
-    // it (the pass deactivates LDN0 and still drives the FDC ports right
-    // after, so on real silicon those writes never stuck).  PNPCSV = 1 makes
-    // the resources programmable; the mode/media registers (CRF0+) stay
-    // writable either way.
-    const bool pnp_writable = (global_[0x24] & 0x01) != 0;
-    if (!pnp_writable && index >= kLdnBase) {
-        // Frozen resource registers (absolute indices): activate, I/O base,
-        // IRQ and DMA select.
-        const bool resource_register = index == 0x30 || (index >= 0x60 && index <= 0x63) ||
-                                       index == 0x70 || index == 0x72 || index == 0x74;
-        if (resource_register) return;
     }
     ldn_[std::size_t(global_[0x07] % kLdnCount)][index - kLdnBase] = value;
     // LDN0 resource and media bits drive the board decode of the FDC window.

@@ -711,6 +711,14 @@ void Machine::ensure_floppy_cmos() {
         ? u8(floppy_.sectors_per_track_b() == 9 ? 0x03u : 0x04u)
         : u8(0x00u);
     rtc.set_floppy_drive_types(u8(type_a | type_b));
+    // The Award BIOS's "Onboard FDC Controller" option (CMOS 49h bit 2)
+    // must match the attached drives too.  If it stays enabled without a
+    // drive, the PnP BIOS reports *PNP0700, Windows 98 SE loads HSFLOP.PDR,
+    // and the driver's first-boot V86 API setup fails because cdrvs is zero
+    // (the empty V86 API page traps at 001D:0005).  Set the option from the
+    // real media: a no-drive machine disables the controller, while A:/B:
+    // keep it enabled.
+    rtc.set_fdc_controller_enabled(floppy_.present() || floppy_.present_b());
 }
 
 void Machine::hard_reset() {

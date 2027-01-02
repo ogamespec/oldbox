@@ -210,6 +210,36 @@ TEST(freedos_boots_to_command_prompt_with_reference_bios) {
     CHECK(text.find("FreeDOS kernel") != std::string::npos);
 }
 
+TEST(machine_floppy_cmos_fdc_controller_follows_media) {
+    const std::string bios = find_asset("assets/bios/EP-ZXA.bin");
+    const std::string floppy = find_asset("assets/floppy/blank1440.img");
+    if (bios.empty() || floppy.empty()) {
+        std::printf("[ SKIP ] floppy CMOS controller test: assets missing\n");
+        return;
+    }
+    SystemConfig cfg;
+    cfg.firmware.bios_path = bios;
+    cfg.headless = true;
+    cfg.no_sdl_audio = true;
+    cfg.audio.enabled = false;
+    cfg.video.voodoo_enabled = false;
+
+    Machine noflop(cfg);
+    // The RTC power-on default follows Award's Load Setup Defaults (FDC
+    // enabled), but machine reset/startup clears the option when no floppy
+    // media is attached.
+    CHECK_EQ(noflop.piix4().rtc().cmos(0x49) & 0x04, 0x00);
+    noflop.piix4().rtc().set_fdc_controller_enabled(true);
+    noflop.ensure_floppy_cmos();
+    CHECK_EQ(noflop.piix4().rtc().cmos(0x49) & 0x04, 0x00);
+
+    cfg.storage.floppy_path = floppy;
+    Machine withflop(cfg);
+    withflop.piix4().rtc().set_fdc_controller_enabled(false);
+    withflop.ensure_floppy_cmos();
+    CHECK_EQ(withflop.piix4().rtc().cmos(0x49) & 0x04, 0x04);
+}
+
 namespace {
 
 // Types into the guest through the emulated keyboard controller.  Covers
@@ -607,9 +637,8 @@ TEST(superio_ldn0_redecodes_the_fdc_window) {
     bus.io_write8(sio.config_base(), 0x87);
     CHECK(sio.fdc_active());
     CHECK_EQ(sio.fdc_base(), 0x03f0);
-    // PNPCSV=0 freezes the resources at the board defaults; unlock them the
-    // way a configured BIOS does before re-routing the device.
-    efer_write(0x24, 0xa5);
+    // PNPCSV only selects the power-on defaults (spec 11.1 CR24); the
+    // resource registers stay read/write after POR (spec 8.1.3 EFDR).
     // Deactivate LDN0: the FDC register window floats (reads return FFh).
     efer_write(0x30, 0x00);
     CHECK(!sio.fdc_active());

@@ -53,6 +53,10 @@ void Rtc::reset() {
     // (0 would tell Award "no drive configured" and skip the IDENTIFY).
     cmos_[0x12] = 0xF0;
     cmos_[0x14] = 0x2d; // equipment: math coprocessor, 640K, color
+    // Award's Load Setup Defaults enables the onboard FDC controller
+    // (CMOS 49h bit 2).  ensure_floppy_cmos() clears it again when no
+    // floppy drive is attached.
+    set_fdc_controller_enabled(true);
     cmos_[0x32] = 0x19; // century 19
     configure_memory(640, 64 * 1024 - 1024);
     update_from_time();
@@ -63,6 +67,21 @@ void Rtc::set_floppy_drive_types(u8 types) {
     set_cmos(0x10, types);
     set_cmos(0x14, u8((cmos_[0x14] & ~0x01) | (types ? 0x01 : 0x00)));
     refresh_checksum();
+}
+
+void Rtc::set_fdc_controller_enabled(bool enabled) {
+    const u8 old = cmos_[0x49];
+    const u8 next = u8((old & ~0x04u) | (enabled ? 0x04u : 0x00u));
+    if (next == old) return;
+    cmos_[0x49] = next;
+    // This board's Award 4.51PG BIOS protects the extended option area
+    // (which includes 49h) with a checksum at 7Eh/7Fh.  Only bit 2 of 49h changes here, so carry
+    // the same delta into the checksum; this preserves the other option
+    // bytes covered by the same range.
+    u16 sum = u16(cmos_[0x7e]) | (u16(cmos_[0x7f]) << 8);
+    sum = u16(sum + int(next) - int(old));
+    cmos_[0x7e] = u8(sum);
+    cmos_[0x7f] = u8(sum >> 8);
 }
 
 void Rtc::refresh_checksum() {
