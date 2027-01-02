@@ -956,6 +956,20 @@ std::string Nv15::status() const {
         const u8 c = vram_[0xc000u + i];
         txt8 += (c >= 32u && c < 127u) ? char(c) : '.';
     }
+    if (std::getenv("OLDBOX_VGA_TEXT")) {
+        std::fprintf(stderr, "--- B8000 char plane ---\n");
+        for (u32 row = 0; row < 25; ++row) {
+            std::string line;
+            for (u32 col = 0; col < 80; ++col) {
+                const u32 a = 0xc000u + (row * 80 + col) * 2;
+                if (a >= vram_.size()) break;
+                const u8 c = vram_[a];
+                line.push_back(c >= 32 && c < 127 ? char(c) : ' ');
+            }
+            while (!line.empty() && line.back() == ' ') line.pop_back();
+            std::fprintf(stderr, "%s\n", line.c_str());
+        }
+    }
     return std::format(
         "NV15 GeForce2 GTS (AGP) {}x{}, {} triangles, {} fragments, {} vga_text={} "
         "base={:x} seq1={:02x} gfx6={:02x} attr10={:02x} font={} p2={:02x}{:02x}{:02x}{:02x} "
