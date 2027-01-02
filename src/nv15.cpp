@@ -1451,6 +1451,17 @@ bool Nv15::monitor_sense() const {
     return (dac_[0] >> 8) >= 0x20u;
 }
 
+bool Nv15::crtc_pair_active(u16 port) const {
+    // The CRTC's index/data pair is routed by the written MISC bit0 (IOAS):
+    // bit0=1 -> 3D4/3D5, bit0=0 -> 3B4/3B5.  Award's POST uses the mono
+    // pair (bit0=0) for its mode-7 text, while the ROM's ForceCRTCIO(1)
+    // moves the pair to 3D4 and its IsAdapterPresent then sees the mono
+    // pair float high (no co-resident MDA).
+    const bool ioas = (misc_output_ & 0x01u) != 0;
+    const bool color_pair = (port & 0x00f0u) == 0x00d0u; // 3D4/3D5
+    return color_pair ? ioas : !ioas;
+}
+
 // DDC (I2C) slave on the CRT connector.  The VGA BIOS bit-bangs the bus
 // through CRTC 3Fh (write: bit0 enable, bit4 SDA, bit5 SCL) and senses SDA
 // through CRTC 3Eh bit 3 (wired-AND of the host line and the monitor's
@@ -1566,6 +1577,11 @@ u8 Nv15::io_read8(u16 port) {
     case 0x3cc: return (misc_output_ & 0x0eu) | 0x01u;
     case 0x3c5: return seq_[seq_index_ & 0x1fu];
     case 0x3d5: case 0x3b5:
+        // The NV15 CRTC decodes one index/data pair at a time, selected by
+        // the MISC IOAS bit: bit0=1 routes it to 3D4/3D5, bit0=0 to 3B4/3B5.
+        // The inactive pair floats high (0FFh), which is what the ROM's
+        // IsAdapterPresent mono probe relies on.
+        if (!crtc_pair_active(port)) { crtc_index_ = 0xff; return 0xffu; }
         if (crtc_index_ == 0x3e) { crtc_[0x3e] = ddc_.readback(); return crtc_[0x3e]; }
         return crtc_[crtc_index_];
     case 0x3cf: return gfx_[gfx_index_ & 0x1fu];
@@ -1617,8 +1633,11 @@ void Nv15::io_write8(u16 port, u8 value) {
         seq_[seq_index_ & 0x1fu] = value;
         update_vga_mode();
         return;
-    case 0x3d4: case 0x3b4: crtc_index_ = value; return;
+    case 0x3d4: case 0x3b4:
+        if (!crtc_pair_active(port)) { crtc_index_ = 0xff; return; }
+        crtc_index_ = value; return;
     case 0x3d5: case 0x3b5:
+        if (!crtc_pair_active(port)) { crtc_index_ = 0xff; return; }
         if (crtc_index_ == 0x3f) { ddc_.host_write(value); crtc_[0x3f] = value; return; }
         crtc_[crtc_index_] = value;
         if (std::getenv("OLDBOX_CRTC_TRACE"))

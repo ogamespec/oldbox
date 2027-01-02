@@ -238,10 +238,15 @@ TEST(nv15_vga_register_io) {
     nv15.io_write8(0x3ce, 0x06);
     nv15.io_write8(0x3cf, 0x0e);
     CHECK_EQ(nv15.io_read8(0x3cf), 0x0eu);
-    // CRTC aliases on the monochrome port pair (Award probes 3B4/3B5).
+    // The mono CRTC pair (3B4/3B5) floats high: the NV15 IOAS strap routes
+    // the CRTC permanently to 3D4/3D5, so the ROM's IsAdapterPresent probe
+    // (word write 0AA0Dh to 3B4, word read back) sees AH=FFh -> "no MDA".
     nv15.io_write8(0x3d4, 0x0f);
     nv15.io_write8(0x3d5, 0xa5);
-    CHECK_EQ(nv15.io_read8(0x3b5), 0xa5u);
+    CHECK_EQ(nv15.io_read8(0x3b5), 0xffu); // mono pair floats
+    nv15.io_write16(0x3b4, 0x0daa);
+    const u16 probe = nv15.io_read16(0x3b4);
+    CHECK_EQ((probe >> 8) & 0xffu, 0xffu); // AH=FF -> not present
     // NV15 CRTC extension registers (flat panel): no aliasing onto 0x08/0x13.
     nv15.io_write8(0x3d4, 0x08);
     nv15.io_write8(0x3d5, 0x00);
