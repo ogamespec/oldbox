@@ -1583,6 +1583,13 @@ u8 Nv15::io_read8(u16 port) {
         // IsAdapterPresent mono probe relies on.
         if (!crtc_pair_active(port)) { crtc_index_ = 0xff; return 0xffu; }
         if (crtc_index_ == 0x3e) { crtc_[0x3e] = ddc_.readback(); return crtc_[0x3e]; }
+        if (crtc_index_ == 0x36) {
+            // Port-1 DDC (panel I2C, CRTC 37h write / 36h read): no panel
+            // is attached, so SDA floats high (no ACK) and the BIOS reads
+            // "no EDID device" here.
+            crtc_[0x36] = u8(0x08u | ((crtc_[0x37] & 0x20u) ? 0x04u : 0x00u));
+            return crtc_[0x36];
+        }
         return crtc_[crtc_index_];
     case 0x3cf: return gfx_[gfx_index_ & 0x1fu];
     case 0x3c1: {

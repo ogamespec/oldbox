@@ -312,6 +312,10 @@ TEST(nv15_vga_register_io) {
     nv15.io_write8(0x3d5, 0x11); nv15.io_write8(0x3d5, 0x31);
     CHECK_EQ(ddc_readbit(), 0x08u); // no ACK from a non-EDID address
     nv15.io_write8(0x3d5, 0x01); nv15.io_write8(0x3d5, 0x21); nv15.io_write8(0x3d5, 0x31); // STOP
+    // Port-1 DDC (panel, CRTC 37h/36h): no device -> SDA reads high.
+    nv15.io_write8(0x3d4, 0x37); nv15.io_write8(0x3d5, 0x31); // SCL=1, SDA=1
+    nv15.io_write8(0x3d4, 0x36);
+    CHECK_EQ(nv15.io_read8(0x3d5) & 0x0cu, 0x0cu); // SDA=1 (no ACK), SCL=1
     // Legacy VGA aperture: text-mode odd/even plane addressing.
     nv15.io_write8(0x3c4, 0x02);
     nv15.io_write8(0x3c5, 0x03); // map mask: planes 0 and 1
